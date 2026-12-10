@@ -1,0 +1,125 @@
+{
+  "resourceSpans": [
+    {
+      "resource": {
+        "attributes": [
+          { "key": "service.name", "value": { "stringValue": "support-agent" } },
+          {
+            "key": "deployment.environment.name",
+            "value": { "stringValue": "production" }
+          }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "scope": { "name": "opentelemetry.instrumentation.openai" },
+          "spans": [
+            {
+              "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+              "spanId": "00f067aa0ba902b7",
+              "parentSpanId": "",
+              "name": "chat gpt-4o-mini",
+              "kind": 3,
+              "startTimeUnixNano": "1733833926000000000",
+              "endTimeUnixNano": "1733833926432000000",
+              "attributes": [
+                {
+                  "key": "gen_ai.operation.name",
+                  "value": { "stringValue": "chat" }
+                },
+                {
+                  "key": "gen_ai.request.model",
+                  "value": { "stringValue": "gpt-4o-mini" }
+                },
+                {
+                  "key": "gen_ai.response.model",
+                  "value": { "stringValue": "gpt-4o-mini-2024-07-18" }
+                },
+                {
+                  "key": "gen_ai.provider.name",
+                  "value": { "stringValue": "openai" }
+                },
+                {
+                  "key": "gen_ai.usage.input_tokens",
+                  "value": { "intValue": "37" }
+                },
+                {
+                  "key": "gen_ai.usage.output_tokens",
+                  "value": { "intValue": "12" }
+                },
+                {
+                  "key": "gen_ai.conversation.id",
+                  "value": { "stringValue": "conv_01" }
+                },
+                {
+                  "key": "gen_ai.input.messages",
+                  "value": {
+                    "stringValue": "[{\"role\":\"user\",\"parts\":[{\"type\":\"text\",\"content\":\"What is the weather in Jakarta?\"}]}]"
+                  }
+                },
+                {
+                  "key": "gen_ai.output.messages",
+                  "value": {
+                    "stringValue": "[{\"role\":\"assistant\",\"parts\":[{\"type\":\"text\",\"content\":\"Let me check the weather.\"}]}]"
+                  }
+                },
+                {
+                  "key": "hyperion.user.id",
+                  "value": { "stringValue": "user_42" }
+                },
+                {
+                  "key": "hyperion.cost_micro_usd",
+                  "value": { "intValue": "120" }
+                },
+                {
+                  "key": "hyperion.tags",
+                  "value": {
+                    "arrayValue": {
+                      "values": [
+                        { "stringValue": "support" },
+                        { "stringValue": "vip" }
+                      ]
+                    }
+                  }
+                },
+                {
+                  "key": "gen_ai.request.temperature",
+                  "value": { "doubleValue": 0.2 }
+                }
+              ],
+              "status": { "code": 1 }
+            },
+            {
+              "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+              "spanId": "00f067aa0ba902b8",
+              "parentSpanId": "00f067aa0ba902b7",
+              "name": "execute_tool get_weather",
+              "kind": 1,
+              "startTimeUnixNano": "1733833926100000000",
+              "endTimeUnixNano": "1733833926200000000",
+              "attributes": [
+                {
+                  "key": "gen_ai.operation.name",
+                  "value": { "stringValue": "execute_tool" }
+                },
+                {
+                  "key": "gen_ai.tool.name",
+                  "value": { "stringValue": "get_weather" }
+                },
+                {
+                  "key": "gen_ai.tool.call.arguments",
+                  "value": { "stringValue": "{\"city\":\"Jakarta\"}" }
+                },
+                {
+                  "key": "gen_ai.tool.call.result",
+                  "value": { "stringValue": "{\"tempC\":31}" }
+                }
+              ],
+              "status": { "code": 1 }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

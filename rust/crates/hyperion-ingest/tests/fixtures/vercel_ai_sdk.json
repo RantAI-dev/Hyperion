@@ -1,0 +1,57 @@
+{
+  "resourceSpans": [
+    {
+      "resource": {
+        "attributes": [
+          { "key": "service.name", "value": { "stringValue": "summariser" } }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "scope": { "name": "ai" },
+          "spans": [
+            {
+              "traceId": "cafebabecafebabecafebabecafebabe",
+              "spanId": "0f0f0f0f0f0f0f0f",
+              "parentSpanId": "",
+              "name": "ai.generateText",
+              "kind": 1,
+              "startTimeUnixNano": "1733833926000000000",
+              "endTimeUnixNano": "1733833926100000000",
+              "attributes": [
+                {
+                  "key": "ai.operationId",
+                  "value": { "stringValue": "ai.generateText" }
+                },
+                { "key": "ai.model.id", "value": { "stringValue": "gpt-4o-mini" } },
+                {
+                  "key": "ai.model.provider",
+                  "value": { "stringValue": "openai" }
+                },
+                {
+                  "key": "ai.usage.promptTokens",
+                  "value": { "intValue": "10" }
+                },
+                {
+                  "key": "ai.usage.completionTokens",
+                  "value": { "intValue": "5" }
+                },
+                {
+                  "key": "ai.prompt",
+                  "value": {
+                    "stringValue": "[{\"role\":\"user\",\"content\":\"Summarize this paragraph.\"}]"
+                  }
+                },
+                {
+                  "key": "ai.response.text",
+                  "value": { "stringValue": "A short summary." }
+                }
+              ],
+              "status": { "code": 1 }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

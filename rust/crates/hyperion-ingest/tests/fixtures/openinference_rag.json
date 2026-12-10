@@ -1,0 +1,110 @@
+{
+  "resourceSpans": [
+    {
+      "resource": {
+        "attributes": [
+          { "key": "service.name", "value": { "stringValue": "docs-rag" } },
+          { "key": "deployment.environment", "value": { "stringValue": "staging" } }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "scope": { "name": "openinference.instrumentation.langchain" },
+          "spans": [
+            {
+              "traceId": "5b8efff798038103d269b633813fc60c",
+              "spanId": "a1a1a1a1a1a1a1a1",
+              "parentSpanId": "",
+              "name": "agent",
+              "kind": 1,
+              "startTimeUnixNano": "1733833926000000000",
+              "endTimeUnixNano": "1733833929000000000",
+              "attributes": [
+                {
+                  "key": "openinference.span.kind",
+                  "value": { "stringValue": "AGENT" }
+                },
+                {
+                  "key": "input.value",
+                  "value": { "stringValue": "How do I get a refund?" }
+                },
+                {
+                  "key": "output.value",
+                  "value": { "stringValue": "A refund takes 30 days." }
+                },
+                {
+                  "key": "session.id",
+                  "value": { "stringValue": "sess_rag" }
+                },
+                { "key": "user.id", "value": { "stringValue": "u_9" } }
+              ],
+              "status": { "code": 1 }
+            },
+            {
+              "traceId": "5b8efff798038103d269b633813fc60c",
+              "spanId": "b2b2b2b2b2b2b2b2",
+              "parentSpanId": "a1a1a1a1a1a1a1a1",
+              "name": "retriever",
+              "kind": 1,
+              "startTimeUnixNano": "1733833926100000000",
+              "endTimeUnixNano": "1733833927000000000",
+              "attributes": [
+                {
+                  "key": "openinference.span.kind",
+                  "value": { "stringValue": "RETRIEVER" }
+                },
+                {
+                  "key": "input.value",
+                  "value": { "stringValue": "refund policy" }
+                },
+                {
+                  "key": "output.value",
+                  "value": {
+                    "stringValue": "[{\"content\":\"Refunds are processed within 30 days.\"}]"
+                  }
+                }
+              ],
+              "status": { "code": 1 }
+            },
+            {
+              "traceId": "5b8efff798038103d269b633813fc60c",
+              "spanId": "c3c3c3c3c3c3c3c3",
+              "parentSpanId": "b2b2b2b2b2b2b2b2",
+              "name": "llm",
+              "kind": 1,
+              "startTimeUnixNano": "1733833927200000000",
+              "endTimeUnixNano": "1733833928500000000",
+              "attributes": [
+                {
+                  "key": "openinference.span.kind",
+                  "value": { "stringValue": "LLM" }
+                },
+                { "key": "llm.model_name", "value": { "stringValue": "gpt-4o" } },
+                { "key": "llm.provider", "value": { "stringValue": "openai" } },
+                {
+                  "key": "llm.token_count.prompt",
+                  "value": { "intValue": "120" }
+                },
+                {
+                  "key": "llm.token_count.completion",
+                  "value": { "intValue": "40" }
+                },
+                {
+                  "key": "input.value",
+                  "value": {
+                    "stringValue": "Refunds are processed within 30 days.\n\nHow do I get a refund?"
+                  }
+                },
+                {
+                  "key": "output.value",
+                  "value": { "stringValue": "A refund takes 30 days." }
+                }
+              ],
+              "status": { "code": 1 }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
