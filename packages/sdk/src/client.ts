@@ -3,6 +3,7 @@ import type {
   ComparisonReport,
   Feedback,
   GateResult,
+  GuardDecision,
   Org,
   Page,
   Project,
@@ -192,6 +193,19 @@ export class Hyperion {
     create: (body: { traceId: string; value: 1 | -1; comment?: string; externalUserId?: string }) =>
       this.http.request<Feedback>("POST", this.project("/feedback"), { body }),
   };
+
+  /**
+   * Runs a guard policy inline. Call it on the host's hot path with the user's message (`input`
+   * stage) or the agent's answer (`output` stage). The request is read-only; `text` in the reply is
+   * the input with the policy's `redactKinds` applied.
+   */
+  guard(policyKey: string, text: string, options: { traceId?: string } = {}) {
+    const body: { text: string; traceId?: string } = { text };
+    if (options.traceId !== undefined) body.traceId = options.traceId;
+    return this.http.request<GuardDecision>("POST", this.project(`/guard/${seg(policyKey)}`), {
+      body,
+    });
+  }
 
   /** Host-platform provisioning with an org-level key: one Hyperion org and project per tenant. */
   readonly provisioning = {

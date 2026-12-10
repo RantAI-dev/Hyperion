@@ -1,5 +1,7 @@
 import { PII_KINDS } from "../../lib/pii";
-import type { GuardDecision, GuardPolicy, GuardStage } from "../../lib/types";
+import type { GuardDecision, GuardPolicy } from "../../lib/types";
+
+type GuardStage = GuardPolicy["stage"];
 
 export const STAGES: readonly (readonly [stage: GuardStage, title: string, detail: string])[] = [
   [

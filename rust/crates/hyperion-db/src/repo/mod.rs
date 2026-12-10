@@ -8,6 +8,7 @@ pub mod cases;
 pub mod datasets;
 pub mod embed_keys;
 pub mod feedback;
+pub mod guard_policies;
 pub mod idempotency;
 pub mod jobs;
 pub mod judges;

@@ -112,6 +112,7 @@ impl TestApp {
             web_dir,
             embed_dir,
             max_body_bytes: 10 * 1024 * 1024,
+            max_payload_bytes: 65_536,
             allow_insecure_webhooks: false,
             allow_private_networks,
         };

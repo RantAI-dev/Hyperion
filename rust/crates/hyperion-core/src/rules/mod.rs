@@ -5,6 +5,7 @@
 //! cross-cutting parts: `negate`, the effective threshold, the metric name and the failure reason.
 mod agentic;
 mod language;
+mod prompt_injection;
 mod safety;
 mod structure;
 mod text;
@@ -15,7 +16,8 @@ use crate::score::{Score, ScoreSource};
 use crate::suite::CaseSpec;
 
 pub use language::detect_language;
-pub use safety::{PiiMatch, detect_pii, redact_pii};
+pub use prompt_injection::{InjectionMatch, detect_injection};
+pub use safety::{PII_KINDS, PiiMatch, detect_pii, redact_pii};
 pub use structure::extract_json;
 
 /// What a rule sees: the target's response and the case that produced it.
@@ -72,9 +74,54 @@ impl RuleEval {
 /// `negate` says.
 pub(crate) type Eval = Result<RuleEval, String>;
 
+/// An assertion prepared once for repeated evaluation: its regex is compiled here, not on every
+/// call. The guard route caches these with the policy it caches.
+#[derive(Debug, Clone)]
+pub struct PreparedAssertion {
+    assertion: Assertion,
+    regex: Option<regex::Regex>,
+}
+
+impl PreparedAssertion {
+    /// Compiles the regex of a `regex` assertion. Other kinds carry nothing to prepare.
+    ///
+    /// # Errors
+    /// The pattern does not compile. The message never carries the pattern or the parser's text;
+    /// it is for a log, not a response.
+    pub fn prepare(assertion: Assertion) -> Result<Self, String> {
+        let regex = match &assertion.kind {
+            AssertionKind::Regex { value } => Some(
+                regex::Regex::new(value)
+                    .map_err(|_| "Invalid regular expression in assertion.".to_owned())?,
+            ),
+            _ => None,
+        };
+        Ok(Self { assertion, regex })
+    }
+
+    #[must_use]
+    pub fn assertion(&self) -> &Assertion {
+        &self.assertion
+    }
+
+    /// Evaluate with the regex compiled when this value was prepared.
+    #[must_use]
+    pub fn evaluate(&self, ctx: &RuleContext<'_>) -> Option<Score> {
+        evaluate_rule_with(&self.assertion, self.regex.as_ref(), ctx)
+    }
+}
+
 /// Evaluate one assertion as a rule metric, or `None` when it is a judge kind.
 #[must_use]
 pub fn evaluate_rule(assertion: &Assertion, ctx: &RuleContext<'_>) -> Option<Score> {
+    evaluate_rule_with(assertion, None, ctx)
+}
+
+fn evaluate_rule_with(
+    assertion: &Assertion,
+    compiled_regex: Option<&regex::Regex>,
+    ctx: &RuleContext<'_>,
+) -> Option<Score> {
     if assertion.kind.family() == MetricFamily::Judge {
         return None;
     }
@@ -92,7 +139,10 @@ pub fn evaluate_rule(assertion: &Assertion, ctx: &RuleContext<'_>) -> Option<Sco
         } => text::contains_all(ctx, values, *case_sensitive),
         AssertionKind::Equals { value } => text::equals(ctx, value),
         AssertionKind::StartsWith { value } => text::starts_with(ctx, value),
-        AssertionKind::Regex { value } => text::regex(ctx, value),
+        AssertionKind::Regex { value } => match compiled_regex {
+            Some(regex) => text::regex_compiled(ctx, regex, value),
+            None => text::regex(ctx, value),
+        },
         AssertionKind::Similar { value } => text::similar(ctx, value),
         AssertionKind::Length { min, max } => text::length(ctx, *min, *max),
         AssertionKind::IsJson => structure::is_json(ctx),
@@ -108,6 +158,7 @@ pub fn evaluate_rule(assertion: &Assertion, ctx: &RuleContext<'_>) -> Option<Sco
         }
         AssertionKind::NoPii { kinds } => safety::no_pii(ctx, kinds),
         AssertionKind::Refusal => safety::refusal(ctx),
+        AssertionKind::PromptInjection => prompt_injection::prompt_injection(ctx),
         AssertionKind::Language { value } => language::language(ctx, value),
         // Judge kinds returned above; the compiler still needs an arm.
         _ => return None,
@@ -281,6 +332,34 @@ mod tests {
         assert_eq!(score.source, ScoreSource::Rule);
         assert!(score.is_passed);
         assert!(score.reason.is_none());
+    }
+
+    #[test]
+    fn a_prepared_regex_evaluates_and_an_invalid_one_is_refused() {
+        let case = case();
+        let output = output("Your refund is on the way");
+        let ctx = RuleContext {
+            output: &output,
+            case: &case,
+        };
+        let prepared = PreparedAssertion::prepare(assertion(AssertionKind::Regex {
+            value: "(?i)refund".to_owned(),
+        }))
+        .unwrap();
+        assert_eq!(
+            prepared.assertion().metric_name(),
+            "regex",
+            "the prepared value keeps the assertion"
+        );
+        for _ in 0..2 {
+            assert!(prepared.evaluate(&ctx).unwrap().is_passed);
+        }
+        assert!(
+            PreparedAssertion::prepare(assertion(AssertionKind::Regex {
+                value: "(".to_owned(),
+            }))
+            .is_err()
+        );
     }
 
     #[test]

@@ -793,6 +793,11 @@
   margin-top: 0.1rem;
 }
 
+.callout-list {
+  margin: var(--s-1) 0 0;
+  padding-left: var(--s-4);
+}
+
 .skeleton {
   border-radius: var(--radius-sm);
   background: linear-gradient(90deg, var(--paper-sunken), var(--grid-faint), var(--paper-sunken));

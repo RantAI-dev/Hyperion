@@ -26,11 +26,20 @@ export function ErrorCallout({ error, retry }: { error: unknown; retry?: () => v
       ? error.message
       : "Something went wrong on our side. Try again in a moment.";
   const requestId = error instanceof ApiError && error.requestId ? error.requestId : null;
+  // A form that shows a field inline never reaches here with it; the rest must still be read.
+  const details = error instanceof ApiError ? error.fieldErrors.map((e) => e.message) : [];
   return (
     <div className="callout" data-tone="error" role="alert">
       <CircleAlert size={16} />
       <div>
         <p>{message}</p>
+        {details.length > 0 ? (
+          <ul className="callout-list">
+            {details.map((d) => (
+              <li key={d}>{d}</li>
+            ))}
+          </ul>
+        ) : null}
         {requestId ? <p className="faint data">Request {requestId}</p> : null}
         {retry ? (
           <button

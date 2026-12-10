@@ -3,6 +3,7 @@
 use axum::extract::State;
 use axum::routing::get;
 use axum::{Json, Router};
+use hyperion_core::PII_KINDS;
 use hyperion_db::repo::projects;
 use serde::Deserialize;
 use serde_json::Value;
@@ -124,14 +125,28 @@ fn check_settings(settings: &Value) -> ApiResult<()> {
                     }
                 }
                 if let Some(kinds) = redaction.get("kinds") {
-                    let valid = kinds
-                        .as_array()
-                        .is_some_and(|kinds| kinds.iter().all(Value::is_string));
-                    if !valid {
-                        errors.push(
+                    match kinds.as_array() {
+                        None => errors.push(
                             "/settings/redaction/kinds",
                             "Use a list of redaction kind names.",
-                        );
+                        ),
+                        // An unknown name would be saved and then silently redact nothing, so it is
+                        // a field error naming the allowed kinds instead of a stored no-op.
+                        Some(kinds) => {
+                            for (index, kind) in kinds.iter().enumerate() {
+                                match kind.as_str() {
+                                    Some(name) if PII_KINDS.contains(&name) => {}
+                                    Some(_) => errors.push(
+                                        &format!("/settings/redaction/kinds/{index}"),
+                                        &format!("Use one of: {}.", PII_KINDS.join(", ")),
+                                    ),
+                                    None => errors.push(
+                                        &format!("/settings/redaction/kinds/{index}"),
+                                        "Use a redaction kind name.",
+                                    ),
+                                }
+                            }
+                        }
                     }
                 }
             }

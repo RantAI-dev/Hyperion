@@ -1,6 +1,7 @@
-//! Online evaluator and overview wire views.
+//! Online evaluator, guard policy and overview wire views.
 
 use chrono::{DateTime, Utc};
+use hyperion_db::models::guard::GuardPolicy;
 use hyperion_db::models::monitor::OnlineEvaluator;
 use serde::Serialize;
 use serde_json::Value;
@@ -40,6 +41,43 @@ impl From<OnlineEvaluator> for OnlineEvaluatorView {
             is_enabled: evaluator.is_enabled,
             created_at: evaluator.created_at,
             updated_at: evaluator.updated_at,
+        }
+    }
+}
+
+/// A guard policy as configured: the checks, the redaction kinds and what a failure does.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuardPolicyView {
+    pub id: Uuid,
+    pub project_id: Uuid,
+    pub key: String,
+    pub name: String,
+    pub stage: String,
+    pub checks: Value,
+    pub redact_kinds: Vec<String>,
+    pub on_fail: String,
+    pub is_enabled: bool,
+    #[serde(serialize_with = "hyperion_db::time::serialize")]
+    pub created_at: DateTime<Utc>,
+    #[serde(serialize_with = "hyperion_db::time::serialize")]
+    pub updated_at: DateTime<Utc>,
+}
+
+impl From<GuardPolicy> for GuardPolicyView {
+    fn from(policy: GuardPolicy) -> Self {
+        Self {
+            id: policy.id,
+            project_id: policy.project_id,
+            key: policy.key,
+            name: policy.name,
+            stage: policy.stage,
+            checks: policy.checks,
+            redact_kinds: policy.redact_kinds,
+            on_fail: policy.on_fail,
+            is_enabled: policy.is_enabled,
+            created_at: policy.created_at,
+            updated_at: policy.updated_at,
         }
     }
 }

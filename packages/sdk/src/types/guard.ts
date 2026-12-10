@@ -3,18 +3,20 @@ import type { Assertion } from "./suites";
 
 // ---- Guard ----------------------------------------------------------------------------------------
 
-/** Where a policy runs: on the user's message before the agent, or on the agent's answer after. */
-export type GuardStage = "input" | "output";
-
+/** A runtime check policy a host product calls inline, before or after its agent answers. */
 export interface GuardPolicy {
   id: Id;
   projectId: Id;
+  /** Lower kebab-case, unique per project; the host names it in `guard(policyKey, text)`. */
   key: string;
   name: string;
-  stage: GuardStage;
-  /** Rule checks only; a judged check would put a model call on the hot path. */
+  /** `input` before the agent runs, `output` before its answer reaches the user. */
+  stage: "input" | "output";
+  /** One to twenty rule assertions; a judged check is refused by the API. */
   checks: Assertion[];
+  /** PII kinds redacted from the text the decision returns. */
   redactKinds: string[];
+  /** What a failed check does to the traffic. */
   onFail: "block" | "flag";
   isEnabled: boolean;
   createdAt: Instant;
@@ -28,7 +30,7 @@ export interface GuardViolation {
 
 export interface GuardDecision {
   decision: "allow" | "block" | "flag";
-  /** The text with the policy's redaction applied, whatever the decision. */
+  /** The input text with the policy's `redactKinds` applied. */
   text: string;
   violations: GuardViolation[];
   latencyMs: number;

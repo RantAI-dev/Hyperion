@@ -7,7 +7,7 @@ import { useToast } from "../../components/Toast";
 import { ApiError, api } from "../../lib/api";
 import { slug } from "../../lib/format";
 import { PII_KINDS } from "../../lib/pii";
-import type { Assertion, GuardPolicy, GuardStage } from "../../lib/types";
+import type { Assertion, GuardPolicy } from "../../lib/types";
 import { AssertionEditor, assertionProblem, type KindGroup } from "../suites";
 import { STAGES } from "./policyText";
 
@@ -31,7 +31,7 @@ export function PolicyDialog({
   const [name, setName] = useState(existing?.name ?? "");
   const [key, setKey] = useState(existing?.key ?? "");
   const [keyTouched, setKeyTouched] = useState(existing !== null);
-  const [stage, setStage] = useState<GuardStage>(existing?.stage ?? "input");
+  const [stage, setStage] = useState<GuardPolicy["stage"]>(existing?.stage ?? "input");
   const [checks, setChecks] = useState<Assertion[]>(
     existing?.checks ?? [{ type: "prompt_injection" }],
   );
@@ -69,8 +69,14 @@ export function PolicyDialog({
   const keyError =
     err?.fieldError("key") ??
     (err?.is("conflict") ? "Another policy in this project already uses this key." : undefined);
-  const checkErrors = (err?.fieldErrors ?? []).filter((e) => /^\/?checks\b/.test(e.field));
-  const handled = keyError !== undefined || (err !== null && err.fieldErrors.length > 0);
+  const fieldErrors = err?.fieldErrors ?? [];
+  const checkErrors = fieldErrors.filter((e) => /^\/?checks\b/.test(e.field));
+  const redactError = fieldErrors.find((e) => /^\/?redactKinds\b/.test(e.field))?.message;
+  // A field this form shows inline is handled; anything else falls back to the callout.
+  const inline = /^\/?(key|name|checks|redactKinds)\b/;
+  const handled =
+    keyError !== undefined ||
+    (fieldErrors.length > 0 && fieldErrors.every((e) => inline.test(e.field)));
   const isValid = name.trim() !== "" && key !== "" && checks.length > 0 && firstProblem === -1;
 
   return (
@@ -216,9 +222,7 @@ export function PolicyDialog({
               {label}
             </label>
           ))}
-          {err?.fieldError("redactKinds") ? (
-            <span className="field-error">{err.fieldError("redactKinds")}</span>
-          ) : null}
+          {redactError ? <span className="field-error">{redactError}</span> : null}
         </fieldset>
         <fieldset className="choice">
           <legend className="field-label">When a check fails</legend>
