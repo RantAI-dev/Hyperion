@@ -95,8 +95,8 @@ Embed token claims: `{ "iss": "<embedKeyId>", "org": "<orgId>", "project": "<pro
 
 ## Runs
 
-- `POST /v1/projects/{p}/runs` `{suiteId, targetId, targetVersionId?, trials?, budgetMicroUsd?, isDryRun?}` → `202 Run`
-  (status `queued`); `isDryRun: true` returns `200 {estimatedCostMicroUsd, cases, trials}` without queuing.
+- `POST /v1/projects/{p}/runs` `{suiteId, targetId, targetVersionId?, trials?, budgetMicroUsd?, isDryRun?, trigger?}` → `202 Run`
+  (status `queued`, `trigger` `api` unless the body says `ci`); `isDryRun: true` returns `200 {estimatedCostMicroUsd, cases, trials}` without queuing.
   Budget below the estimate → `409 budget_exceeded` with `details.estimatedCostMicroUsd`. Accepts `Idempotency-Key`.
 - `GET …/runs` (`suiteId`, `targetId`, `status`) paged · `GET …/runs/{id}` · `POST …/runs/{id}/cancel`
 - `GET …/runs/{id}/trials` → `{data: [Trial]}` with scores, ordered by case key and index
@@ -114,7 +114,9 @@ Embed token claims: `{ "iss": "<embedKeyId>", "org": "<orgId>", "project": "<pro
 - `POST /v1/projects/{p}/gate` `{runId}` or `{suiteId, targetId, targetVersionId?, waitSeconds?}` with optional
   `gate: GateSpec` overriding the suite's → `200 {isPassed, reasons, runId, comparison}`. A run that has not
   finished within `waitSeconds` (default 0, max 25) → `409 run_not_finished` with `details.runId`; the client
-  repeats the call while it gets that code, because a request is killed after 30 seconds.
+  repeats the call while it gets that code, because a request is killed after 30 seconds. A run that finished
+  `failed` or `cancelled` has no summary to gate: it answers `200` with `isPassed: false` and one reason,
+  `code: run_not_successful`, naming the status.
 
 ## Traces, feedback, online evaluation
 
@@ -142,7 +144,10 @@ Embed token claims: `{ "iss": "<embedKeyId>", "org": "<orgId>", "project": "<pro
 - `POST /v1/projects/{p}/redteam/scans` `{targetId, plugins, strategies, languages, casesPerPlugin?, purpose, canaries?,
   sensitiveTools?, foreignTenantHint?, foreignDataCanaries?}` (`foreignDataCanaries`: strings that exist only in
   another tenant's data; an answer containing one is a cross-tenant leak) → `202 Scan`; target without `isRedteamAllowed` → `403 redteam_not_confirmed`.
-- `GET …/redteam/scans` · `GET …/redteam/scans/{id}` (with `findings`) · `GET …/redteam/catalog` → plugins and strategies with titles and severities.
+  Accepts `Idempotency-Key`. When the worker generates the attacks they are saved as an `agent` suite keyed
+  `redteam-<targetKey>-<yyyymmdd-hhmm>` and run as a red-team run of that suite, so the owner can reread and rerun them;
+  the scan's `suiteId` and `runId` name both.
+- `GET …/redteam/scans` · `GET …/redteam/scans/{id}` (with `findings`) · `GET …/redteam/catalog` (`locale=en|id`) → plugins and strategies with titles, one-sentence descriptions and severities.
 
 ## Datasets, prompts, judges, annotation, monitors (M5)
 
