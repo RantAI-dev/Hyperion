@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ago, ms, pct, pp, usd } from "../lib/format";
 
 /** One observation column: a published version and the run that measured it. */
@@ -17,11 +17,14 @@ export interface ChartColumn {
   isRunning: boolean;
 }
 
-const COL = 76;
+// Columns stretch to fill the chart, but stay narrow enough to read as time columns and wide
+// enough for "$1.18" and "9 hours ago"; past that the chart scrolls, newest version in view.
+const COL_MIN = 76;
+const COL_MAX = 132;
 const PLOT_H = 168;
 const PAD_TOP = 10;
 const PAD_BOTTOM = 10;
-const AXIS = 44;
+const AXIS = 76;
 
 /**
  * The agent's observation chart: one column per published version, oldest left, newest right,
@@ -41,15 +44,26 @@ export function VersionChart({
   onSelect?: (id: string) => void;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
+  const [available, setAvailable] = useState(0);
   useEffect(() => {
     const el = scroller.current;
-    if (el) el.scrollLeft = el.scrollWidth;
+    if (!el) return;
+    el.scrollLeft = el.scrollWidth;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) setAvailable(entry.contentRect.width);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
   }, []);
 
-  const width = Math.max(columns.length, 6) * COL;
+  const col = Math.min(
+    COL_MAX,
+    Math.max(COL_MIN, Math.floor(available / Math.max(columns.length, 1))),
+  );
+  const width = columns.length * col;
   const plotH = PLOT_H - PAD_TOP - PAD_BOTTOM;
   const y = (v: number) => PAD_TOP + (1 - v) * plotH;
-  const cx = (i: number) => i * COL + COL / 2;
+  const cx = (i: number) => i * col + col / 2;
   const points = columns
     .map((c, i) => (c.passRate === null ? null : { x: cx(i), y: y(c.passRate) }))
     .filter((p): p is { x: number; y: number } => p !== null);
@@ -79,7 +93,7 @@ export function VersionChart({
         <div className="vchart-body" style={{ width }}>
           <div
             className="vchart-head"
-            style={{ gridTemplateColumns: `repeat(${columns.length}, ${COL}px)` }}
+            style={{ gridTemplateColumns: `repeat(${columns.length}, ${col}px)` }}
           >
             {columns.map((c) => (
               <button
@@ -110,7 +124,7 @@ export function VersionChart({
                   width={width}
                   height={y(0) - y(threshold)}
                   fill="var(--zone-critical)"
-                  opacity="0.55"
+                  opacity="0.32"
                 />
                 {watchTop !== null ? (
                   <rect
@@ -119,7 +133,7 @@ export function VersionChart({
                     width={width}
                     height={y(threshold) - y(watchTop)}
                     fill="var(--zone-watch)"
-                    opacity="0.8"
+                    opacity="0.65"
                   />
                 ) : null}
                 <line
@@ -148,8 +162,8 @@ export function VersionChart({
             {columns.map((c, i) => (
               <line
                 key={c.id}
-                x1={i * COL}
-                x2={i * COL}
+                x1={i * col}
+                x2={i * col}
                 y1={PAD_TOP}
                 y2={PLOT_H - PAD_BOTTOM}
                 stroke="var(--grid-faint)"
@@ -160,9 +174,9 @@ export function VersionChart({
               selectedId === c.id ? (
                 <rect
                   key={`sel-${c.id}`}
-                  x={i * COL + 1}
+                  x={i * col + 1}
                   y="0"
-                  width={COL - 2}
+                  width={col - 2}
                   height={PLOT_H}
                   fill="var(--blue)"
                   opacity="0.07"
@@ -246,7 +260,7 @@ export function VersionChart({
           </svg>
           <div
             className="vchart-rows"
-            style={{ gridTemplateColumns: `repeat(${columns.length}, ${COL}px)` }}
+            style={{ gridTemplateColumns: `repeat(${columns.length}, ${col}px)` }}
           >
             {columns.map((c, i) => {
               const prev = i > 0 ? columns[i - 1] : undefined;

@@ -39,6 +39,7 @@
   --zone-critical: oklch(0.89 0.07 25);
   --zone-watch-ink: oklch(0.45 0.09 85);
   --zone-escalate-ink: oklch(0.47 0.12 55);
+  --zone-critical-ink: oklch(0.45 0.17 27);
 
   --focus: oklch(0.55 0.17 255);
   --selection: oklch(0.88 0.06 250);
@@ -54,7 +55,7 @@
   --text-md: 0.875rem;
   --text-lg: 1rem;
   --text-xl: 1.1875rem;
-  --text-2xl: 1.4375rem;
+  --text-2xl: 1.5rem;
   --text-3xl: 1.75rem;
   --leading-tight: 1.2;
   --leading: 1.45;
@@ -103,6 +104,7 @@
     --zone-critical: oklch(0.33 0.07 25);
     --zone-watch-ink: oklch(0.85 0.1 95);
     --zone-escalate-ink: oklch(0.83 0.1 60);
+    --zone-critical-ink: oklch(0.85 0.09 25);
     --focus: oklch(0.75 0.12 250);
     --selection: oklch(0.38 0.07 250);
     --shadow-pop: 0 8px 28px oklch(0 0 0 / 0.45), 0 1px 3px oklch(0 0 0 / 0.4);
@@ -134,6 +136,7 @@
   --zone-critical: oklch(0.33 0.07 25);
   --zone-watch-ink: oklch(0.85 0.1 95);
   --zone-escalate-ink: oklch(0.83 0.1 60);
+  --zone-critical-ink: oklch(0.85 0.09 25);
   --focus: oklch(0.75 0.12 250);
   --selection: oklch(0.38 0.07 250);
   --shadow-pop: 0 8px 28px oklch(0 0 0 / 0.45), 0 1px 3px oklch(0 0 0 / 0.4);
