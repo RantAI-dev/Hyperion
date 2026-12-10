@@ -61,7 +61,7 @@ export function Webhooks({ projectId }: { projectId: string }) {
     <>
       <Section
         title="Webhooks"
-        description="Each call is signed: X-Hyperion-Signature carries an HMAC-SHA256 of the timestamp and body. Failed calls are retried with backoff for a day."
+        description="Each call is signed: X-Hyperion-Signature carries an HMAC-SHA256 of the timestamp and body. A failed call is retried a few times, waiting longer before each attempt."
       >
         {hooks.isPending ? (
           <SkeletonRows rows={2} />

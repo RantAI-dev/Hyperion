@@ -1,6 +1,6 @@
 import type { Id, Instant } from "./identity";
 import type { Run } from "./runs";
-import type { ChatMessage } from "./suites";
+import type { Assertion, ChatMessage } from "./suites";
 import type { Target, TargetVersion } from "./targets";
 
 // ---- Overview -------------------------------------------------------------------------------------
@@ -48,6 +48,30 @@ export interface Alert {
   firedAt: Instant;
   resolvedAt: Instant | null;
   slo: { id: Id; name: string };
+}
+
+/** Scores a sampled share of finished production traces with one check. */
+export interface OnlineEvaluator {
+  id: Id;
+  projectId: Id;
+  name: string;
+  assertion: Assertion;
+  /** Share of matching traces scored, 0 to 1. */
+  sampleRate: number;
+  /** Every key present must match the trace; `{}` matches all traces. */
+  filter: OnlineEvaluatorFilter;
+  /** Judge for a judged check; `null` uses the project's default judge. */
+  judgeId: Id | null;
+  isEnabled: boolean;
+  createdAt: Instant;
+  updatedAt: Instant;
+}
+
+export interface OnlineEvaluatorFilter {
+  targetKey?: string;
+  environment?: string;
+  /** The trace must carry every one of these tags. */
+  tags?: string[];
 }
 
 export interface Webhook {

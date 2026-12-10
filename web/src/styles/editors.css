@@ -156,6 +156,11 @@
   color: var(--ink-3);
 }
 
+/* A list of short conditions that may wrap between items but never inside one. */
+.phrase {
+  white-space: nowrap;
+}
+
 @media (max-width: 40rem) {
   .assertion-row {
     grid-template-columns: 1fr;
