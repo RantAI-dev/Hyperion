@@ -417,10 +417,16 @@ mod tests {
     }
 
     #[test]
-    fn a_timeout_is_504() {
+    fn a_timeout_is_504_and_the_adapter_gives_up_inside_the_server_bound() {
         let error = provider_error(&ProviderError::Timeout).into_api();
         assert_eq!(error.code, ErrorCode::Timeout);
         assert_eq!(error.code.status(), 504);
+        const {
+            assert!(
+                TARGET_TIMEOUT_MS < 30_000,
+                "the adapter must give up before the server's 30s request bound"
+            )
+        };
     }
 
     #[test]
