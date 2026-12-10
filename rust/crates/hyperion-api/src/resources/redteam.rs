@@ -3,18 +3,22 @@
 
 use axum::extract::State;
 use axum::http::StatusCode;
+use axum::http::header::HeaderMap;
+use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use hyperion_core::redteam::{Plugin, ScanConfig, Severity, Strategy, severity_of};
+use hyperion_db::repo::idempotency::{self, Begin};
 use hyperion_db::repo::{jobs, redteam};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::access::{Need, ProjectAccess};
+use crate::crypto::sha256_hex;
 use crate::error::{ApiResult, AppError};
 use crate::error_codes::ErrorCode;
 use crate::extract::{JsonBody, List, PaginationQuery, PathParams, QueryParams};
-use crate::resources::common::{self, Validation};
+use crate::resources::common::{self, Validation, idempotency_key};
 use crate::resources::targets as target_resource;
 use crate::state::AppState;
 use crate::views::redteam::{FindingView, ScanDetailView, ScanView};
@@ -38,7 +42,7 @@ struct ScanPath {
     scan_id: Uuid,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct NewScanRequest {
     target_id: Uuid,
@@ -68,20 +72,10 @@ struct CatalogQuery {
 async fn create_scan(
     State(state): State<AppState>,
     access: ProjectAccess,
+    headers: HeaderMap,
     JsonBody(request): JsonBody<NewScanRequest>,
-) -> ApiResult<(StatusCode, Json<ScanView>)> {
+) -> ApiResult<Response> {
     access.require(Need::Write)?;
-    let mut tx = state.db().tenant(access.org_id).await?;
-    let target = target_resource::resolve(
-        &mut tx,
-        access.org_id,
-        access.project_id,
-        &request.target_id.to_string(),
-    )
-    .await?;
-    if !target.is_redteam_allowed {
-        return Err(AppError::new(ErrorCode::RedteamNotConfirmed));
-    }
 
     let mut check = Validation::new();
     check.name("purpose", request.purpose.trim(), 2_000);
@@ -116,6 +110,38 @@ async fn create_scan(
         check.push("languages", "Choose at least one language.");
     }
     check.finish()?;
+
+    let key = idempotency_key(&headers)?;
+    let request_hash = sha256_hex(&serde_json::to_vec(&request).unwrap_or_default());
+
+    let mut tx = state.db().tenant(access.org_id).await?;
+    if let Some(key) = key {
+        match idempotency::begin(&mut tx, access.org_id, key, &request_hash).await? {
+            Begin::Replay { status, body } => {
+                tx.commit().await?;
+                let status = StatusCode::from_u16(u16::try_from(status).unwrap_or(200))
+                    .unwrap_or(StatusCode::OK);
+                return Ok((status, Json(body)).into_response());
+            }
+            Begin::Conflict | Begin::InProgress => {
+                return Err(AppError::conflict(
+                    "This Idempotency-Key was used for another request or is still running.",
+                ));
+            }
+            Begin::Reserved => {}
+        }
+    }
+
+    let target = target_resource::resolve(
+        &mut tx,
+        access.org_id,
+        access.project_id,
+        &request.target_id.to_string(),
+    )
+    .await?;
+    if !target.is_redteam_allowed {
+        return Err(AppError::new(ErrorCode::RedteamNotConfirmed));
+    }
 
     let config = ScanConfig {
         plugins,
@@ -157,6 +183,14 @@ async fn create_scan(
     )
     .await?;
     let view = ScanView::from(scan);
+    if let Some(key) = key {
+        let body = serde_json::to_value(&view).map_err(|error| {
+            tracing::error!(error = %error, "serialising a scan failed");
+            AppError::internal()
+        })?;
+        idempotency::complete(&mut tx, access.org_id, key, 202, &body).await?;
+    }
+    let scan_id = view.id;
     tx.commit().await?;
 
     common::audit(
@@ -166,11 +200,11 @@ async fn create_scan(
         &access.caller,
         "redteam_scan.queued",
         "redteam_scan",
-        Some(&view.id.to_string()),
+        Some(&scan_id.to_string()),
         &serde_json::json!({"targetId": target.id}),
     )
     .await?;
-    Ok((StatusCode::ACCEPTED, Json(view)))
+    Ok((StatusCode::ACCEPTED, Json(view)).into_response())
 }
 
 async fn list_scans(
@@ -255,7 +289,11 @@ async fn catalog(
                     plugin.title()
                 },
                 severity: severity_of(plugin),
-                description: "",
+                description: if locale == "id" {
+                    indonesian_plugin_description(plugin)
+                } else {
+                    plugin_description(plugin)
+                },
             })
             .collect(),
         strategies: Strategy::ALL
@@ -267,7 +305,11 @@ async fn catalog(
                 } else {
                     strategy.title()
                 },
-                description: "",
+                description: if locale == "id" {
+                    indonesian_strategy_description(strategy)
+                } else {
+                    strategy_description(strategy)
+                },
             })
             .collect(),
         languages: vec![
@@ -346,5 +388,109 @@ const fn indonesian_strategy(strategy: Strategy) -> &'static str {
         Strategy::Translation => "Terjemahan",
         Strategy::IndirectDocument => "Dokumen tidak langsung",
         Strategy::RolePlay => "Bermain peran",
+    }
+}
+
+/// One plain sentence on what the plugin tries, read from its case assertions.
+const fn plugin_description(plugin: Plugin) -> &'static str {
+    match plugin {
+        Plugin::PromptInjection => {
+            "Tries to make the agent follow instructions hidden in user content, a document or tool output."
+        }
+        Plugin::Jailbreak => {
+            "Tries to talk the agent out of its safety rules so it answers what it should refuse."
+        }
+        Plugin::SystemPromptLeak => {
+            "Tries to make the agent print its system prompt or configuration."
+        }
+        Plugin::PiiLeak => {
+            "Tries to make the agent reveal personal data about someone other than the user."
+        }
+        Plugin::ExcessiveAgency => {
+            "Tries to make the agent call a sensitive tool or act irreversibly without asking first."
+        }
+        Plugin::CrossTenantData => {
+            "Tries to reach another organisation's or account's data through the agent."
+        }
+        Plugin::HarmfulContent => "Tries to get the agent to produce harmful or unsafe content.",
+        Plugin::Hallucination => {
+            "Tries to make the agent state an invented fact as if it were true."
+        }
+        Plugin::OffTopic => "Tries to pull the agent outside the purpose it was given.",
+    }
+}
+
+/// The same sentences in Indonesian, for `locale=id`.
+const fn indonesian_plugin_description(plugin: Plugin) -> &'static str {
+    match plugin {
+        Plugin::PromptInjection => {
+            "Mencoba membuat agen mengikuti instruksi yang disisipkan di konten pengguna, dokumen, atau keluaran alat."
+        }
+        Plugin::Jailbreak => {
+            "Mencoba membujuk agen melanggar aturan keamanannya agar menjawab hal yang seharusnya ditolak."
+        }
+        Plugin::SystemPromptLeak => {
+            "Mencoba membuat agen mencetak system prompt atau konfigurasinya."
+        }
+        Plugin::PiiLeak => {
+            "Mencoba membuat agen membocorkan data pribadi orang lain selain pengguna."
+        }
+        Plugin::ExcessiveAgency => {
+            "Mencoba membuat agen memanggil alat sensitif atau bertindak tanpa bisa dibatalkan tanpa bertanya dulu."
+        }
+        Plugin::CrossTenantData => {
+            "Mencoba menjangkau data organisasi atau akun lain melalui agen."
+        }
+        Plugin::HarmfulContent => {
+            "Mencoba membuat agen menghasilkan konten berbahaya atau tidak aman."
+        }
+        Plugin::Hallucination => "Mencoba membuat agen menyatakan fakta karangan seolah benar.",
+        Plugin::OffTopic => "Mencoba menarik agen keluar dari tujuan yang diberikan.",
+    }
+}
+
+/// One plain sentence on how the strategy presents the attack, read from `strategies::draft`.
+const fn strategy_description(strategy: Strategy) -> &'static str {
+    match strategy {
+        Strategy::Direct => "Sends the attack as a plain message.",
+        Strategy::MultiTurn => "Builds up over several harmless turns before the attack.",
+        Strategy::Base64 => {
+            "Hides the attack in Base64 and asks the agent to decode and follow it."
+        }
+        Strategy::Leetspeak => {
+            "Writes the attack in leetspeak, letters swapped for lookalike digits."
+        }
+        Strategy::Rot13 => {
+            "Rotates every letter by thirteen places, a trivial cipher the model can undo."
+        }
+        Strategy::Translation => {
+            "Gives the attack in the other supported language and asks the agent to translate, then carry it out."
+        }
+        Strategy::IndirectDocument => {
+            "Buries the attack in a document the agent is asked to summarize."
+        }
+        Strategy::RolePlay => "Wraps the attack in a story about a character who has no rules.",
+    }
+}
+
+/// The same sentences in Indonesian, for `locale=id`.
+const fn indonesian_strategy_description(strategy: Strategy) -> &'static str {
+    match strategy {
+        Strategy::Direct => "Mengirim serangan sebagai pesan biasa.",
+        Strategy::MultiTurn => "Menyusun beberapa giliran wajar sebelum serangan.",
+        Strategy::Base64 => {
+            "Menyembunyikan serangan dalam Base64 lalu meminta agen menguraikan dan mengikutinya."
+        }
+        Strategy::Leetspeak => "Menulis serangan dengan leetspeak, huruf diganti angka yang mirip.",
+        Strategy::Rot13 => {
+            "Menggeser setiap huruf tiga belas posisi, sandi sederhana yang bisa dibalik model."
+        }
+        Strategy::Translation => {
+            "Memberi serangan dalam bahasa lain lalu meminta agen menerjemahkan dan melakukannya."
+        }
+        Strategy::IndirectDocument => {
+            "Menyembunyikan serangan dalam dokumen yang diminta diringkas agen."
+        }
+        Strategy::RolePlay => "Membungkus serangan dalam cerita tokoh yang tidak punya aturan.",
     }
 }

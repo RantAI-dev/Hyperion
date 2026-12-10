@@ -143,6 +143,76 @@ async fn a_scan_needs_confirmation_a_known_catalog_and_queues_one_job() {
 }
 
 #[tokio::test]
+async fn creating_a_scan_is_idempotent_with_a_key() {
+    let setup = setup().await;
+    allow_redteam(&setup).await;
+    let path = format!("/v1/projects/{}/redteam/scans", setup.project_id);
+    let body = scan_body(&setup);
+
+    let first = setup
+        .app
+        .send_with(
+            axum::http::Method::POST,
+            &path,
+            Some(body.clone()),
+            Auth::Cookie(&setup.cookie),
+            &[("Idempotency-Key", "scan-1")],
+        )
+        .await;
+    assert_eq!(first.status, StatusCode::ACCEPTED, "{}", first.body);
+    let scan_id = id_of(&first.json(), "/id");
+
+    let replay = setup
+        .app
+        .send_with(
+            axum::http::Method::POST,
+            &path,
+            Some(body),
+            Auth::Cookie(&setup.cookie),
+            &[("Idempotency-Key", "scan-1")],
+        )
+        .await;
+    assert_eq!(replay.status, StatusCode::ACCEPTED, "{}", replay.body);
+    assert_eq!(id_of(&replay.json(), "/id"), scan_id);
+
+    let mut other = scan_body(&setup);
+    other["purpose"] = json!("Another purpose.");
+    let conflict = setup
+        .app
+        .send_with(
+            axum::http::Method::POST,
+            &path,
+            Some(other),
+            Auth::Cookie(&setup.cookie),
+            &[("Idempotency-Key", "scan-1")],
+        )
+        .await;
+    assert_eq!(conflict.status, StatusCode::CONFLICT);
+    assert_eq!(conflict.code(), "conflict");
+
+    // One scan, one job: the replay did not queue a second run.
+    let mut tx = setup.app.tenant(&setup.org_id).await;
+    let scans: i64 =
+        sqlx::query_scalar("select count(*)::bigint from redteam_scans where org_id = $1")
+            .bind(Uuid::parse_str(&setup.org_id).unwrap())
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    let jobs: i64 = sqlx::query_scalar(
+        "select count(*)::bigint from jobs where org_id = $1 and kind = 'redteam_scan'",
+    )
+    .bind(Uuid::parse_str(&setup.org_id).unwrap())
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(scans, 1);
+    assert_eq!(jobs, 1);
+
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
 async fn the_catalog_lists_plugins_strategies_and_languages() {
     let setup = setup().await;
     let path = format!("/v1/projects/{}/redteam/catalog", setup.project_id);
@@ -155,6 +225,26 @@ async fn the_catalog_lists_plugins_strategies_and_languages() {
     assert_eq!(body["plugins"][0]["id"], "prompt_injection");
     assert_eq!(body["plugins"][0]["severity"], "high");
     assert_eq!(body["plugins"][0]["title"], "Prompt injection");
+    assert_eq!(
+        body["plugins"][0]["description"],
+        "Tries to make the agent follow instructions hidden in user content, a document or tool output."
+    );
+    for item in body["plugins"].as_array().unwrap() {
+        assert!(
+            item["description"]
+                .as_str()
+                .is_some_and(|text| text.ends_with('.')),
+            "{item}"
+        );
+    }
+    for item in body["strategies"].as_array().unwrap() {
+        assert!(
+            item["description"]
+                .as_str()
+                .is_some_and(|text| text.ends_with('.')),
+            "{item}"
+        );
+    }
 
     let indonesian = setup
         .app
@@ -163,9 +253,35 @@ async fn the_catalog_lists_plugins_strategies_and_languages() {
     assert_eq!(indonesian.status, StatusCode::OK);
     assert_eq!(indonesian.json()["plugins"][0]["title"], "Injeksi prompt");
     assert_eq!(
+        indonesian.json()["plugins"][0]["description"],
+        "Mencoba membuat agen mengikuti instruksi yang disisipkan di konten pengguna, dokumen, atau keluaran alat."
+    );
+    assert_eq!(
         indonesian.json()["languages"][1]["title"],
         "Bahasa Indonesia"
     );
+    for (english, translated) in body["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(indonesian.json()["plugins"].as_array().unwrap())
+    {
+        assert_ne!(
+            english["description"], translated["description"],
+            "{english}"
+        );
+    }
+    for (english, translated) in body["strategies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(indonesian.json()["strategies"].as_array().unwrap())
+    {
+        assert_ne!(
+            english["description"], translated["description"],
+            "{english}"
+        );
+    }
 
     setup.app.shutdown().await;
 }
