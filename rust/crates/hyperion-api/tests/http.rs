@@ -149,6 +149,33 @@ async fn instants_carry_exactly_three_fractional_digits() {
     assert_eq!(events.status, StatusCode::OK, "{}", events.body);
     assert_millis(&events.json()["data"][0]["createdAt"]);
 
+    // Monitors and review queues are views too: they carry the same instant format.
+    let slo = app
+        .post(
+            &format!("/v1/projects/{project_id}/slos"),
+            json!({
+                "name": "Error budget",
+                "indicator": "error_rate",
+                "comparator": "gte",
+                "objective": 0.05,
+                "windowMinutes": 60
+            }),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(slo.status, StatusCode::CREATED, "{}", slo.body);
+    assert_millis(&slo.json()["createdAt"]);
+
+    let queue = app
+        .post(
+            &format!("/v1/projects/{project_id}/annotation-queues"),
+            json!({"name": "Review"}),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(queue.status, StatusCode::CREATED, "{}", queue.body);
+    assert_millis(&queue.json()["createdAt"]);
+
     app.shutdown().await;
 }
 

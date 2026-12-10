@@ -82,7 +82,7 @@ async fn overview(
     )
     .await?;
 
-    let (traces_last_24h, cost_micro_usd_last_24h) =
+    let (traces_last_24h, cost_micro_usd_last_24h, is_cost_partial_last_24h) =
         traces::recent_stats(&mut tx, access.org_id, access.project_id, DAY_MINUTES).await?;
     let feedback_negative_last_24h =
         feedback::count_negative_recent(&mut tx, access.org_id, access.project_id, DAY_MINUTES)
@@ -158,5 +158,6 @@ async fn overview(
         traces_last_24h,
         feedback_negative_last_24h,
         cost_micro_usd_last_24h,
+        is_cost_partial_last_24h,
     }))
 }

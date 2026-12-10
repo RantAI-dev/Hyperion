@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 async fn reserve(test: &TestDb, org_id: Uuid, key: &str, hash: &str) -> Begin {
     let mut tx = test.db.tenant(org_id).await.unwrap();
-    let begin = idempotency::begin(&mut tx, org_id, key, hash)
+    let begin = idempotency::begin(&mut tx, org_id, None, None, key, hash)
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -55,9 +55,17 @@ async fn two_concurrent_begins_reserve_exactly_once() {
     // The winner completes; the next caller replays that response.
     let mut tx = test.db.tenant(org_id).await.unwrap();
     assert!(
-        idempotency::complete(&mut tx, org_id, "key-1", 201, &json!({ "id": "a" }))
-            .await
-            .unwrap()
+        idempotency::complete(
+            &mut tx,
+            org_id,
+            None,
+            None,
+            "key-1",
+            201,
+            &json!({ "id": "a" })
+        )
+        .await
+        .unwrap()
     );
     tx.commit().await.unwrap();
 
@@ -89,7 +97,7 @@ async fn another_body_conflicts_and_an_abandoned_key_can_be_retried() {
     {
         let mut tx = test.db.tenant(org_id).await.unwrap();
         assert!(
-            idempotency::abandon(&mut tx, org_id, "key-1")
+            idempotency::abandon(&mut tx, org_id, None, None, "key-1")
                 .await
                 .unwrap()
         );
@@ -104,9 +112,17 @@ async fn another_body_conflicts_and_an_abandoned_key_can_be_retried() {
     {
         let mut tx = test.db.tenant(org_id).await.unwrap();
         assert!(
-            idempotency::complete(&mut tx, org_id, "key-1", 200, &json!({ "id": "b" }))
-                .await
-                .unwrap()
+            idempotency::complete(
+                &mut tx,
+                org_id,
+                None,
+                None,
+                "key-1",
+                200,
+                &json!({ "id": "b" })
+            )
+            .await
+            .unwrap()
         );
         tx.commit().await.unwrap();
     }
@@ -115,14 +131,22 @@ async fn another_body_conflicts_and_an_abandoned_key_can_be_retried() {
     {
         let mut tx = test.db.tenant(org_id).await.unwrap();
         assert!(
-            !idempotency::abandon(&mut tx, org_id, "key-1")
+            !idempotency::abandon(&mut tx, org_id, None, None, "key-1")
                 .await
                 .unwrap()
         );
         assert!(
-            !idempotency::complete(&mut tx, org_id, "key-1", 500, &json!({ "id": "c" }))
-                .await
-                .unwrap()
+            !idempotency::complete(
+                &mut tx,
+                org_id,
+                None,
+                None,
+                "key-1",
+                500,
+                &json!({ "id": "c" })
+            )
+            .await
+            .unwrap()
         );
         tx.commit().await.unwrap();
     }
@@ -196,9 +220,17 @@ async fn a_crashed_reservation_is_taken_over_after_ten_minutes() {
     {
         let mut tx = test.db.tenant(org_id).await.unwrap();
         assert!(
-            idempotency::complete(&mut tx, org_id, "key-stale", 200, &json!({ "id": "taken" }))
-                .await
-                .unwrap()
+            idempotency::complete(
+                &mut tx,
+                org_id,
+                None,
+                None,
+                "key-stale",
+                200,
+                &json!({ "id": "taken" })
+            )
+            .await
+            .unwrap()
         );
         tx.commit().await.unwrap();
     }

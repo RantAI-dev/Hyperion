@@ -59,6 +59,8 @@ pub fn routes() -> Router<AppState> {
 // stays closed to embed tokens.
 
 const RUN_STATUSES: [&str; 5] = ["queued", "running", "succeeded", "failed", "cancelled"];
+/// Who may ask for a run. `publish` is written only by the version route itself.
+const RUN_TRIGGERS: &[&str] = &["api", "ci"];
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -73,6 +75,9 @@ struct NewRunRequest {
     budget_micro_usd: Option<i64>,
     #[serde(default)]
     is_dry_run: Option<bool>,
+    /// Who asked for the run: `api` for a person or an agent, `ci` for a pipeline. Absent is `api`.
+    #[serde(default)]
+    trigger: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -116,6 +121,8 @@ async fn create_run(
     if request.budget_micro_usd.is_some_and(|budget| budget < 0) {
         check.push("budgetMicroUsd", "Use zero or more micro-USD.");
     }
+    let trigger = request.trigger.as_deref().unwrap_or("api");
+    check.one_of("trigger", trigger, RUN_TRIGGERS);
     check.finish()?;
 
     let key = idempotency_key(&headers)?;
@@ -125,7 +132,16 @@ async fn create_run(
 
     let mut tx = state.db().tenant(access.org_id).await?;
     if let Some(key) = key {
-        match idempotency::begin(&mut tx, access.org_id, key, &request_hash).await? {
+        match idempotency::begin(
+            &mut tx,
+            access.org_id,
+            Some(access.project_id),
+            access.caller.actor_id().as_deref(),
+            key,
+            &request_hash,
+        )
+        .await?
+        {
             Begin::Replay { status, body } => {
                 tx.commit().await?;
                 let status = StatusCode::from_u16(u16::try_from(status).unwrap_or(200))
@@ -199,7 +215,16 @@ async fn create_run(
                 tracing::error!(error = %error, "serialising an estimate failed");
                 AppError::internal()
             })?;
-            idempotency::complete(&mut tx, access.org_id, key, 200, &body).await?;
+            idempotency::complete(
+                &mut tx,
+                access.org_id,
+                Some(access.project_id),
+                access.caller.actor_id().as_deref(),
+                key,
+                200,
+                &body,
+            )
+            .await?;
         }
         tx.commit().await?;
         return Ok((StatusCode::OK, Json(estimated)).into_response());
@@ -235,11 +260,12 @@ async fn create_run(
             suite_id: suite.id,
             target_id: target.id,
             target_version_id: version.as_ref().map(|version| version.id),
-            trigger: "api",
+            trigger,
             resolved_suite: &resolved,
             baseline_run_id: baseline.as_ref().map(|base| base.id),
             estimated_cost_micro_usd: Some(estimated.estimated_cost_micro_usd.0),
             budget_micro_usd: request.budget_micro_usd,
+            trials_per_case: request.trials.and_then(|trials| i32::try_from(trials).ok()),
             is_redteam: false,
             created_by,
         },
@@ -274,7 +300,16 @@ async fn create_run(
             tracing::error!(error = %error, "serialising a run failed");
             AppError::internal()
         })?;
-        idempotency::complete(&mut tx, access.org_id, key, 202, &body).await?;
+        idempotency::complete(
+            &mut tx,
+            access.org_id,
+            Some(access.project_id),
+            access.caller.actor_id().as_deref(),
+            key,
+            202,
+            &body,
+        )
+        .await?;
     }
     let run_id = view.id;
     tx.commit().await?;
@@ -430,10 +465,35 @@ async fn compare_runs(
             "A baseline run must be of the same suite.",
         ));
     }
-    let comparison = run_data::comparison(&mut tx, access.org_id, &base, &head).await?;
+    // A side that has not finished cannot be compared yet; a side that failed or was cancelled
+    // has no summary to compare, which is an answer (with a reason), not an error.
+    for side in [&base, &head] {
+        if matches!(side.status.as_str(), "queued" | "running") {
+            return Err(AppError::new(ErrorCode::RunNotFinished)
+                .details(serde_json::json!({"runId": side.id})));
+        }
+    }
+    let reason = if base.summary.is_none() {
+        Some(format!(
+            "The base run {} before it finished, so there is nothing to compare.",
+            base.status
+        ))
+    } else if head.summary.is_none() {
+        Some(format!(
+            "The head run {} before it finished, so there is nothing to compare.",
+            head.status
+        ))
+    } else {
+        None
+    };
+    let comparison = match &reason {
+        Some(_) => None,
+        None => Some(run_data::comparison(&mut tx, access.org_id, &base, &head).await?),
+    };
     tx.commit().await?;
     Ok(Json(ComparisonView {
         comparison,
+        reason,
         base_run_id: base.id,
         head_run_id: head.id,
     }))

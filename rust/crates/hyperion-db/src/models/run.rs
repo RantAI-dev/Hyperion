@@ -25,9 +25,14 @@ pub struct Run {
     pub error: Option<Value>,
     pub progress_done: i32,
     pub progress_total: i32,
-    pub cost_micro_usd: i64,
+    /// Running total of the priced trials; `None` when none is priced yet.
+    pub cost_micro_usd: Option<i64>,
+    /// True when at least one trial's cost is unknown, so the total is a lower bound.
+    pub is_cost_partial: bool,
     pub estimated_cost_micro_usd: Option<i64>,
     pub budget_micro_usd: Option<i64>,
+    /// Trials per case this run pinned; `None` uses the suite's default.
+    pub trials_per_case: Option<i32>,
     pub is_redteam: bool,
     pub created_by: Option<Uuid>,
     #[serde(serialize_with = "crate::time::serialize_option")]
@@ -54,8 +59,10 @@ pub struct Trial {
     pub is_passed: bool,
     pub error: Option<String>,
     pub latency_ms: Option<i64>,
-    pub cost_micro_usd: i64,
-    pub judge_cost_micro_usd: i64,
+    /// `None` when the target's model has no price row.
+    pub cost_micro_usd: Option<i64>,
+    /// `None` when the judge's model has no price row.
+    pub judge_cost_micro_usd: Option<i64>,
     pub trace_id: Option<String>,
     #[serde(serialize_with = "crate::time::serialize")]
     pub created_at: DateTime<Utc>,

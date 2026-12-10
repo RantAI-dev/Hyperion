@@ -47,8 +47,9 @@ pub struct TrialResult {
     pub is_passed: bool,
     pub error: Option<String>,
     /// Judge cost for this trial; the target's cost is in `output.costMicroUsd`.
+    /// `None` when the judge's model has no price row.
     #[serde(default)]
-    pub judge_cost_micro_usd: MicroUsd,
+    pub judge_cost_micro_usd: Option<MicroUsd>,
 }
 
 /// The aggregate for one case across its trials.
@@ -82,7 +83,11 @@ pub struct RunSummary {
     pub ci_low: f64,
     pub ci_high: f64,
     pub errors: u32,
-    pub cost_micro_usd: MicroUsd,
+    /// Sum of the known trial costs, or `None` when every trial's cost is unknown.
+    pub cost_micro_usd: Option<MicroUsd>,
+    /// True when at least one trial's cost could not be priced, so the stamp is a lower bound.
+    #[serde(default)]
+    pub is_cost_partial: bool,
     pub latency_p50_ms: u64,
     pub latency_p95_ms: u64,
     /// Mean of each metric across all trials, sorted by name.

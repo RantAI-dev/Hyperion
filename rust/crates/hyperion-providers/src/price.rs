@@ -76,15 +76,15 @@ impl PriceTable {
 
     /// Cost for one completion: `ceil((in*pi + out*po) / 1_000_000)` using
     /// the longest `model_prefix` that prefixes `model`, across providers.
-    /// Returns 0 when no row matches.
+    /// `None` when no row matches: an unpriced model's cost is unknown, not zero.
     #[must_use]
-    pub fn cost(&self, model: &str, tokens: TokenUsage) -> MicroUsd {
+    pub fn cost(&self, model: &str, tokens: TokenUsage) -> Option<MicroUsd> {
         let row = self
             .0
             .iter()
             .filter(|r| model.starts_with(&r.model_prefix))
             .max_by_key(|r| r.model_prefix.len());
-        row.map_or(MicroUsd(0), |r| {
+        row.map(|r| {
             let total = u128::from(tokens.input)
                 * u128::try_from(r.input_micro_usd_per_mtok).unwrap_or_default()
                 + u128::from(tokens.output)
@@ -114,7 +114,10 @@ mod tests {
     fn builtin_gpt4o_mini_cost() {
         let table = PriceTable::builtin();
         // 1000 in * 150000 + 1000 out * 600000 = 750000000 / 1e6 = 750.
-        assert_eq!(table.cost("gpt-4o-mini", tokens(1000, 1000)), MicroUsd(750));
+        assert_eq!(
+            table.cost("gpt-4o-mini", tokens(1000, 1000)),
+            Some(MicroUsd(750))
+        );
     }
 
     #[test]
@@ -123,21 +126,21 @@ mod tests {
         // "gpt-4o-mini" (9 chars) beats "gpt-4o" (6 chars) for "gpt-4o-mini-x".
         let mini = table.cost("gpt-4o-mini-x", tokens(1_000_000, 0));
         let plain = table.cost("gpt-4o-x", tokens(1_000_000, 0));
-        assert_eq!(mini, MicroUsd(150_000));
-        assert_eq!(plain, MicroUsd(2_500_000));
+        assert_eq!(mini, Some(MicroUsd(150_000)));
+        assert_eq!(plain, Some(MicroUsd(2_500_000)));
     }
 
     #[test]
     fn rounds_up() {
         let table = PriceTable::builtin();
-        assert_eq!(table.cost("gpt-4o-mini", tokens(1, 0)), MicroUsd(1));
+        assert_eq!(table.cost("gpt-4o-mini", tokens(1, 0)), Some(MicroUsd(1)));
     }
 
     #[test]
-    fn unknown_model_is_zero() {
+    fn an_unpriced_model_has_no_cost() {
         let table = PriceTable::builtin();
-        assert_eq!(table.cost("unknown-model", tokens(100, 100)), MicroUsd(0));
-        assert_eq!(table.cost("gpt-4o-mini", tokens(0, 0)), MicroUsd(0));
+        assert_eq!(table.cost("unknown-model", tokens(100, 100)), None);
+        assert_eq!(table.cost("gpt-4o-mini", tokens(0, 0)), Some(MicroUsd(0)));
     }
 
     #[test]
@@ -198,7 +201,7 @@ mod tests {
         // 500 in * 800000 + 500 out * 4000000 = 2.4e9 / 1e6 = 2400.
         assert_eq!(
             table.cost("claude-3-5-haiku-20241022", tokens(500, 500)),
-            MicroUsd(2400)
+            Some(MicroUsd(2400))
         );
     }
 }

@@ -13,7 +13,11 @@ pub(crate) fn latency_ms(ctx: &RuleContext<'_>, max: u64) -> Eval {
 }
 
 pub(crate) fn cost_micro_usd(ctx: &RuleContext<'_>, max: i64) -> Eval {
-    let cost = ctx.output.cost_micro_usd.0;
+    let Some(cost) = ctx.output.cost_micro_usd.map(|cost| cost.0) else {
+        return Ok(RuleEval::undetermined(
+            "The model has no price, so the cost is unknown.".to_owned(),
+        ));
+    };
     Ok(RuleEval::binary(
         cost <= max,
         format!("Cost {cost} micro-USD is above the maximum {max} micro-USD."),
@@ -194,7 +198,7 @@ mod tests {
     #[test]
     fn cost_is_a_maximum() {
         let output = output("done");
-        assert_eq!(output.cost_micro_usd.0, 250);
+        assert_eq!(output.cost_micro_usd, Some(crate::money::MicroUsd(250)));
         assert!(evaluate(AssertionKind::CostMicroUsd { max: 250 }, &output).is_passed);
         let pricey = evaluate(AssertionKind::CostMicroUsd { max: 100 }, &output);
         assert!(!pricey.is_passed);

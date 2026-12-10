@@ -48,6 +48,8 @@ impl Default for GateSpec {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GateReasonCode {
+    /// The run failed or was cancelled, so no threshold could be read from it.
+    RunNotSuccessful,
     PassRateBelowMinimum,
     TooManyRegressions,
     RequiredCaseFailed,
@@ -143,16 +145,29 @@ pub fn evaluate_gate(
         }
     }
 
-    if let Some(maximum) = spec.max_cost_micro_usd
-        && summary.cost_micro_usd.0 > maximum
-    {
-        reasons.push(GateReason {
-            code: GateReasonCode::CostAboveMaximum,
-            message: format!(
-                "Cost {} micro-USD is above the maximum {} micro-USD.",
-                summary.cost_micro_usd.0, maximum
-            ),
-        });
+    // A cost that is unknown, or only a lower bound, cannot prove the budget held. The reason says
+    // so as a missing metric rather than passing silently.
+    if let Some(maximum) = spec.max_cost_micro_usd {
+        match summary.cost_micro_usd {
+            Some(cost) if cost.0 > maximum => reasons.push(GateReason {
+                code: GateReasonCode::CostAboveMaximum,
+                message: format!(
+                    "Cost {} micro-USD is above the maximum {maximum} micro-USD.",
+                    cost.0
+                ),
+            }),
+            Some(_) if summary.is_cost_partial => reasons.push(GateReason {
+                code: GateReasonCode::MetricMissing,
+                message: "Some calls have an unpriced model, so the total cost is a lower bound."
+                    .to_owned(),
+            }),
+            Some(_) => {}
+            None => reasons.push(GateReason {
+                code: GateReasonCode::MetricMissing,
+                message: "No call in the run has a priced model, so the cost is unknown."
+                    .to_owned(),
+            }),
+        }
     }
 
     if let Some(maximum) = spec.max_latency_p95_ms
@@ -210,7 +225,8 @@ mod tests {
             ci_low: 0.0,
             ci_high: 1.0,
             errors: 0,
-            cost_micro_usd: MicroUsd(1_000),
+            cost_micro_usd: Some(MicroUsd(1_000)),
+            is_cost_partial: false,
             latency_p50_ms: 100,
             latency_p95_ms: 500,
             metric_means: vec![("faithfulness".to_owned(), 0.9)],
@@ -333,7 +349,7 @@ mod tests {
             added: 0,
             removed: 0,
             pass_rate_delta: -0.1,
-            cost_delta_micro_usd: 0,
+            cost_delta_micro_usd: Some(0),
             latency_p95_delta_ms: 0,
             metric_deltas: Vec::new(),
         };
@@ -360,7 +376,7 @@ mod tests {
         };
         assert!(evaluate_gate(&spec, &summary(1.0), &[], &BTreeSet::new(), None).is_passed);
         let mut expensive = summary(1.0);
-        expensive.cost_micro_usd = MicroUsd(1_001);
+        expensive.cost_micro_usd = Some(MicroUsd(1_001));
         expensive.latency_p95_ms = 501;
         let result = evaluate_gate(&spec, &expensive, &[], &BTreeSet::new(), None);
         assert_eq!(result.reasons.len(), 2);

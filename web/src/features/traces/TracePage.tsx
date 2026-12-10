@@ -42,7 +42,7 @@ export function TracePage() {
         description={
           <>
             {when(t.startedAt)}, {ms(t.durationMs)}, {count(t.tokensInput + t.tokensOutput)} tokens,{" "}
-            {usd(t.costMicroUsd)}
+            {t.isCostPartial ? `at least ${usd(t.costMicroUsd)}` : usd(t.costMicroUsd)}
             {t.status === "error" ? (
               <>
                 {" "}

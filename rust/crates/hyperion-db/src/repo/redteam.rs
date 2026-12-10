@@ -47,6 +47,32 @@ pub async fn set_status(
     Ok(())
 }
 
+/// Claims the scan's suite and run: true when this caller set them, false when another attempt
+/// already did. Setting both ids in one statement means a scan never points at a half-created pair,
+/// and `run_id is null` makes exactly one of two concurrent attempts the winner.
+///
+/// # Errors
+/// A driver error.
+pub async fn claim_run(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    scan_id: Uuid,
+    suite_id: Uuid,
+    run_id: Uuid,
+) -> Result<bool, DbError> {
+    let changed = sqlx::query(
+        "update redteam_scans set suite_id = $3, run_id = $4
+         where org_id = $1 and id = $2 and run_id is null",
+    )
+    .bind(org_id)
+    .bind(scan_id)
+    .bind(suite_id)
+    .bind(run_id)
+    .execute(&mut *conn)
+    .await?;
+    Ok(changed.rows_affected() > 0)
+}
+
 /// Records how many findings the scan produced.
 ///
 /// # Errors

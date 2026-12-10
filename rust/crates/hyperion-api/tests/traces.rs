@@ -166,6 +166,7 @@ async fn a_json_export_round_trips_into_a_trace_with_spans() {
     assert_eq!(body["tokensInput"], 5);
     assert_eq!(body["tokensOutput"], 7);
     assert!(body["costMicroUsd"].as_i64().unwrap() > 0);
+    assert_eq!(body["isCostPartial"], false);
     assert_eq!(body["durationMs"], 500);
     let spans = body["spans"].as_array().unwrap();
     assert_eq!(spans.len(), 2);
@@ -762,6 +763,26 @@ async fn a_trace_becomes_a_case_and_negative_feedback_is_queued() {
     assert_eq!(queue_count, 1);
     assert_eq!(origin["reason"], "feedback");
 
+    // The queue the thumbs-down created asks the default review questions.
+    let mut tx = setup.app.tenant(&setup.org_id).await;
+    let (name, description, rubric): (String, String, Value) = sqlx::query_as(
+        "select name, description, rubric from annotation_queues
+         where org_id = $1 and project_id = $2",
+    )
+    .bind(Uuid::parse_str(&setup.org_id).unwrap())
+    .bind(Uuid::parse_str(&setup.project_id).unwrap())
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(name, "Production review");
+    assert_eq!(
+        description,
+        "Answers users marked as unhelpful, and samples flagged by online evaluators."
+    );
+    assert_eq!(rubric.as_array().unwrap().len(), 3, "{rubric}");
+    assert_eq!(rubric[2]["key"], "failure");
+
     let with_feedback = setup
         .app
         .get(
@@ -1169,6 +1190,138 @@ async fn online_evaluators_are_validated_and_crud() {
         .delete(&format!("{path}/{id}"), Auth::Cookie(&setup.cookie))
         .await;
     assert_eq!(deleted.status, StatusCode::NO_CONTENT);
+
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_online_evaluator_judge_is_cleared_by_null_and_kept_when_absent() {
+    let setup = setup().await;
+    let judge = setup
+        .app
+        .post(
+            &format!("/v1/projects/{}/judges", setup.project_id),
+            json!({
+                "key": "grader",
+                "name": "Grader",
+                "provider": "openai",
+                "model": "gpt-4o-mini"
+            }),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(judge.status, StatusCode::CREATED, "{}", judge.body);
+    let judge_id = id_of(&judge.json(), "/id");
+
+    let created = setup
+        .app
+        .post(
+            &format!("/v1/projects/{}/online-evaluators", setup.project_id),
+            json!({
+                "name": "quality",
+                "assertion": {"type": "contains", "value": "hi"},
+                "sampleRate": 0.5,
+                "judgeId": judge_id
+            }),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    assert_eq!(created.json()["judgeId"], judge_id);
+    let id = id_of(&created.json(), "/id");
+
+    // Absent keeps the judge.
+    let kept = setup
+        .app
+        .patch(
+            &format!("/v1/projects/{}/online-evaluators/{id}", setup.project_id),
+            json!({"sampleRate": 0.25}),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(kept.status, StatusCode::OK, "{}", kept.body);
+    assert_eq!(kept.json()["judgeId"], judge_id);
+
+    // `null` clears it.
+    let cleared = setup
+        .app
+        .patch(
+            &format!("/v1/projects/{}/online-evaluators/{id}", setup.project_id),
+            json!({"judgeId": null}),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(cleared.status, StatusCode::OK, "{}", cleared.body);
+    assert!(cleared.json()["judgeId"].is_null(), "{}", cleared.body);
+
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_trace_model_comes_from_the_model_span_and_an_unpriced_model_costs_nothing() {
+    let setup = setup().await;
+    let trace_id = "5566778899aabbccddeeff0011223344";
+    let root_span = "1111111111111111";
+    let child_span = "2222222222222222";
+    // The agent request names no model; the chat span it calls does, and it is not in the table.
+    let body = json!({
+        "resourceSpans": [{"scopeSpans": [{"spans": [
+            {
+                "traceId": trace_id,
+                "spanId": root_span,
+                "name": "invoke_agent",
+                "startTimeUnixNano": START_NANOS.to_string(),
+                "endTimeUnixNano": (START_NANOS + DURATION_NANOS).to_string(),
+                "attributes": [attribute_string("hyperion.input", "hello")],
+            },
+            {
+                "traceId": trace_id,
+                "spanId": child_span,
+                "parentSpanId": root_span,
+                "name": "chat",
+                "startTimeUnixNano": (START_NANOS + 10_000_000).to_string(),
+                "endTimeUnixNano": (START_NANOS + 400_000_000).to_string(),
+                "attributes": [
+                    attribute_string("gen_ai.request.model", "gpt-5-mini"),
+                    attribute_int("gen_ai.usage.input_tokens", 40),
+                    attribute_int("gen_ai.usage.output_tokens", 8),
+                ],
+            }
+        ]}]}]
+    });
+    let exported = setup
+        .app
+        .send_bytes(
+            axum::http::Method::POST,
+            "/otlp/v1/traces",
+            body.to_string().into_bytes(),
+            Auth::Bearer(&setup.key),
+            &json_headers(),
+        )
+        .await;
+    assert_eq!(exported.status, StatusCode::OK, "{}", exported.body);
+
+    let reply = setup
+        .app
+        .get(
+            &format!("/v1/projects/{}/traces/{trace_id}", setup.project_id),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let body = reply.json();
+    assert_eq!(
+        body["model"], "gpt-5-mini",
+        "the child span names the model"
+    );
+    assert!(body["costMicroUsd"].is_null(), "{}", body);
+    assert_eq!(body["isCostPartial"], true);
+    let spans = body["spans"].as_array().unwrap();
+    let chat = spans
+        .iter()
+        .find(|span| span["spanId"] == child_span)
+        .unwrap();
+    assert!(chat["costMicroUsd"].is_null(), "{}", chat);
 
     setup.app.shutdown().await;
 }

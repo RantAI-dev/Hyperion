@@ -316,7 +316,7 @@ fn scale_range(field: &Value) -> (f64, f64) {
 }
 
 fn rubric_value(rubric: Option<Value>) -> ApiResult<Value> {
-    match rubric.unwrap_or_else(|| Value::Array(Vec::new())) {
+    match rubric.unwrap_or_else(annotation::default_rubric) {
         Value::Array(values) => Ok(Value::Array(values)),
         _ => Err(AppError::field("rubric", "Rubric is a list of fields.")),
     }

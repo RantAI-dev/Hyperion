@@ -166,6 +166,7 @@ fn parsed_span(
 
     // Pricing sees the model string as the producer sent it, not the stored, capped copy. A
     // negative price is not a credit; it is treated as no price at all.
+    // No price row means the cost is unknown, not free: the column stays NULL.
     let cost_micro_usd = mapping::cost_micro_usd(&mapper)
         .or_else(|| {
             priced(
@@ -176,8 +177,7 @@ fn parsed_span(
                 tokens_output,
             )
         })
-        .filter(|cost| *cost >= 0)
-        .unwrap_or(0);
+        .filter(|cost| *cost >= 0);
     let stored_model = model.map(capped);
     let stored_provider = provider.map(capped);
 
@@ -450,7 +450,7 @@ fn empty_delta(trace_id: &str) -> TraceDelta {
         has_error: false,
         tokens_input: 0,
         tokens_output: 0,
-        cost_micro_usd: 0,
+        cost_micro_usd: None,
         span_count: 0,
         started_at: DateTime::<Utc>::UNIX_EPOCH,
         ended_at: None,
@@ -645,7 +645,7 @@ mod tests {
         );
         assert_eq!(row.duration_ms, Some(1500));
         assert_eq!(row.tokens_input, 0);
-        assert_eq!(row.cost_micro_usd, 0);
+        assert_eq!(row.cost_micro_usd, None);
     }
 
     #[test]
@@ -1105,7 +1105,7 @@ mod tests {
         let mut span = span();
         span.attributes = vec![attribute("hyperion.cost_micro_usd", integer(999))];
         let batch = normalise(&request(vec![span]), &Limits::default(), &Price(1));
-        assert_eq!(batch.spans.first().unwrap().cost_micro_usd, 999);
+        assert_eq!(batch.spans.first().unwrap().cost_micro_usd, Some(999));
     }
 
     #[test]
@@ -1116,23 +1116,27 @@ mod tests {
             attribute("gen_ai.usage.input_tokens", integer(10)),
         ];
         let batch = normalise(&request(vec![span]), &Limits::default(), &Price(250));
-        assert_eq!(batch.spans.first().unwrap().cost_micro_usd, 250);
+        assert_eq!(batch.spans.first().unwrap().cost_micro_usd, Some(250));
     }
 
     #[test]
-    fn a_span_without_a_model_costs_nothing() {
+    fn a_span_without_a_model_has_an_unknown_cost() {
         let mut span = span();
         span.attributes = vec![attribute("gen_ai.usage.input_tokens", integer(10))];
         let batch = normalise(&request(vec![span]), &Limits::default(), &Price(250));
-        assert_eq!(batch.spans.first().unwrap().cost_micro_usd, 0);
+        assert_eq!(batch.spans.first().unwrap().cost_micro_usd, None);
+        assert!(
+            batch.traces.first().unwrap().cost_micro_usd.is_none(),
+            "a usage span with no price makes the trace total unknown"
+        );
     }
 
     #[test]
-    fn a_span_without_tokens_costs_nothing() {
+    fn a_span_without_tokens_has_an_unknown_cost() {
         let mut span = span();
         span.attributes = vec![attribute("gen_ai.request.model", string("gpt-4o-mini"))];
         let batch = normalise(&request(vec![span]), &Limits::default(), &Price(250));
-        assert_eq!(batch.spans.first().unwrap().cost_micro_usd, 0);
+        assert_eq!(batch.spans.first().unwrap().cost_micro_usd, None);
     }
 
     #[test]
@@ -1143,8 +1147,8 @@ mod tests {
             attribute("gen_ai.usage.input_tokens", integer(10)),
         ];
         let batch = normalise(&request(vec![span]), &Limits::default(), &Price(-250));
-        assert_eq!(batch.spans.first().unwrap().cost_micro_usd, 0);
-        assert_eq!(batch.traces.first().unwrap().cost_micro_usd, 0);
+        assert_eq!(batch.spans.first().unwrap().cost_micro_usd, None);
+        assert_eq!(batch.traces.first().unwrap().cost_micro_usd, None);
     }
 
     #[test]
@@ -1161,7 +1165,7 @@ mod tests {
         assert!(!trace.has_root_span);
         assert_eq!(trace.tokens_input, 40);
         assert_eq!(trace.tokens_output, 8);
-        assert_eq!(trace.cost_micro_usd, 12);
+        assert_eq!(trace.cost_micro_usd, Some(12));
     }
 
     fn root_with_child() -> Vec<Span> {
@@ -1214,7 +1218,7 @@ mod tests {
         // The root's usage is skipped because the child also carries usage; only the leaf counts.
         assert_eq!(trace.tokens_input, 0);
         assert_eq!(trace.tokens_output, 5);
-        assert_eq!(trace.cost_micro_usd, 70);
+        assert_eq!(trace.cost_micro_usd, Some(70));
         assert_eq!(
             trace.started_at,
             from_unix_nanos(1_544_712_660_000_000_000).unwrap()

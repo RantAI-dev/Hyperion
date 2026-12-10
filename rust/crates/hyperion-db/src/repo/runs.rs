@@ -23,6 +23,8 @@ pub struct NewRun<'a> {
     pub baseline_run_id: Option<Uuid>,
     pub estimated_cost_micro_usd: Option<i64>,
     pub budget_micro_usd: Option<i64>,
+    /// Trials per case for this run; `None` keeps the suite's default.
+    pub trials_per_case: Option<i32>,
     pub is_redteam: bool,
     pub created_by: Option<Uuid>,
 }
@@ -36,8 +38,8 @@ pub async fn create(conn: &mut PgConnection, new: &NewRun<'_>) -> Result<Run, Db
         "insert into runs
            (id, org_id, project_id, suite_id, target_id, target_version_id, status, trigger,
             resolved_suite, baseline_run_id, estimated_cost_micro_usd, budget_micro_usd,
-            is_redteam, created_by)
-         values ($1, $2, $3, $4, $5, $6, 'queued', $7, $8, $9, $10, $11, $12, $13)
+            trials_per_case, is_redteam, created_by)
+         values ($1, $2, $3, $4, $5, $6, 'queued', $7, $8, $9, $10, $11, $12, $13, $14)
          returning *",
     )
     .bind(Uuid::now_v7())
@@ -51,6 +53,7 @@ pub async fn create(conn: &mut PgConnection, new: &NewRun<'_>) -> Result<Run, Db
     .bind(new.baseline_run_id)
     .bind(new.estimated_cost_micro_usd)
     .bind(new.budget_micro_usd)
+    .bind(new.trials_per_case)
     .bind(new.is_redteam)
     .bind(new.created_by)
     .fetch_one(&mut *conn)
@@ -151,7 +154,8 @@ pub async fn set_progress(
     Ok(run)
 }
 
-/// Adds a chunk of spend to the run's total.
+/// Adds a chunk of spend to the run's total. `None` means the trial's cost is unknown: the total
+/// is left as it is and the run is marked partial, so it is never read as the whole cost.
 ///
 /// # Errors
 /// `DbError::NotFound` when the run does not exist in this tenant.
@@ -159,10 +163,16 @@ pub async fn add_cost(
     conn: &mut PgConnection,
     org_id: Uuid,
     id: Uuid,
-    micro_usd: i64,
+    micro_usd: Option<i64>,
 ) -> Result<Run, DbError> {
     let run = sqlx::query_as::<_, Run>(
-        "update runs set cost_micro_usd = cost_micro_usd + $3
+        "update runs set
+           cost_micro_usd = case
+             when $3::bigint is null then cost_micro_usd
+             else coalesce(cost_micro_usd, 0) + $3
+           end,
+           is_cost_partial = is_cost_partial or $3::bigint is null,
+           updated_at = now()
          where org_id = $1 and id = $2 returning *",
     )
     .bind(org_id)
@@ -172,6 +182,23 @@ pub async fn add_cost(
     .await?
     .ok_or(DbError::NotFound)?;
     Ok(run)
+}
+
+/// Deletes a run that never started, for an attempt that lost the race to claim it.
+///
+/// # Errors
+/// A driver error.
+pub async fn discard_queued(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    id: Uuid,
+) -> Result<(), DbError> {
+    sqlx::query("delete from runs where org_id = $1 and id = $2 and status = 'queued'")
+        .bind(org_id)
+        .bind(id)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
 }
 
 /// Sets the terminal state, the summary and whatever the gate and comparison produced.

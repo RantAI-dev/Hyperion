@@ -90,7 +90,7 @@ fn an_openai_chat_span_with_a_tool_call_becomes_rows_and_a_delta() {
     assert_eq!(chat.model.as_deref(), Some("gpt-4o-mini-2024-07-18"));
     assert_eq!(chat.provider.as_deref(), Some("openai"));
     assert_eq!((chat.tokens_input, chat.tokens_output), (37, 12));
-    assert_eq!(chat.cost_micro_usd, 120);
+    assert_eq!(chat.cost_micro_usd, Some(120));
     assert_eq!(
         chat.input.as_deref(),
         Some("What is the weather in Jakarta?")
@@ -130,7 +130,7 @@ fn an_openai_chat_span_with_a_tool_call_becomes_rows_and_a_delta() {
     assert_eq!(trace.environment.as_deref(), Some("production"));
     assert_eq!(trace.tags, vec!["support", "vip"]);
     assert_eq!((trace.tokens_input, trace.tokens_output), (37, 12));
-    assert_eq!(trace.cost_micro_usd, 120);
+    assert_eq!(trace.cost_micro_usd, Some(120));
     assert_eq!(trace.span_count, 2);
     assert!(!trace.has_error);
     assert_eq!(trace.started_at, chat.started_at);
@@ -194,7 +194,7 @@ fn a_vercel_ai_sdk_span_maps_its_operation_model_and_tokens() {
     assert_eq!(trace.name.as_deref(), Some("ai.generateText"));
     assert_eq!(trace.tokens_input, 10);
     assert_eq!(trace.tokens_output, 5);
-    assert_eq!(trace.cost_micro_usd, 0);
+    assert_eq!(trace.cost_micro_usd, None);
 }
 
 #[test]
@@ -304,13 +304,17 @@ fn a_protobuf_body_built_with_prost_decodes_and_normalises() {
     assert_eq!(row.model.as_deref(), Some("claude-sonnet-4"));
     assert_eq!(row.provider.as_deref(), Some("anthropic"));
     assert_eq!((row.tokens_input, row.tokens_output), (21, 34));
-    assert_eq!(row.cost_micro_usd, 500, "the cost function priced the call");
+    assert_eq!(
+        row.cost_micro_usd,
+        Some(500),
+        "the cost function priced the call"
+    );
     assert_eq!(row.status, SpanStatus::Ok);
 
     let trace = &batch.traces[0];
     assert!(trace.has_root_span);
     assert_eq!(trace.model.as_deref(), Some("claude-sonnet-4"));
-    assert_eq!(trace.cost_micro_usd, 500);
+    assert_eq!(trace.cost_micro_usd, Some(500));
     assert_eq!(trace.span_count, 1);
 }
 
@@ -334,7 +338,11 @@ fn trace_totals_applies_the_leaf_usage_rule_to_stored_rows() {
     let totals = trace_totals(&batch.spans);
     assert_eq!(totals.tokens_input, 50);
     assert_eq!(totals.tokens_output, 60);
-    assert_eq!(totals.cost_micro_usd, 0);
+    assert_eq!(totals.cost_micro_usd, None);
+    assert!(
+        totals.is_cost_partial,
+        "tokens without a price are a lower bound"
+    );
     assert_eq!(batch.traces[0].tokens_input, 50);
 }
 

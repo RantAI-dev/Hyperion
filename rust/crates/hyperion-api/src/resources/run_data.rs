@@ -30,10 +30,10 @@ pub fn spec_of(run: &Run) -> ApiResult<SuiteSpec> {
     })
 }
 
-/// The run's stored summary.
+/// The run's stored summary, when it has one.
 ///
 /// # Errors
-/// `500 internal` when the run has no summary (an unfinished run reached a report).
+/// `500 internal` when the run has no summary (an unfinished run reached a comparison).
 pub fn summary_of(run: &Run) -> ApiResult<RunSummary> {
     run.summary
         .as_ref()
@@ -88,7 +88,7 @@ fn trial_result(trial: Trial, scores: Vec<Score>) -> TrialResult {
         scores,
         is_passed: trial.is_passed,
         error: trial.error,
-        judge_cost_micro_usd: hyperion_core::MicroUsd(trial.judge_cost_micro_usd),
+        judge_cost_micro_usd: trial.judge_cost_micro_usd.map(hyperion_core::MicroUsd),
     }
 }
 
@@ -172,15 +172,16 @@ pub async fn comparison(
     ))
 }
 
-/// Everything `hyperion_eval::report` renders, from the stored run.
+/// Everything `hyperion_eval::report` renders, from the stored run. A failed or cancelled run
+/// stopped before it was summarized, so its summary is absent and the report says so.
 ///
 /// # Errors
-/// A database failure, or a stored suite or summary that is not valid.
+/// A database failure, or a stored suite, comparison or gate that is not valid.
 pub async fn report(conn: &mut PgConnection, org_id: Uuid, run: &Run) -> ApiResult<RunReport> {
     let spec = spec_of(run)?;
     let results = trial_results(conn, org_id, run.id).await?;
     let outcomes = outcomes_for(&spec, &results);
-    let summary = summary_of(run)?;
+    let summary = run.summary.as_ref().map(|summary| summary.0.clone());
     let comparison = match &run.comparison {
         Some(value) => Some(
             serde_json::from_value::<ComparisonReport>(value.clone()).map_err(|error| {

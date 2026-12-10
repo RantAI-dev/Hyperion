@@ -297,7 +297,7 @@ mod tests {
         assert_eq!(out.tool_calls[0].name, "search");
         assert_eq!((out.tokens.input, out.tokens.output), (5, 7));
         // (5*800000 + 7*4000000)/1e6 = 32.
-        assert_eq!(out.cost_micro_usd.0, 32);
+        assert_eq!(out.cost_micro_usd, Some(hyperion_core::MicroUsd(32)));
     }
 
     #[tokio::test]

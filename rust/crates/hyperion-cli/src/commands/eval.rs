@@ -421,7 +421,15 @@ fn print_summary(report: &RunReport) {
             if outcome.is_passed { "" } else { "  failed" }
         );
     }
-    let summary = &report.summary;
+    let Some(summary) = &report.summary else {
+        println!();
+        println!(
+            "no summary: the run {} before it finished",
+            report.status.as_str()
+        );
+        print_run_tail(report);
+        return;
+    };
     println!();
     println!(
         "{}/{} cases · {}/{} trials · {} errors · pass rate {:.1}% (95% CI {:.1}%–{:.1}%)",
@@ -434,11 +442,24 @@ fn print_summary(report: &RunReport) {
         summary.ci_low * 100.0,
         summary.ci_high * 100.0
     );
-    println!(
-        "p95 latency {} ms · cost ${:.6}",
-        summary.latency_p95_ms,
-        summary.cost_micro_usd.0 as f64 / 1_000_000.0
+    let cost = summary.cost_micro_usd.map_or_else(
+        || "unknown".to_owned(),
+        |cost| format!("${:.6}", cost.0 as f64 / 1_000_000.0),
     );
+    let partial = if summary.is_cost_partial {
+        " (some calls are unpriced)"
+    } else {
+        ""
+    };
+    println!(
+        "p95 latency {} ms · cost {cost}{partial}",
+        summary.latency_p95_ms
+    );
+    print_run_tail(report);
+}
+
+/// The error, gate and comparison lines, printed with or without a summary.
+fn print_run_tail(report: &RunReport) {
     if let Some(error) = &report.error {
         println!("error: {error}");
     }

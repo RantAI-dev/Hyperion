@@ -218,10 +218,13 @@ async fn all_assertions_pass() {
     assert!(report.trials[0].is_passed);
     assert_eq!(report.outcomes.len(), 1);
     assert!(report.outcomes[0].is_passed);
-    assert_eq!(report.summary.trials_passed, 1);
+    assert_eq!(report.summary.as_ref().unwrap().trials_passed, 1);
     // The judge cost is summed into the trial, not into the target's output.
-    assert_eq!(report.trials[0].judge_cost_micro_usd, MicroUsd(5_000));
-    assert_eq!(report.summary.cost_micro_usd, MicroUsd(300 + 5_000));
+    assert_eq!(report.trials[0].judge_cost_micro_usd, Some(MicroUsd(5_000)));
+    assert_eq!(
+        report.summary.as_ref().unwrap().cost_micro_usd,
+        Some(MicroUsd(300 + 5_000))
+    );
     server.verify().await;
 }
 
@@ -247,9 +250,9 @@ async fn a_rule_failure_skips_the_judge() {
     assert_eq!(trial.scores.len(), 1);
     assert_eq!(trial.scores[0].metric, "icontains");
     assert!(!trial.is_passed);
-    assert_eq!(trial.judge_cost_micro_usd, MicroUsd(0));
+    assert_eq!(trial.judge_cost_micro_usd, Some(MicroUsd(0)));
     assert_eq!(report.status, RunStatus::Succeeded);
-    assert_eq!(report.summary.trials_passed, 0);
+    assert_eq!(report.summary.as_ref().unwrap().trials_passed, 0);
     server.verify().await;
 }
 
@@ -352,7 +355,7 @@ async fn a_target_500_is_the_trials_error() {
     // The upstream body never reaches the report.
     assert!(!error.contains("secret"), "{error}");
     assert_eq!(report.status, RunStatus::Failed);
-    assert_eq!(report.summary.errors, 1);
+    assert_eq!(report.summary.as_ref().unwrap().errors, 1);
     assert!(!report.outcomes[0].is_passed);
 }
 
@@ -439,11 +442,14 @@ async fn the_budget_reserves_in_flight_trials_at_concurrency_eight() {
     // Each trial costs 300 and the estimator knows it: three fit inside 1000 while in flight, and
     // the fourth reservation does not. More than that would have started under the old check.
     assert_eq!(report.trials.len(), 3);
-    assert_eq!(report.summary.cost_micro_usd, MicroUsd(900));
+    assert_eq!(
+        report.summary.as_ref().unwrap().cost_micro_usd,
+        Some(MicroUsd(900))
+    );
     assert!(
-        report.summary.cost_micro_usd.0 <= 1_000 + 300,
+        report.summary.as_ref().unwrap().cost_micro_usd.unwrap().0 <= 1_000 + 300,
         "spent {} passed the budget plus one trial",
-        report.summary.cost_micro_usd.0
+        report.summary.as_ref().unwrap().cost_micro_usd.unwrap().0
     );
     assert_eq!(report.status, RunStatus::Failed);
     assert_eq!(report.error.as_deref(), Some("budget_exceeded"));
@@ -506,7 +512,7 @@ async fn an_unpriced_target_runs_one_trial_alone_before_trusting_an_estimate() {
         .run(&plan_for(suite(cases.clone())), &NoopObserver)
         .await
         .unwrap();
-    let one = free.trials.first().map(trial_cost).unwrap().0;
+    let one = free.trials.first().map(trial_cost).unwrap().unwrap().0;
     assert!(
         one > 0,
         "the target must cost something for this test to mean anything"
@@ -541,6 +547,7 @@ async fn waiting_for_a_reservation_is_not_a_budget_stop() {
             .iter()
             .find(|trial| trial.case_key == key)
             .map(trial_cost)
+            .unwrap()
             .unwrap()
             .0
     };

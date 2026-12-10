@@ -144,7 +144,16 @@ async fn publish_version(
 
     let mut tx = state.db().tenant(access.org_id).await?;
     if let Some(key) = key {
-        match idempotency::begin(&mut tx, access.org_id, key, &request_hash).await? {
+        match idempotency::begin(
+            &mut tx,
+            access.org_id,
+            Some(access.project_id),
+            access.caller.actor_id().as_deref(),
+            key,
+            &request_hash,
+        )
+        .await?
+        {
             Begin::Replay { status, body } => {
                 tx.commit().await?;
                 let status = StatusCode::from_u16(u16::try_from(status).unwrap_or(200))
@@ -212,7 +221,16 @@ async fn publish_version(
             tracing::error!(error = %error, "serialising a publish response failed");
             AppError::internal()
         })?;
-        idempotency::complete(&mut tx, access.org_id, key, 201, &body).await?;
+        idempotency::complete(
+            &mut tx,
+            access.org_id,
+            Some(access.project_id),
+            access.caller.actor_id().as_deref(),
+            key,
+            201,
+            &body,
+        )
+        .await?;
     }
     tx.commit().await?;
 
@@ -277,6 +295,7 @@ async fn queue_runs(
                 baseline_run_id: None,
                 estimated_cost_micro_usd: None,
                 budget_micro_usd: None,
+                trials_per_case: None,
                 is_redteam: false,
                 created_by,
             },

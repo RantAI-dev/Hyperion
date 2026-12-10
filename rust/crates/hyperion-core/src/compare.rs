@@ -52,7 +52,8 @@ pub struct ComparisonReport {
     pub added: u32,
     pub removed: u32,
     pub pass_rate_delta: f64,
-    pub cost_delta_micro_usd: i64,
+    /// Head minus base; `None` when either summary has no total cost (an unpriced model).
+    pub cost_delta_micro_usd: Option<i64>,
     pub latency_p95_delta_ms: i64,
     /// Mean change per metric across the whole run, sorted by name.
     pub metric_deltas: Vec<(String, f64)>,
@@ -113,7 +114,10 @@ pub fn compare(
         added: count(CaseChange::Added),
         removed: count(CaseChange::Removed),
         pass_rate_delta: head_summary.pass_rate - base_summary.pass_rate,
-        cost_delta_micro_usd: head_summary.cost_micro_usd.0 - base_summary.cost_micro_usd.0,
+        cost_delta_micro_usd: match (head_summary.cost_micro_usd, base_summary.cost_micro_usd) {
+            (Some(head), Some(base)) => Some(head.0 - base.0),
+            _ => None,
+        },
         latency_p95_delta_ms: delta_u64(head_summary.latency_p95_ms, base_summary.latency_p95_ms),
         metric_deltas: delta_means(&head_summary.metric_means, &base_summary.metric_means),
         cases,
@@ -248,7 +252,8 @@ mod tests {
             ci_low: 0.0,
             ci_high: 1.0,
             errors: 0,
-            cost_micro_usd: MicroUsd(cost),
+            cost_micro_usd: Some(MicroUsd(cost)),
+            is_cost_partial: false,
             latency_p50_ms: 100,
             latency_p95_ms: p95,
             metric_means: vec![
@@ -449,7 +454,7 @@ mod tests {
                 .iter()
                 .all(|(_, delta)| delta.abs() < 1e-9)
         );
-        assert_eq!(report.cost_delta_micro_usd, 0);
+        assert_eq!(report.cost_delta_micro_usd, Some(0));
         assert_eq!(report.latency_p95_delta_ms, 0);
     }
 

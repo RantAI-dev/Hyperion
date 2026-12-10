@@ -13,7 +13,7 @@ use hyperion_db::models::trace::Span as SpanRowRecord;
 use hyperion_db::repo::{jobs, model_prices, online_evaluators, projects, traces};
 use hyperion_ingest::{
     Batch, CostFn, Encoding, IngestError, Limits, RejectReason, SpanRow, TraceDelta,
-    decode_with_limits, normalise, trace_totals,
+    decode_with_limits, normalise, trace_model, trace_totals,
 };
 use opentelemetry_proto::tonic::collector::trace::v1::{
     ExportTracePartialSuccess, ExportTraceServiceResponse,
@@ -125,11 +125,13 @@ async fn ingest(
             key.org_id,
             project_id,
             &trace_id,
-            traces::TraceTotals {
+            &traces::TraceTotals {
                 tokens_input: totals.tokens_input,
                 tokens_output: totals.tokens_output,
                 cost_micro_usd: totals.cost_micro_usd,
+                is_cost_partial: totals.is_cost_partial,
                 span_count: i32::try_from(rows.len()).unwrap_or(i32::MAX),
+                model: trace_model(&rows),
             },
         )
         .await?;

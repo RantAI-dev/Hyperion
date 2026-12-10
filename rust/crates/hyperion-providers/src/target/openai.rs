@@ -295,7 +295,7 @@ mod tests {
         assert_eq!(out.tool_calls.len(), 1);
         assert_eq!(out.tool_calls[0].arguments, serde_json::json!({"q": "x"}));
         assert_eq!((out.tokens.input, out.tokens.output), (10, 20));
-        assert_eq!(out.cost_micro_usd.0, 14);
+        assert_eq!(out.cost_micro_usd, Some(hyperion_core::MicroUsd(14)));
     }
 
     #[tokio::test]

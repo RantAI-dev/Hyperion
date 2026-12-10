@@ -29,7 +29,10 @@ pub struct RunReport {
     /// Ordered by case key, then trial index, whatever order the trials finished in.
     pub trials: Vec<TrialResult>,
     pub outcomes: Vec<CaseOutcome>,
-    pub summary: RunSummary,
+    /// The summary of what ran. `None` when the run stopped before it could summarize anything:
+    /// the worker records no summary for a failed or cancelled run.
+    #[serde(default)]
+    pub summary: Option<RunSummary>,
     #[serde(default)]
     pub comparison: Option<ComparisonReport>,
     #[serde(default)]
@@ -73,8 +76,11 @@ pub fn finish(
         })
         .collect();
     let summary = summarize(&report.trials, &outcomes);
-    let comparison =
-        baseline.map(|base| compare(&base.summary, &base.outcomes, &summary, &outcomes));
+    let comparison = baseline.and_then(|base| {
+        base.summary
+            .as_ref()
+            .map(|base_summary| compare(base_summary, &base.outcomes, &summary, &outcomes))
+    });
     let gate_result = gate.map(|spec| {
         evaluate_gate(
             spec,
@@ -85,7 +91,7 @@ pub fn finish(
         )
     });
     report.outcomes = outcomes;
-    report.summary = summary;
+    report.summary = Some(summary);
     report.comparison = comparison;
     report.gate = gate_result;
 }

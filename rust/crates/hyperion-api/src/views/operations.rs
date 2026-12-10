@@ -100,5 +100,6 @@ pub struct OverviewView {
     pub recent_runs: Vec<RunView>,
     pub traces_last_24h: i64,
     pub feedback_negative_last_24h: i64,
-    pub cost_micro_usd_last_24h: i64,
+    pub cost_micro_usd_last_24h: Option<i64>,
+    pub is_cost_partial_last_24h: bool,
 }

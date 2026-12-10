@@ -33,7 +33,7 @@ pub use error::{IngestError, RejectReason};
 pub use limits::Limits;
 pub use model::{Batch, Encoding, Rejection, SpanKind, SpanRow, SpanStatus, TraceDelta};
 pub use normalise::normalise;
-pub use totals::{Totals, trace_totals};
+pub use totals::{Totals, trace_model, trace_totals};
 
 /// The OTLP/HTTP trace export message, re-exported so a caller needs one import.
 pub use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;

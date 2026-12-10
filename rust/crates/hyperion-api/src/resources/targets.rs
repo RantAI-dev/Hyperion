@@ -306,6 +306,7 @@ async fn quality(
                 ci_low: run.summary.as_ref().map(|summary| summary.ci_low),
                 ci_high: run.summary.as_ref().map(|summary| summary.ci_high),
                 cost_micro_usd: run.cost_micro_usd,
+                is_cost_partial: run.is_cost_partial,
                 latency_p95_ms: run.summary.as_ref().map(|summary| summary.latency_p95_ms),
                 regressed: count(&run.comparison, "regressed"),
                 improved: count(&run.comparison, "improved"),

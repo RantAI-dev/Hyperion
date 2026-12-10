@@ -19,8 +19,8 @@ pub struct NewTrial<'a> {
     pub is_passed: bool,
     pub error: Option<&'a str>,
     pub latency_ms: Option<i64>,
-    pub cost_micro_usd: i64,
-    pub judge_cost_micro_usd: i64,
+    pub cost_micro_usd: Option<i64>,
+    pub judge_cost_micro_usd: Option<i64>,
     pub trace_id: Option<&'a str>,
     pub scores: &'a [Score],
 }

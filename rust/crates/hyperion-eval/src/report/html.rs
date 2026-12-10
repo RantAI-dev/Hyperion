@@ -124,11 +124,20 @@ fn render_report(out: &mut String, report: &RunReport) {
 }
 
 /// The gate's answer leads; with no gate, the pass rate is the answer. The run's own state follows
-/// in plain words, so a finished run with a failed gate never reads as a success.
+/// in plain words, so a finished run with a failed gate never reads as a success. A run that
+/// stopped before it was summarized (failed, cancelled) says so instead of showing zeros.
 fn render_verdict(out: &mut String, report: &RunReport) {
-    let summary = &report.summary;
-    match &report.gate {
-        Some(gate) => {
+    match (&report.summary, &report.gate) {
+        (None, _) => {
+            out.push_str("<section class=\"verdict\">\n");
+            let _ = writeln!(
+                out,
+                "<p class=\"verdict-line\">{}</p>",
+                no_summary(report.status)
+            );
+            out.push_str("</section>\n");
+        }
+        (Some(_), Some(gate)) => {
             let (class, line) = if gate.is_passed {
                 ("pass", "Gate passed")
             } else {
@@ -143,18 +152,27 @@ fn render_verdict(out: &mut String, report: &RunReport) {
                 }
                 out.push_str("</ul>\n");
             }
+            out.push_str("</section>\n");
         }
-        None => {
+        (Some(summary), None) => {
             out.push_str("<section class=\"verdict\">\n");
             let _ = writeln!(
                 out,
                 "<p class=\"verdict-line\">{} of trials passed</p>",
                 percent(summary.pass_rate)
             );
+            out.push_str("</section>\n");
         }
     }
-    out.push_str("</section>\n");
 
+    let cases = report.summary.as_ref().map_or_else(
+        || u32::try_from(report.outcomes.len()).unwrap_or(u32::MAX),
+        |summary| summary.cases,
+    );
+    let trials = report.summary.as_ref().map_or_else(
+        || u32::try_from(report.trials.len()).unwrap_or(u32::MAX),
+        |summary| summary.trials,
+    );
     let state = match report.status {
         RunStatus::Succeeded => "Run finished".to_owned(),
         other => {
@@ -171,18 +189,28 @@ fn render_verdict(out: &mut String, report: &RunReport) {
     };
     let _ = writeln!(
         out,
-        "<p class=\"run-line\">{state} &middot; {} case{}, {} trial{} &middot; {} UTC &middot; took {}</p>",
-        summary.cases,
-        plural(summary.cases),
-        summary.trials,
-        plural(summary.trials),
+        "<p class=\"run-line\">{state} &middot; {cases} case{}, {trials} trial{} &middot; {} UTC &middot; took {}</p>",
+        plural(cases),
+        plural(trials),
         stamp(&report.started_at),
         duration(report.started_at, report.finished_at)
     );
 }
 
+/// What a report says when the run has no summary to show.
+fn no_summary(status: RunStatus) -> &'static str {
+    match status {
+        RunStatus::Failed => "No summary: the run failed, so there is no summary.",
+        RunStatus::Cancelled => "No summary: the run was cancelled, so there is no summary.",
+        RunStatus::Succeeded => "The run finished without a summary.",
+        RunStatus::Queued | RunStatus::Running => "No summary: the run has not finished.",
+    }
+}
+
 fn render_readings(out: &mut String, report: &RunReport) {
-    let summary = &report.summary;
+    let Some(summary) = &report.summary else {
+        return;
+    };
     out.push_str("<dl class=\"readings\">\n");
     reading(
         out,
@@ -207,7 +235,17 @@ fn render_readings(out: &mut String, report: &RunReport) {
         None,
     );
     reading(out, "Errors", &summary.errors.to_string(), None);
-    reading(out, "Cost", &money(summary.cost_micro_usd.0), None);
+    let cost = summary
+        .cost_micro_usd
+        .map_or_else(|| "—".to_owned(), |cost| money(cost.0));
+    reading(
+        out,
+        "Cost",
+        &cost,
+        summary
+            .is_cost_partial
+            .then_some("some calls have an unpriced model"),
+    );
     reading(
         out,
         "p95 latency",
@@ -242,7 +280,9 @@ fn render_comparison(out: &mut String, report: &RunReport) {
         out,
         "<p class=\"lede\"><strong>Pass rate {}</strong>, cost {} &micro;USD, p95 latency {} ms. {} regressed, {} improved, {} unchanged, {} added, {} removed.</p>",
         points(comparison.pass_rate_delta),
-        signed(comparison.cost_delta_micro_usd),
+        comparison
+            .cost_delta_micro_usd
+            .map_or_else(|| "—".to_owned(), signed),
         signed(comparison.latency_p95_delta_ms),
         comparison.regressed,
         comparison.improved,
@@ -352,8 +392,11 @@ fn render_trials(out: &mut String, trials: &[&TrialResult]) {
         let target_cost = trial
             .output
             .as_ref()
-            .map_or(0, |output| output.cost_micro_usd.0);
-        let cost = target_cost.saturating_add(trial.judge_cost_micro_usd.0);
+            .and_then(|output| output.cost_micro_usd);
+        let cost = match (target_cost, trial.judge_cost_micro_usd) {
+            (Some(target), Some(judge)) => money(target.saturating_add(judge).0),
+            _ => "—".to_owned(),
+        };
         let passed = trial_passed(&trial.scores, None);
         let _ = writeln!(
             out,
@@ -377,8 +420,7 @@ fn render_trials(out: &mut String, trials: &[&TrialResult]) {
         }
         let _ = writeln!(
             out,
-            "</td><td class=\"num\">{latency} ms</td><td class=\"num\">{}</td></tr>",
-            money(cost)
+            "</td><td class=\"num\">{latency} ms</td><td class=\"num\">{cost}</td></tr>"
         );
     }
     out.push_str("</tbody>\n</table>\n");
@@ -563,6 +605,32 @@ mod tests {
         let page = render(std::slice::from_ref(&report));
         assert!(page.contains("Run failed: budget_exceeded"), "{page}");
         assert!(!page.contains("Run finished"));
+    }
+
+    #[test]
+    fn a_run_without_a_summary_says_so_and_still_renders_its_trials() {
+        let mut report = fixture::report();
+        report.summary = None;
+        report.gate = None;
+        report.status = hyperion_core::RunStatus::Cancelled;
+        let page = render(std::slice::from_ref(&report));
+        assert!(
+            page.contains("No summary: the run was cancelled, so there is no summary."),
+            "{page}"
+        );
+        assert!(page.contains("Run cancelled"), "{page}");
+        assert!(!page.contains("of trials passed"), "{page}");
+        assert!(!page.contains("dl class=\"readings\""), "{page}");
+        assert!(page.contains("refund-policy"), "{page}");
+
+        let mut failed = fixture::report();
+        failed.summary = None;
+        failed.status = hyperion_core::RunStatus::Failed;
+        let page = render(std::slice::from_ref(&failed));
+        assert!(
+            page.contains("No summary: the run failed, so there is no summary."),
+            "{page}"
+        );
     }
 
     #[test]

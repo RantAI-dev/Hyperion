@@ -63,6 +63,74 @@ fn run_body(setup: &Setup) -> Value {
 }
 
 #[tokio::test]
+async fn a_run_records_ci_as_its_trigger_and_refuses_another() {
+    let setup = setup().await;
+    let path = format!("/v1/projects/{}/runs", setup.project_id);
+
+    let mut ci_body = run_body(&setup);
+    ci_body["trigger"] = json!("ci");
+    let from_ci = setup
+        .app
+        .post(&path, ci_body, Auth::Cookie(&setup.cookie))
+        .await;
+    assert_eq!(from_ci.status, StatusCode::ACCEPTED, "{}", from_ci.body);
+    assert_eq!(from_ci.json()["trigger"], "ci");
+
+    let default = setup
+        .app
+        .post(&path, run_body(&setup), Auth::Cookie(&setup.cookie))
+        .await;
+    assert_eq!(default.json()["trigger"], "api");
+
+    let mut unknown = run_body(&setup);
+    unknown["trigger"] = json!("publish");
+    let refused = setup
+        .app
+        .post(&path, unknown, Auth::Cookie(&setup.cookie))
+        .await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
+    assert_eq!(refused.code(), "invalid_request");
+    let body = refused.json();
+    let fields: Vec<&str> = body["error"]["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|error| error["field"].as_str())
+        .collect();
+    assert!(fields.contains(&"trigger"), "{fields:?}");
+
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_run_stores_the_trials_it_was_asked_for() {
+    let setup = setup().await;
+    let mut body = run_body(&setup);
+    body["trials"] = json!(3);
+    let created = setup
+        .app
+        .post(
+            &format!("/v1/projects/{}/runs", setup.project_id),
+            body,
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::ACCEPTED, "{}", created.body);
+    let run_id = id_of(&created.json(), "/id");
+
+    let mut tx = setup.app.tenant(&setup.org_id).await;
+    let trials: Option<i32> = sqlx::query_scalar("select trials_per_case from runs where id = $1")
+        .bind(Uuid::parse_str(&run_id).unwrap())
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(trials, Some(3), "the worker reads this to plan the run");
+
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_created_run_is_queued_listed_and_has_one_job() {
     let setup = setup().await;
     let created = setup
@@ -249,6 +317,41 @@ async fn an_idempotency_key_replays_and_conflicts() {
     assert_eq!(conflict.status, StatusCode::CONFLICT);
     assert_eq!(conflict.code(), "conflict");
 
+    // The key is scoped to the project: another project of the same org may use `queue-1` for its
+    // own run and must not receive the first project's response.
+    let other_project = setup
+        .app
+        .create_project(&setup.cookie, &setup.org_id, "Elsewhere")
+        .await;
+    let other_target = setup
+        .app
+        .create_target(&setup.cookie, &other_project, "other-bot")
+        .await;
+    let other_suite = setup
+        .app
+        .create_suite(
+            &setup.cookie,
+            &other_project,
+            "other-smoke",
+            "agent",
+            Some(&other_target),
+            &["manual"],
+            None,
+        )
+        .await;
+    let elsewhere = setup
+        .app
+        .send_with(
+            Method::POST,
+            &format!("/v1/projects/{other_project}/runs"),
+            Some(json!({"suiteId": other_suite, "targetId": other_target})),
+            Auth::Cookie(&setup.cookie),
+            &[("Idempotency-Key", "queue-1")],
+        )
+        .await;
+    assert_eq!(elsewhere.status, StatusCode::ACCEPTED, "{}", elsewhere.body);
+    assert_ne!(id_of(&elsewhere.json(), "/id"), run_id);
+
     setup.app.shutdown().await;
 }
 
@@ -431,8 +534,9 @@ async fn a_run_compares_with_its_default_and_an_explicit_base() {
     let body = default.json();
     assert_eq!(body["baseRunId"], base_id);
     assert_eq!(body["headRunId"], head_id);
-    assert_eq!(body["regressed"], 1);
-    assert!((body["passRateDelta"].as_f64().unwrap() + 1.0).abs() < 1e-9);
+    assert!(body["reason"].is_null());
+    assert_eq!(body["comparison"]["regressed"], 1);
+    assert!((body["comparison"]["passRateDelta"].as_f64().unwrap() + 1.0).abs() < 1e-9);
 
     let explicit = setup
         .app
@@ -484,6 +588,66 @@ async fn a_run_compares_with_its_default_and_an_explicit_base() {
         .await;
     assert_eq!(wrong_suite.status, StatusCode::BAD_REQUEST);
     assert_eq!(wrong_suite.code(), "invalid_request");
+
+    // A side still running cannot be compared yet.
+    let head_running = setup
+        .app
+        .post(&path, run_body(&setup), Auth::Cookie(&setup.cookie))
+        .await;
+    let running_id = id_of(&head_running.json(), "/id");
+    let early = setup
+        .app
+        .get(
+            &format!(
+                "/v1/projects/{}/runs/{base_id}/compare?baseRunId={running_id}",
+                setup.project_id
+            ),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(early.status, StatusCode::CONFLICT, "{}", early.body);
+    assert_eq!(early.code(), "run_not_finished");
+    assert_eq!(early.json()["error"]["details"]["runId"], running_id);
+
+    // A side that failed has no summary: an answer with a reason, not a 500.
+    let failed = setup
+        .app
+        .post(&path, run_body(&setup), Auth::Cookie(&setup.cookie))
+        .await;
+    let failed_id = id_of(&failed.json(), "/id");
+    {
+        let mut tx = setup.app.tenant(&setup.org_id).await;
+        hyperion_db::repo::runs::finish(
+            &mut tx,
+            Uuid::parse_str(&setup.org_id).unwrap(),
+            Uuid::parse_str(&failed_id).unwrap(),
+            hyperion_core::RunStatus::Failed,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+    let empty = setup
+        .app
+        .get(
+            &format!(
+                "/v1/projects/{}/runs/{failed_id}/compare?baseRunId={base_id}",
+                setup.project_id
+            ),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(empty.status, StatusCode::OK, "{}", empty.body);
+    assert!(empty.json()["comparison"].is_null());
+    assert!(
+        empty.json()["reason"].as_str().unwrap().contains("failed"),
+        "{}",
+        empty.body
+    );
 
     setup.app.shutdown().await;
 }
@@ -602,6 +766,204 @@ async fn the_junit_report_is_a_well_formed_testsuites_document() {
 }
 
 #[tokio::test]
+async fn a_failed_or_cancelled_run_still_has_reports_and_a_gate() {
+    let setup = setup().await;
+    let path = format!("/v1/projects/{}/runs", setup.project_id);
+    let created = setup
+        .app
+        .post(&path, run_body(&setup), Auth::Cookie(&setup.cookie))
+        .await;
+    let run_id = id_of(&created.json(), "/id");
+    setup
+        .app
+        .add_trial(
+            &setup.org_id,
+            &setup.project_id,
+            &run_id,
+            "greeting",
+            0,
+            false,
+            "hi",
+            5,
+        )
+        .await;
+    // A failed run carries no summary: the worker records one only for a run it could measure.
+    {
+        let mut tx = setup.app.tenant(&setup.org_id).await;
+        hyperion_db::repo::runs::finish(
+            &mut tx,
+            Uuid::parse_str(&setup.org_id).unwrap(),
+            Uuid::parse_str(&run_id).unwrap(),
+            hyperion_core::RunStatus::Failed,
+            None,
+            None,
+            None,
+            Some(&json!({"code": "internal", "message": "Something went wrong on our side."})),
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    let html = setup
+        .app
+        .get(
+            &format!(
+                "/v1/projects/{}/runs/{run_id}/report.html",
+                setup.project_id
+            ),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(html.status, StatusCode::OK, "{}", html.body);
+    assert!(
+        html.body
+            .contains("No summary: the run failed, so there is no summary."),
+        "{}",
+        html.body
+    );
+    assert!(html.body.contains("Run failed"), "{}", html.body);
+    assert!(html.body.contains("greeting"), "{}", html.body);
+
+    let junit = setup
+        .app
+        .get(
+            &format!("/v1/projects/{}/runs/{run_id}/junit.xml", setup.project_id),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(junit.status, StatusCode::OK, "{}", junit.body);
+    assert!(junit.body.contains("<testsuites"), "{}", junit.body);
+    assert!(
+        junit
+            .body
+            .contains("<property name=\"status\" value=\"failed\"/>"),
+        "{}",
+        junit.body
+    );
+
+    let gate = setup
+        .app
+        .post(
+            &format!("/v1/projects/{}/gate", setup.project_id),
+            json!({"runId": run_id}),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(gate.status, StatusCode::OK, "{}", gate.body);
+    assert_eq!(gate.json()["isPassed"], false);
+    assert_eq!(gate.json()["reasons"][0]["code"], "run_not_successful");
+    assert!(
+        gate.json()["reasons"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("failed"),
+        "{}",
+        gate.body
+    );
+
+    // A succeeded run that somehow has no summary must not be a 500 either.
+    let created = setup
+        .app
+        .post(&path, run_body(&setup), Auth::Cookie(&setup.cookie))
+        .await;
+    let bare_id = id_of(&created.json(), "/id");
+    {
+        let mut tx = setup.app.tenant(&setup.org_id).await;
+        hyperion_db::repo::runs::finish(
+            &mut tx,
+            Uuid::parse_str(&setup.org_id).unwrap(),
+            Uuid::parse_str(&bare_id).unwrap(),
+            hyperion_core::RunStatus::Succeeded,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+    let bare = setup
+        .app
+        .post(
+            &format!("/v1/projects/{}/gate", setup.project_id),
+            json!({"runId": bare_id}),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(bare.status, StatusCode::OK, "{}", bare.body);
+    assert_eq!(bare.json()["isPassed"], false);
+    assert_eq!(bare.json()["reasons"][0]["code"], "run_not_successful");
+    assert!(
+        bare.json()["reasons"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("without a summary"),
+        "{}",
+        bare.body
+    );
+
+    // A cancelled run is the other way to stop without a summary.
+    let created = setup
+        .app
+        .post(&path, run_body(&setup), Auth::Cookie(&setup.cookie))
+        .await;
+    let cancelled_id = id_of(&created.json(), "/id");
+    let cancelled = setup
+        .app
+        .post(
+            &format!(
+                "/v1/projects/{}/runs/{cancelled_id}/cancel",
+                setup.project_id
+            ),
+            json!({}),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(cancelled.status, StatusCode::OK, "{}", cancelled.body);
+
+    let html = setup
+        .app
+        .get(
+            &format!(
+                "/v1/projects/{}/runs/{cancelled_id}/report.html",
+                setup.project_id
+            ),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(html.status, StatusCode::OK, "{}", html.body);
+    assert!(
+        html.body
+            .contains("No summary: the run was cancelled, so there is no summary."),
+        "{}",
+        html.body
+    );
+
+    let gate = setup
+        .app
+        .post(
+            &format!("/v1/projects/{}/gate", setup.project_id),
+            json!({"runId": cancelled_id}),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(gate.status, StatusCode::OK, "{}", gate.body);
+    assert_eq!(gate.json()["isPassed"], false);
+    assert!(
+        gate.json()["reasons"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("cancelled"),
+        "{}",
+        gate.body
+    );
+
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
 async fn the_gate_needs_a_finished_run_and_honours_an_override() {
     let setup = setup().await;
     let path = format!("/v1/projects/{}/runs", setup.project_id);
@@ -708,6 +1070,7 @@ async fn a_stored_baseline_never_crosses_a_project() {
             baseline_run_id: None,
             estimated_cost_micro_usd: None,
             budget_micro_usd: None,
+            trials_per_case: None,
             is_redteam: false,
             created_by: None,
         },
@@ -741,6 +1104,7 @@ async fn a_stored_baseline_never_crosses_a_project() {
             baseline_run_id: None,
             estimated_cost_micro_usd: None,
             budget_micro_usd: None,
+            trials_per_case: None,
             is_redteam: false,
             created_by: None,
         },

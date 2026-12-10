@@ -48,8 +48,9 @@ pub struct TargetOutput {
     pub latency_ms: u64,
     #[serde(default)]
     pub tokens: TokenUsage,
+    /// `None` when the model has no price row: the call happened, but its cost is unknown.
     #[serde(default)]
-    pub cost_micro_usd: MicroUsd,
+    pub cost_micro_usd: Option<MicroUsd>,
     /// The raw response body, kept for debugging; may be truncated.
     #[serde(default)]
     pub raw: serde_json::Value,

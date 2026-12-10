@@ -18,7 +18,9 @@ export interface Trace {
   model: string | null;
   tokensInput: number;
   tokensOutput: number;
-  costMicroUsd: number;
+  /** `null` when no span could be priced; `isCostPartial` says the total is a lower bound. */
+  costMicroUsd: number | null;
+  isCostPartial: boolean;
   spanCount: number;
   tags: string[];
   metadata: Record<string, unknown>;
@@ -42,7 +44,8 @@ export interface Span {
   output: string | null;
   tokensInput: number;
   tokensOutput: number;
-  costMicroUsd: number;
+  /** `null` when the span's model has no price row. */
+  costMicroUsd: number | null;
   attributes: Record<string, unknown>;
   events: unknown[];
   startedAt: Instant;

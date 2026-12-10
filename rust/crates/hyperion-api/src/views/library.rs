@@ -19,7 +19,9 @@ pub struct DatasetView {
     pub description: String,
     pub version: i32,
     pub item_count: i64,
+    #[serde(serialize_with = "hyperion_db::time::serialize")]
     pub created_at: DateTime<Utc>,
+    #[serde(serialize_with = "hyperion_db::time::serialize")]
     pub updated_at: DateTime<Utc>,
 }
 
@@ -48,6 +50,7 @@ pub struct DatasetItemView {
     pub context: Value,
     pub metadata: Value,
     pub source_trace_id: Option<String>,
+    #[serde(serialize_with = "hyperion_db::time::serialize")]
     pub created_at: DateTime<Utc>,
 }
 
@@ -83,7 +86,9 @@ pub struct PromptView {
     pub description: String,
     pub latest_version: Option<i32>,
     pub labels: BTreeMap<String, i32>,
+    #[serde(serialize_with = "hyperion_db::time::serialize")]
     pub created_at: DateTime<Utc>,
+    #[serde(serialize_with = "hyperion_db::time::serialize")]
     pub updated_at: DateTime<Utc>,
 }
 
@@ -116,6 +121,7 @@ pub struct PromptVersionView {
     pub model: Option<String>,
     pub params: Value,
     pub note: String,
+    #[serde(serialize_with = "hyperion_db::time::serialize")]
     pub created_at: DateTime<Utc>,
 }
 
@@ -163,6 +169,7 @@ pub struct JudgeView {
     pub config: Value,
     pub is_default: bool,
     pub agreement: Option<Value>,
+    #[serde(serialize_with = "hyperion_db::time::serialize")]
     pub created_at: DateTime<Utc>,
 }
 
@@ -195,6 +202,7 @@ pub struct CalibrationItemView {
     pub human_value: f64,
     pub judge_value: Option<f64>,
     pub judge_reason: Option<String>,
+    #[serde(serialize_with = "hyperion_db::time::serialize")]
     pub created_at: DateTime<Utc>,
 }
 
@@ -224,6 +232,7 @@ pub struct AnnotationQueueView {
     pub description: String,
     pub rubric: Value,
     pub pending_count: i64,
+    #[serde(serialize_with = "hyperion_db::time::serialize")]
     pub created_at: DateTime<Utc>,
 }
 
@@ -252,6 +261,7 @@ pub struct AnnotationItemView {
     pub output: Option<String>,
     pub expected: Option<String>,
     pub reason: String,
+    #[serde(serialize_with = "hyperion_db::time::serialize")]
     pub created_at: DateTime<Utc>,
 }
 
@@ -285,6 +295,7 @@ pub struct AnnotationLabelView {
     pub user_id: Uuid,
     pub values: Value,
     pub comment: Option<String>,
+    #[serde(serialize_with = "hyperion_db::time::serialize")]
     pub created_at: DateTime<Utc>,
 }
 

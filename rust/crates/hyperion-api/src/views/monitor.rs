@@ -18,7 +18,9 @@ pub struct SloView {
     pub is_enabled: bool,
     pub state: String,
     pub last_value: Option<f64>,
+    #[serde(serialize_with = "hyperion_db::time::serialize_option")]
     pub last_evaluated_at: Option<DateTime<Utc>>,
+    #[serde(serialize_with = "hyperion_db::time::serialize")]
     pub created_at: DateTime<Utc>,
 }
 
@@ -56,7 +58,9 @@ pub struct AlertView {
     pub slo_id: Uuid,
     pub state: String,
     pub value: Option<f64>,
+    #[serde(serialize_with = "hyperion_db::time::serialize")]
     pub fired_at: DateTime<Utc>,
+    #[serde(serialize_with = "hyperion_db::time::serialize_option")]
     pub resolved_at: Option<DateTime<Utc>>,
     pub slo: SloRefView,
 }
@@ -85,6 +89,7 @@ pub struct WebhookView {
     pub url: String,
     pub event_types: Vec<String>,
     pub is_enabled: bool,
+    #[serde(serialize_with = "hyperion_db::time::serialize")]
     pub created_at: DateTime<Utc>,
 }
 
@@ -118,6 +123,7 @@ pub struct WebhookDeliveryView {
     pub status: String,
     pub attempts: i32,
     pub response_status: Option<i32>,
+    #[serde(serialize_with = "hyperion_db::time::serialize")]
     pub created_at: DateTime<Utc>,
 }
 

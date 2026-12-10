@@ -62,6 +62,17 @@ describe("Hyperion", () => {
     expect((error as { code: string }).code).toBe("run_not_finished");
   });
 
+  test("gate and runs.start carry waitSeconds and the trigger", async () => {
+    const { calls, fetcher } = fakeFetch([
+      Response.json({ isPassed: true, reasons: [] }),
+      Response.json(run("queued"), { status: 202 }),
+    ]);
+    await client(fetcher).gate({ runId: "r1", waitSeconds: 25 });
+    await client(fetcher).runs.start({ suiteId: "s1", targetId: "t1", trigger: "ci" });
+    expect(JSON.parse(calls[0]?.body ?? "{}")).toEqual({ runId: "r1", waitSeconds: 25 });
+    expect(JSON.parse(calls[1]?.body ?? "{}").trigger).toBe("ci");
+  });
+
   test("pushSource sends YAML to the suite's key", async () => {
     const { calls, fetcher } = fakeFetch([Response.json({ suite: {}, isChanged: true })]);
     await client(fetcher).suites.pushSource("support-bot", "key: support-bot\n", {

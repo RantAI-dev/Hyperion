@@ -55,7 +55,9 @@ pub struct RunView {
     pub error: Option<Value>,
     pub progress_done: i32,
     pub progress_total: i32,
-    pub cost_micro_usd: i64,
+    /// `null` when no trial is priced yet; `isCostPartial` says the total is a lower bound.
+    pub cost_micro_usd: Option<i64>,
+    pub is_cost_partial: bool,
     pub estimated_cost_micro_usd: Option<i64>,
     pub budget_micro_usd: Option<i64>,
     pub is_redteam: bool,
@@ -92,6 +94,7 @@ impl RunView {
             progress_done: run.progress_done,
             progress_total: run.progress_total,
             cost_micro_usd: run.cost_micro_usd,
+            is_cost_partial: run.is_cost_partial,
             estimated_cost_micro_usd: run.estimated_cost_micro_usd,
             budget_micro_usd: run.budget_micro_usd,
             is_redteam: run.is_redteam,
@@ -155,8 +158,10 @@ pub struct TrialView {
     pub is_passed: bool,
     pub error: Option<String>,
     pub latency_ms: Option<i64>,
-    pub cost_micro_usd: i64,
-    pub judge_cost_micro_usd: i64,
+    /// `null` when the target's or the judge's model has no price row.
+    pub cost_micro_usd: Option<i64>,
+    pub judge_cost_micro_usd: Option<i64>,
+    pub is_cost_partial: bool,
     pub trace_id: Option<String>,
     pub scores: Vec<ScoreView>,
 }
@@ -176,6 +181,7 @@ impl TrialView {
             is_passed: trial.is_passed,
             error: trial.error,
             latency_ms: trial.latency_ms,
+            is_cost_partial: trial.cost_micro_usd.is_none() || trial.judge_cost_micro_usd.is_none(),
             cost_micro_usd: trial.cost_micro_usd,
             judge_cost_micro_usd: trial.judge_cost_micro_usd,
             trace_id: trial.trace_id,
@@ -188,8 +194,10 @@ impl TrialView {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ComparisonView {
-    #[serde(flatten)]
-    pub comparison: hyperion_core::ComparisonReport,
+    /// `null` when one side has no summary to compare (it failed or was cancelled); `reason` says
+    /// which side and why.
+    pub comparison: Option<hyperion_core::ComparisonReport>,
+    pub reason: Option<String>,
     pub base_run_id: Uuid,
     pub head_run_id: Uuid,
 }

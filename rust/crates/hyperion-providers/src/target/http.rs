@@ -160,7 +160,7 @@ fn build_output(
         output: tokens_output,
     };
     let model = pointer_as_string(&parsed, mapping.model.as_deref())?;
-    let cost_micro_usd = model.map_or(hyperion_core::MicroUsd(0), |m| prices.cost(&m, tokens));
+    let cost_micro_usd = model.and_then(|m| prices.cost(&m, tokens));
     let trace_id = trace_id_from_headers(&sent.headers);
     Ok(TargetOutput {
         text,
@@ -388,7 +388,7 @@ mod tests {
         assert_eq!(out.retrieved_context, vec!["chunk one".to_string()]);
         assert_eq!((out.tokens.input, out.tokens.output), (10, 20));
         // (10*150000 + 20*600000)/1e6 = 13.5 -> ceil 14.
-        assert_eq!(out.cost_micro_usd.0, 14);
+        assert_eq!(out.cost_micro_usd, Some(hyperion_core::MicroUsd(14)));
         assert_eq!(out.trace_id, None);
     }
 
@@ -773,7 +773,7 @@ mod tests {
             },
         );
         let out = t.call(&request("hi")).await.unwrap();
-        assert_eq!(out.cost_micro_usd.0, 0);
+        assert_eq!(out.cost_micro_usd, None);
     }
 
     #[tokio::test]

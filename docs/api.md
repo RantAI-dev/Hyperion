@@ -95,26 +95,48 @@ Embed token claims: `{ "iss": "<embedKeyId>", "org": "<orgId>", "project": "<pro
 
 ## Runs
 
-- `POST /v1/projects/{p}/runs` `{suiteId, targetId, targetVersionId?, trials?, budgetMicroUsd?, isDryRun?}` → `202 Run`
-  (status `queued`); `isDryRun: true` returns `200 {estimatedCostMicroUsd, cases, trials}` without queuing.
-  Budget below the estimate → `409 budget_exceeded` with `details.estimatedCostMicroUsd`. Accepts `Idempotency-Key`.
+- `POST /v1/projects/{p}/runs` `{suiteId, targetId, targetVersionId?, trials?, budgetMicroUsd?, isDryRun?, trigger?}` → `202 Run`
+  (status `queued`, `trigger` `api` unless the body says `ci`, `trials` pins the trials per case for this run —
+  absent keeps the suite's default); `isDryRun: true` returns `200 {estimatedCostMicroUsd, cases, trials}` without queuing.
+  Budget below the estimate → `409 budget_exceeded` with `details.estimatedCostMicroUsd`. Accepts `Idempotency-Key`,
+  scoped to the org, the project and the caller: the same key in another project or from another caller is a
+  different request.
 - `GET …/runs` (`suiteId`, `targetId`, `status`) paged · `GET …/runs/{id}` · `POST …/runs/{id}/cancel`
 - `GET …/runs/{id}/trials` → `{data: [Trial]}` with scores, ordered by case key and index
-- `GET …/runs/{id}/compare?baseRunId=` (default: the run's baseline) → `ComparisonReport` + `{baseRunId, headRunId}`
+- `GET …/runs/{id}/compare?baseRunId=` (default: the run's baseline) → `200 {comparison: ComparisonReport|null,
+  reason: string|null, baseRunId, headRunId}`. A side that is still `queued` or `running` → `409 run_not_finished` with
+  `details.runId`; a side that finished `failed` or `cancelled` has no summary, so `comparison` is `null` and `reason`
+  names the side and its status.
 - `GET …/runs/{id}/report.html` → standalone HTML report · `GET …/runs/{id}/junit.xml`
 - Run: `{id, projectId, suiteId, targetId, targetVersionId, status, trigger, summary: RunSummary|null,
   gateResult: GateResult|null, baselineRunId, comparison: ComparisonReport|null, error, progressDone, progressTotal,
-  costMicroUsd, estimatedCostMicroUsd, budgetMicroUsd, isRedteam, startedAt, finishedAt, createdAt,
-  suite: {key, name}, target: {key, name}, targetVersion: {version, label}|null}`.
-- Trial: `{id, runId, caseKey, index, output: TargetOutput|null, isPassed, error, latencyMs, costMicroUsd,
-  judgeCostMicroUsd, traceId, scores: Score[]}`; Score: `{id, metric, value, isPassed, source, reason, judgeId, createdAt}`.
+  costMicroUsd: integer|null, isCostPartial, estimatedCostMicroUsd, budgetMicroUsd, isRedteam, startedAt, finishedAt,
+  createdAt, suite: {key, name}, target: {key, name}, targetVersion: {version, label}|null}`.
+- Trial: `{id, runId, caseKey, index, output: TargetOutput|null, isPassed, error, latencyMs, costMicroUsd: integer|null,
+  judgeCostMicroUsd: integer|null, isCostPartial, traceId, scores: Score[]}`; Score: `{id, metric, value, isPassed, source,
+  reason, judgeId, createdAt}`.
+- Cost: a model with no row in the price table costs an unknown amount. Its `costMicroUsd` is `null` and every sum that
+  includes it carries `isCostPartial: true` — the sum is a lower bound, never a zero standing in for a price. `RunSummary`
+  is `{cases, casesPassed, trials, trialsPassed, passRate, ciLow, ciHigh, errors, costMicroUsd: integer|null, isCostPartial,
+  latencyP50Ms, latencyP95Ms, metricMeans}`; `ComparisonReport.costDeltaMicroUsd` is `null` when either side is unknown.
 
 ## Gate
 
 - `POST /v1/projects/{p}/gate` `{runId}` or `{suiteId, targetId, targetVersionId?, waitSeconds?}` with optional
   `gate: GateSpec` overriding the suite's → `200 {isPassed, reasons, runId, comparison}`. A run that has not
   finished within `waitSeconds` (default 0, max 25) → `409 run_not_finished` with `details.runId`; the client
-  repeats the call while it gets that code, because a request is killed after 30 seconds.
+  repeats the call while it gets that code, because a request is killed after 30 seconds. The gate reads the run's
+  status and its summary: a run that is not `succeeded`, or one that finished without a summary, answers `200` with
+  `isPassed: false` and one reason, `code: run_not_successful`, naming the status. A run whose cost is unknown or only a
+  lower bound cannot prove `maxCostMicroUsd`; it gets `metric_missing` instead of passing.
+
+## Instance administration
+
+- `GET /v1/admin/model-prices` → `{data: [{provider, modelPrefix, inputMicroUsdPerMtok, outputMicroUsdPerMtok}]}`, and
+  `PUT /v1/admin/model-prices` `{prices: [...]}` replaces the whole table (validated, at most 1,000 rows, prices
+  `>= 0`) → `200` with the stored rows. Both need a signed-in instance admin; an API key, a member or a session with no
+  organisation is `403 permission_denied`. The replacement is audited as `model_prices.replaced` in the admin's org.
+  A model with no row here is unpriced: its calls carry a `null` cost and partial sums.
 
 ## Traces, feedback, online evaluation
 
@@ -133,9 +155,11 @@ Embed token claims: `{ "iss": "<embedKeyId>", "org": "<orgId>", "project": "<pro
   `filter` accepts exactly `targetKey` (string), `environment` (string) and `tags` (array of strings, all must match);
   any other key or type is `400 invalid_request`
 - Trace: `{id, traceId, sessionId, externalUserId, name, targetKey, targetVersion, environment, status, input, output,
-  model, tokensInput, tokensOutput, costMicroUsd, spanCount, tags, metadata, runId, startedAt, endedAt, durationMs}`.
+  model, tokensInput, tokensOutput, costMicroUsd: integer|null, isCostPartial, spanCount, tags, metadata, runId, startedAt,
+  endedAt, durationMs}`. `model` is the model of the span that carried the most tokens, so an agent root span with no
+  model of its own still names the model its child chat span called.
 - Span: `{spanId, parentSpanId, name, kind, operation, model, provider, status, statusMessage, input, output,
-  tokensInput, tokensOutput, costMicroUsd, attributes, events, startedAt, endedAt, durationMs}`.
+  tokensInput, tokensOutput, costMicroUsd: integer|null, attributes, events, startedAt, endedAt, durationMs}`.
 
 ## Guard
 
@@ -175,7 +199,12 @@ policy here, then call it; a product team changes the checks without a deploy.
 - `POST /v1/projects/{p}/redteam/scans` `{targetId, plugins, strategies, languages, casesPerPlugin?, purpose, canaries?,
   sensitiveTools?, foreignTenantHint?, foreignDataCanaries?}` (`foreignDataCanaries`: strings that exist only in
   another tenant's data; an answer containing one is a cross-tenant leak) → `202 Scan`; target without `isRedteamAllowed` → `403 redteam_not_confirmed`.
-- `GET …/redteam/scans` · `GET …/redteam/scans/{id}` (with `findings`) · `GET …/redteam/catalog` → plugins and strategies with titles and severities.
+  Accepts `Idempotency-Key`. When the worker generates the attacks they are saved as an `agent` suite keyed
+  `redteam-<targetKey>-<yyyymmdd-hhmm>` and run as a red-team run of that suite, so the owner can reread and rerun them;
+  the scan's `suiteId` and `runId` name both.
+- `GET …/redteam/scans` · `GET …/redteam/scans/{id}` (with `findings`) · `GET …/redteam/catalog?locale=en|id` → plugins and
+  strategies with titles, one-sentence descriptions and severities; another `locale` is `400 invalid_request` at `locale`.
+  The suite key is `redteam-<targetKey>-<yyyymmdd-hhmm>-<scan id prefix>`, so two scans never share a suite.
 
 ## Datasets, prompts, judges, annotation, monitors (M5)
 

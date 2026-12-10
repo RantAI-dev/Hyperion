@@ -20,7 +20,8 @@ const CHAT_TIMEOUT_MS: u64 = 30_000;
 pub struct ChatCompletion {
     pub text: String,
     pub tokens: TokenUsage,
-    pub cost_micro_usd: MicroUsd,
+    /// `None` when the model has no price row.
+    pub cost_micro_usd: Option<MicroUsd>,
     pub latency_ms: u64,
 }
 

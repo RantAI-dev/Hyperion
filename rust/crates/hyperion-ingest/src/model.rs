@@ -94,7 +94,8 @@ pub struct SpanRow {
     pub output: Option<String>,
     pub tokens_input: i64,
     pub tokens_output: i64,
-    pub cost_micro_usd: i64,
+    /// `None` when the model has no price: the call is counted, its cost is unknown.
+    pub cost_micro_usd: Option<i64>,
     /// The attributes no column holds, with the resource's attributes under `"resource"`.
     pub attributes: serde_json::Value,
     /// `[{ name, time, attributes }]`, one entry per OTLP event.
@@ -167,7 +168,8 @@ pub struct TraceDelta {
     pub has_error: bool,
     pub tokens_input: i64,
     pub tokens_output: i64,
-    pub cost_micro_usd: i64,
+    /// Sum of the priced spans; `None` when none could be priced.
+    pub cost_micro_usd: Option<i64>,
     pub span_count: u32,
     #[serde(with = "rfc3339_millis")]
     pub started_at: DateTime<Utc>,
@@ -255,7 +257,7 @@ mod tests {
             has_error: false,
             tokens_input: 1,
             tokens_output: 2,
-            cost_micro_usd: 3,
+            cost_micro_usd: Some(3),
             span_count: 4,
             started_at: DateTime::<Utc>::UNIX_EPOCH,
             ended_at: None,

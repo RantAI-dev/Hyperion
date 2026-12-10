@@ -42,7 +42,8 @@ export interface VersionRunQuality {
   passRate: number | null;
   ciLow: number | null;
   ciHigh: number | null;
-  costMicroUsd: number;
+  costMicroUsd: number | null;
+  isCostPartial: boolean;
   latencyP95Ms: number | null;
   regressed: number;
   improved: number;

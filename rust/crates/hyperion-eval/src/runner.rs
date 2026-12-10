@@ -160,9 +160,12 @@ impl Runner {
                 EvalError::Config(format!("a trial task did not finish: {error}"))
             })?;
             reserved = reserved.saturating_sub(reservation);
-            let cost = trial_cost(&trial);
-            spent = spent.saturating_add(cost);
-            largest_actual = largest_actual.max(cost.0);
+            // An unpriced target adds nothing to `spent`: the budget stays a lower bound rather
+            // than treating an unknown cost as free.
+            if let Some(cost) = trial_cost(&trial) {
+                spent = spent.saturating_add(cost);
+                largest_actual = largest_actual.max(cost.0);
+            }
             done = done.saturating_add(1);
             observer.trial_finished(&trial, done, total).await?;
             trials.push(trial);
@@ -191,7 +194,7 @@ impl Runner {
             trials,
             // `finish` derives these from the trials below; the placeholders are overwritten.
             outcomes: Vec::new(),
-            summary: summarize(&[], &[]),
+            summary: Some(summarize(&[], &[])),
             comparison: None,
             gate: None,
             started_at,
@@ -239,7 +242,7 @@ async fn run_trial(
         }
     }
     let rules_failed = scores.iter().any(|score| !score.is_passed);
-    let mut judge_cost = MicroUsd(0);
+    let mut judge_cost = Some(MicroUsd(0));
     let mut error: Option<String> = None;
     // A skipped judge records no score at all, so it cannot tilt a metric mean.
     if !(rules_failed && defaults.skip_judges_on_rule_failure) {
@@ -247,7 +250,11 @@ async fn run_trial(
             match score_with_judge(judge, assertion, case, &output).await {
                 Ok((score, cost)) => {
                     scores.push(score);
-                    judge_cost = judge_cost.saturating_add(cost);
+                    // One unpriced judge call makes the trial's judge cost unknown, not zero.
+                    judge_cost = match (judge_cost, cost) {
+                        (Some(total), Some(cost)) => Some(total.saturating_add(cost)),
+                        _ => None,
+                    };
                 }
                 Err(message) => {
                     // `TrialResult.error` covers a failed judge as well as a failed target.
@@ -276,7 +283,7 @@ async fn score_with_judge(
     assertion: &Assertion,
     case: &CaseSpec,
     output: &TargetOutput,
-) -> Result<(Score, MicroUsd), String> {
+) -> Result<(Score, Option<MicroUsd>), String> {
     let metric = assertion.metric_name().to_owned();
     let Some(judge) = judge else {
         return Ok((
@@ -287,7 +294,7 @@ async fn score_with_judge(
                 source: ScoreSource::Judge,
                 reason: Some("judge_not_configured".to_owned()),
             },
-            MicroUsd(0),
+            Some(MicroUsd(0)),
         ));
     };
     let request = JudgeRequest {
@@ -330,16 +337,20 @@ fn failed_trial(case: &CaseSpec, index: u32, error: String) -> TrialResult {
         scores: Vec::new(),
         is_passed: false,
         error: Some(error),
-        judge_cost_micro_usd: MicroUsd(0),
+        judge_cost_micro_usd: Some(MicroUsd(0)),
     }
 }
 
-pub(crate) fn trial_cost(trial: &TrialResult) -> MicroUsd {
+/// The trial's total cost, or `None` when the target or the judge has no price.
+pub(crate) fn trial_cost(trial: &TrialResult) -> Option<MicroUsd> {
     let target = trial
         .output
         .as_ref()
-        .map_or(MicroUsd(0), |output| output.cost_micro_usd);
-    target.saturating_add(trial.judge_cost_micro_usd)
+        .and_then(|output| output.cost_micro_usd);
+    match (target, trial.judge_cost_micro_usd) {
+        (Some(target), Some(judge)) => Some(target.saturating_add(judge)),
+        _ => None,
+    }
 }
 
 fn messages_for(input: &CaseInput) -> Vec<Message> {
