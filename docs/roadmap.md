@@ -27,15 +27,15 @@ reviewed, merged into `main` by the lead and pushed.
 | M1-c | Runner + CLI local mode + reports + promptfoo import | `rust/crates/hyperion-eval/`, `rust/crates/hyperion-cli/` | done |
 | M2-a | DB: repositories, RLS session, queue | `rust/crates/hyperion-db/` | done |
 | M2-b | API: auth, orgs, projects, keys, targets, suites, runs, gate | `rust/crates/hyperion-api/` | foundation done; runs and gate todo |
-| M2-c | Worker: run jobs, publish trigger, webhooks | `rust/crates/hyperion-worker/` | todo |
+| M2-c | Worker: run jobs, publish trigger, webhooks | `rust/crates/hyperion-worker/` | done |
 | M2-ui | Web: shell, auth, overview, targets, suites, runs, compare | `web/` | done |
 | M3-a | OTLP ingest + normalisation + cost | `rust/crates/hyperion-ingest/` | done |
-| M3-b | Traces API, trace → case, feedback, online evaluators | api + worker | todo |
+| M3-b | Traces API, trace → case, feedback, online evaluators | api + worker | worker done; api with M2-b |
 | M3-ui | Traces, sessions, trace waterfall, feedback | `web/` | done |
-| M4-a | Red team generators + scans | `hyperion-core/src/redteam/`, api, worker | core done; scans with M2-b/M2-c |
+| M4-a | Red team generators + scans | `hyperion-core/src/redteam/`, api, worker | core and worker done; api with M2-b |
 | M4-b | Embed keys, JWT, provisioning | api | done |
 | M4-ui | `packages/embed` components, red-team screens | `packages/embed/`, `web/` | done |
-| M5-* | Datasets, prompts, judges, annotation, alerts, audit, secrets | api, worker, web | web and api done; worker todo |
+| M5-* | Datasets, prompts, judges, annotation, alerts, audit, secrets | api, worker, web | done |
 
 ## Later work
 
