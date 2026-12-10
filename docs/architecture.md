@@ -100,7 +100,8 @@ core and are always run before judges; a case's judges are skipped when `skipJud
 is set. Every score is `0.0..=1.0` with a `isPassed` decided by the assertion's `threshold`
 (default 1.0 for rules, 0.5 for judges). Judge metrics (G-Eval rubric, faithfulness, answer
 relevancy, context precision/recall, tool correctness, task completion, role adherence, toxicity,
-bias) are prompt templates in core and are executed by the judge adapter in providers.
+bias) are prompt templates in `hyperion-providers/src/judge/prompts.rs` and are executed by
+the judge adapter in providers.
 
 ## Error codes
 

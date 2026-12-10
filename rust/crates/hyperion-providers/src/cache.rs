@@ -1,0 +1,373 @@
+//! Response cache: never log secrets; errors are never cached.
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use hyperion_core::TargetOutput;
+use serde_json::Value;
+use sha2::Digest;
+
+use crate::error::ProviderError;
+use crate::judge::{Judge, JudgeRequest, JudgeVerdict};
+use crate::target::{Target, TargetRequest};
+
+/// Stores serialized responses by cache key.
+#[async_trait::async_trait]
+pub trait ResponseCache: Send + Sync {
+    async fn get(&self, key: &str) -> Option<Value>;
+    async fn put(&self, key: &str, value: &Value);
+}
+
+/// `sha256` hex of the canonical JSON of `(identity, request)`: object keys
+/// sorted recursively, array order preserved.
+#[must_use]
+pub fn cache_key(identity: &Value, request: &Value) -> String {
+    let canonical = canonical_json(identity, request);
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(canonical.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+fn canonical_json(identity: &Value, request: &Value) -> String {
+    let combined = serde_json::json!({"identity": identity, "request": request});
+    serde_json::to_string(&canonical_value(&combined)).unwrap_or_default()
+}
+
+fn canonical_value(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut pairs: Vec<(String, Value)> = map
+                .iter()
+                .map(|(k, v)| (k.clone(), canonical_value(v)))
+                .collect();
+            pairs.sort_by(|a, b| a.0.cmp(&b.0));
+            Value::Object(pairs.into_iter().collect())
+        }
+        Value::Array(items) => Value::Array(items.iter().map(canonical_value).collect()),
+        other => other.clone(),
+    }
+}
+
+/// In-process cache.
+#[derive(Debug, Default)]
+pub struct MemoryCache {
+    store: Arc<Mutex<HashMap<String, Value>>>,
+}
+
+impl MemoryCache {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+#[async_trait::async_trait]
+impl ResponseCache for MemoryCache {
+    async fn get(&self, key: &str) -> Option<Value> {
+        self.store.lock().ok().and_then(|s| s.get(key).cloned())
+    }
+
+    async fn put(&self, key: &str, value: &Value) {
+        if let Ok(mut s) = self.store.lock() {
+            s.insert(key.to_string(), value.clone());
+        }
+    }
+}
+
+/// Filesystem cache: one file per key at `<dir>/<key[0..2]>/<key>.json`,
+/// written atomically via a temporary file plus rename.
+#[derive(Debug, Clone)]
+pub struct FsCache {
+    dir: PathBuf,
+}
+
+impl FsCache {
+    #[must_use]
+    pub fn new(dir: PathBuf) -> Self {
+        Self { dir }
+    }
+
+    fn path_for(&self, key: &str) -> Option<PathBuf> {
+        let prefix = key.get(..2)?;
+        Some(self.dir.join(prefix).join(format!("{key}.json")))
+    }
+}
+
+#[async_trait::async_trait]
+impl ResponseCache for FsCache {
+    async fn get(&self, key: &str) -> Option<Value> {
+        let path = self.path_for(key)?;
+        let bytes = tokio::fs::read(path).await.ok()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+
+    async fn put(&self, key: &str, value: &Value) {
+        let Some(path) = self.path_for(key) else {
+            return;
+        };
+        let Some(parent) = path.parent() else { return };
+        if tokio::fs::create_dir_all(parent).await.is_err() {
+            return;
+        }
+        let temp = parent.join(format!("{key}.tmp"));
+        let text = serde_json::to_string(value).unwrap_or_default();
+        if tokio::fs::write(&temp, text).await.is_err() {
+            return;
+        }
+        let _ = tokio::fs::rename(&temp, &path).await;
+    }
+}
+
+/// A target wrapped with cache lookup. The request part of the key includes
+/// messages, vars, and `trial_index` (so each trial is cached separately)
+/// but not `traceparent` or `timeout_ms`. A hit returns the stored output
+/// with its stored latency. Errors are never cached.
+pub struct CachedTarget {
+    inner: Arc<dyn Target>,
+    cache: Arc<dyn ResponseCache>,
+}
+
+impl CachedTarget {
+    #[must_use]
+    pub fn new(inner: Arc<dyn Target>, cache: Arc<dyn ResponseCache>) -> Self {
+        Self { inner, cache }
+    }
+}
+
+#[async_trait::async_trait]
+impl Target for CachedTarget {
+    async fn call(&self, req: &TargetRequest) -> Result<TargetOutput, ProviderError> {
+        let request_part = target_request_part(req);
+        let key = cache_key(&self.inner.cache_identity(), &request_part);
+        if let Some(stored) = self.cache.get(&key).await
+            && let Ok(output) = serde_json::from_value(stored)
+        {
+            return Ok(output);
+        }
+        let output = self.inner.call(req).await?;
+        if let Ok(value) = serde_json::to_value(&output) {
+            self.cache.put(&key, &value).await;
+        }
+        Ok(output)
+    }
+
+    fn cache_identity(&self) -> Value {
+        self.inner.cache_identity()
+    }
+}
+
+fn target_request_part(req: &TargetRequest) -> Value {
+    serde_json::json!({
+        "messages": req.messages,
+        "vars": req.vars,
+        "trialIndex": req.trial_index,
+    })
+}
+
+/// A judge wrapped with cache lookup.
+pub struct CachedJudge {
+    inner: Arc<dyn Judge>,
+    cache: Arc<dyn ResponseCache>,
+}
+
+impl CachedJudge {
+    #[must_use]
+    pub fn new(inner: Arc<dyn Judge>, cache: Arc<dyn ResponseCache>) -> Self {
+        Self { inner, cache }
+    }
+}
+
+#[async_trait::async_trait]
+impl Judge for CachedJudge {
+    async fn judge(&self, req: &JudgeRequest) -> Result<JudgeVerdict, ProviderError> {
+        let request_part = judge_request_part(req);
+        let key = cache_key(&self.inner.cache_identity(), &request_part);
+        if let Some(stored) = self.cache.get(&key).await
+            && let Ok(mut verdict) = serde_json::from_value::<JudgeVerdict>(stored)
+        {
+            // A cache hit costs nothing: no model ran.
+            verdict.cost_micro_usd = hyperion_core::MicroUsd(0);
+            return Ok(verdict);
+        }
+        let verdict = self.inner.judge(req).await?;
+        if let Ok(value) = serde_json::to_value(&verdict) {
+            self.cache.put(&key, &value).await;
+        }
+        Ok(verdict)
+    }
+
+    fn cache_identity(&self) -> Value {
+        self.inner.cache_identity()
+    }
+}
+
+/// Judge-view of the output: only what the judge scores. The identity of
+/// the judge itself is already in the key via `cache_identity`.
+fn judge_request_part(req: &JudgeRequest) -> Value {
+    serde_json::json!({
+        "outputText": req.output.text,
+        "toolCalls": req.output.tool_calls,
+        "retrievedContext": req.output.retrieved_context,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::indexing_slicing,
+        reason = "tests"
+    )]
+    use super::{FsCache, MemoryCache, ResponseCache, cache_key};
+    use crate::http_client::{EgressPolicy, build_client};
+    use serde_json::json;
+
+    #[test]
+    fn key_is_order_insensitive_for_objects() {
+        let a = cache_key(&json!({"b": 1, "a": 2}), &json!({"x": 9}));
+        let b = cache_key(&json!({"a": 2, "b": 1}), &json!({"x": 9}));
+        assert_eq!(a, b);
+        assert_eq!(a.len(), 64);
+    }
+
+    #[tokio::test]
+    async fn memory_round_trip() {
+        let cache = MemoryCache::new();
+        assert!(cache.get("k").await.is_none());
+        cache.put("k", &json!({"v": 1})).await;
+        assert_eq!(cache.get("k").await, Some(json!({"v": 1})));
+    }
+
+    #[tokio::test]
+    async fn cached_target_hits_cache() {
+        use super::CachedTarget;
+        use crate::price::PriceTable;
+        use crate::target::{
+            HttpTargetConfig, ResponseMapping, Target, TargetConfig, TargetRequest, build_target,
+        };
+        use crate::template::MapSecrets;
+        use hyperion_core::{Message, Role};
+        use std::collections::BTreeMap;
+        use std::sync::Arc;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/t"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"output": "cached"})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let config = TargetConfig::Http(HttpTargetConfig {
+            method: "POST".to_string(),
+            url: format!("{}/t", server.uri()),
+            headers: BTreeMap::new(),
+            body: Some(json!({"q": "{{ input }}"})),
+            response: ResponseMapping {
+                text: "/output".to_string(),
+                tool_calls: None,
+                context: None,
+                tokens_input: None,
+                tokens_output: None,
+                model: None,
+            },
+            retry_on_5xx: false,
+        });
+        let inner = build_target(
+            &config,
+            &MapSecrets::default(),
+            build_client(&EgressPolicy::default()).unwrap(),
+            EgressPolicy::default(),
+            Arc::new(PriceTable::builtin()),
+        )
+        .unwrap();
+        let target = CachedTarget::new(inner, Arc::new(MemoryCache::new()));
+        let req = TargetRequest {
+            messages: vec![Message {
+                role: Role::User,
+                content: "hi".to_string(),
+            }],
+            trial_index: 0,
+            ..Default::default()
+        };
+        let first = target.call(&req).await.unwrap();
+        let second = target.call(&req).await.unwrap();
+        assert_eq!(first.text, "cached");
+        assert_eq!(second.text, "cached");
+        assert_eq!(second.latency_ms, first.latency_ms);
+    }
+
+    #[tokio::test]
+    async fn cached_target_misses_on_other_trial() {
+        use super::CachedTarget;
+        use crate::price::PriceTable;
+        use crate::target::{
+            HttpTargetConfig, ResponseMapping, Target, TargetConfig, TargetRequest, build_target,
+        };
+        use crate::template::MapSecrets;
+        use hyperion_core::{Message, Role};
+        use std::collections::BTreeMap;
+        use std::sync::Arc;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/t"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"output": "fresh"})),
+            )
+            .expect(2)
+            .mount(&server)
+            .await;
+        let config = TargetConfig::Http(HttpTargetConfig {
+            method: "POST".to_string(),
+            url: format!("{}/t", server.uri()),
+            headers: BTreeMap::new(),
+            body: Some(json!({"q": "{{ input }}"})),
+            response: ResponseMapping {
+                text: "/output".to_string(),
+                tool_calls: None,
+                context: None,
+                tokens_input: None,
+                tokens_output: None,
+                model: None,
+            },
+            retry_on_5xx: false,
+        });
+        let inner = build_target(
+            &config,
+            &MapSecrets::default(),
+            build_client(&EgressPolicy::default()).unwrap(),
+            EgressPolicy::default(),
+            Arc::new(PriceTable::builtin()),
+        )
+        .unwrap();
+        let target = CachedTarget::new(inner, Arc::new(MemoryCache::new()));
+        let base = TargetRequest {
+            messages: vec![Message {
+                role: Role::User,
+                content: "hi".to_string(),
+            }],
+            trial_index: 0,
+            ..Default::default()
+        };
+        target.call(&base).await.unwrap();
+        let mut other = base.clone();
+        other.trial_index = 1;
+        target.call(&other).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn fs_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = FsCache::new(dir.path().to_path_buf());
+        cache.put("abcdef", &json!({"v": 2})).await;
+        assert_eq!(cache.get("abcdef").await, Some(json!({"v": 2})));
+        assert!(cache.get("missing").await.is_none());
+    }
+}

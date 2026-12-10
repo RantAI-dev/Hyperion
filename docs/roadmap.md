@@ -23,7 +23,7 @@ reviewed, merged into `main` by the lead and pushed.
 |---|---|---|---|
 | M0 | Foundation and contracts | everything | done |
 | M1-a | Core: rule metrics, stats, comparison, gate evaluation | `rust/crates/hyperion-core/` | done |
-| M1-b | Providers: targets, judges, cache | `rust/crates/hyperion-providers/` | todo |
+| M1-b | Providers: targets, judges, cache | `rust/crates/hyperion-providers/` | done |
 | M1-c | Runner + CLI local mode + reports + promptfoo import | `rust/crates/hyperion-eval/`, `rust/crates/hyperion-cli/` | todo |
 | M2-a | DB: repositories, RLS session, queue | `rust/crates/hyperion-db/` | todo |
 | M2-b | API: auth, orgs, projects, keys, targets, suites, runs, gate | `rust/crates/hyperion-api/` | todo |
