@@ -62,7 +62,15 @@
 
 .waterfall-row[aria-pressed="true"] {
   background: var(--blue-tint);
-  box-shadow: inset 2px 0 0 var(--blue);
+}
+
+.waterfall-row[aria-pressed="true"] .waterfall-label {
+  font-weight: 600;
+}
+
+/* --ink-3 drops below 4.5:1 on the blue tint. */
+.waterfall-row[aria-pressed="true"] .waterfall-kind {
+  color: var(--ink-2);
 }
 
 .waterfall-row:focus-visible {

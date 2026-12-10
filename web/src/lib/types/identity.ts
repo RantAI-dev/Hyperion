@@ -76,6 +76,8 @@ export interface EmbedKey {
   id: Id;
   orgId: Id;
   name: string;
+  /** Sites allowed to show views signed with this key; empty means any site. */
+  allowedOrigins: string[];
   revokedAt: Instant | null;
   createdAt: Instant;
 }

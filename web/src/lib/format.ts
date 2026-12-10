@@ -39,6 +39,14 @@ export function ms(value: number | null | undefined): string {
   return `${Math.floor(value / 60_000)} m ${Math.round((value % 60_000) / 1000)} s`;
 }
 
+/** A window length in whole units: "15 minutes", "1 hour", "1 day", "90 minutes". */
+export function span(minutes: number): string {
+  const unit = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+  if (minutes > 0 && minutes % 1440 === 0) return unit(minutes / 1440, "day");
+  if (minutes > 0 && minutes % 60 === 0) return unit(minutes / 60, "hour");
+  return unit(minutes, "minute");
+}
+
 export function count(value: number | null | undefined): string {
   return value === null || value === undefined ? "—" : value.toLocaleString("en");
 }

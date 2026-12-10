@@ -6,7 +6,7 @@ import { Mark } from "../../components/Mark";
 import { PageHead, Section } from "../../components/Page";
 import { useToast } from "../../components/Toast";
 import { api } from "../../lib/api";
-import { ago, when } from "../../lib/format";
+import { ago, span, when } from "../../lib/format";
 import { usePaged, useProjectId } from "../../lib/hooks";
 import type { Alert, Slo } from "../../lib/types";
 import { indicatorOf } from "./indicators";
@@ -118,7 +118,7 @@ function Slos({ projectId }: { projectId: string }) {
                           {s.name}
                         </button>
                         <div className="faint">
-                          {ind.label}, over {s.windowMinutes} minutes
+                          {ind.label}, over {span(s.windowMinutes)}
                         </div>
                       </td>
                       <td className="num-cell">

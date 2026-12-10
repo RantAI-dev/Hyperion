@@ -55,14 +55,15 @@ Embed token claims: `{ "iss": "<embedKeyId>", "org": "<orgId>", "project": "<pro
 
 - `GET /v1/projects/{p}/api-keys` · `POST …/api-keys` `{name, scopes}` → `201 {apiKey, secret}` (secret shown once) · `DELETE …/api-keys/{id}` (revoke)
 - `GET /v1/orgs/{orgId}/api-keys` · `POST /v1/orgs/{orgId}/api-keys` — org-level keys (provisioning)
-- `GET /v1/orgs/{orgId}/embed-keys` · `POST …/embed-keys` `{name}` → `201 {embedKey, secret}` · `DELETE …/embed-keys/{id}`
+- `GET /v1/orgs/{orgId}/embed-keys` · `POST …/embed-keys` `{name, allowedOrigins?}` → `201 {embedKey, secret}` · `DELETE …/embed-keys/{id}`
 - `GET /v1/projects/{p}/secrets` → `{data: [{name, createdAt, updatedAt}]}` · `PUT …/secrets/{NAME}` `{value}` → `204` · `DELETE …/secrets/{NAME}`
 - ApiKey: `{id, orgId, projectId, name, prefix, scopes, lastUsedAt, revokedAt, createdAt}`.
 
 ## Targets (agents) and versions
 
 - `GET /v1/projects/{p}/targets` (`includeArchived`) · `POST …/targets` `{key, name, description?, kind, config, isRedteamAllowed?}` → `201`
-- `GET …/targets/{id}` · `PATCH …/targets/{id}` · (no delete; `isArchived: true`)
+- `GET …/targets/{id}` · `PATCH …/targets/{id}` · (no delete; `isArchived: true`). Every `…/targets/{id}` route
+  takes the target's id or its key (a value that parses as a UUID is an id), so host platforms can use their own names.
 - `GET …/targets/{id}/versions` (paged, newest first) · `GET …/targets/{id}/versions/{versionId}`
 - `POST …/targets/{id}/versions` `{label?, model?, promptRevisions?, toolSet?, kbSnapshotHash?, changeKinds?, configOverride?, metadata?}`
   → `201 {version, runs: Run[]}` — records the version and queues a run for every suite that applies to the
@@ -168,6 +169,41 @@ Embed token claims: `{ "iss": "<embedKeyId>", "org": "<orgId>", "project": "<pro
 - `PUT /v1/provisioning/orgs/{externalId}` `{name, slug?}` → `200|201 Org` (org-level admin key of the host's
   instance-admin org, or instance admin session).
 - `PUT /v1/provisioning/orgs/{externalId}/projects/{projectExternalId}` `{name}` → `200|201 Project`.
+
+## Embedding
+
+Host pages load `GET /embed/hyperion.js` (one ES module, served by the server with
+`Cache-Control: public, max-age=300` and an `ETag`) and render custom elements with an embed token:
+
+| Element | Attributes | Needs view / permission | Reads |
+|---|---|---|---|
+| `<hyperion-agent-quality>` | `agent` (id or key; defaults to the token's `target`), `suite` (key), `limit` (default 12) | `agent_quality` | `GET …/targets/{id}`, `…/targets/{id}/quality` |
+| `<hyperion-run-diff>` | `run` | `run_diff` | `GET …/runs/{runId}` |
+| `<hyperion-trace>` | `trace` (trace id) | `trace` | `GET …/traces/{traceId}` |
+| `<hyperion-feedback>` | `trace` | `feedback` permission | `POST …/feedback` |
+
+Every element also takes `token`, `base-url` (defaults to the script's origin) and `locale` (`en` or `id`;
+defaults to the nearest `lang` attribute, then the browser). The project comes from the token. Set the
+`tokenProvider` property to an async function returning a fresh token and the elements refresh before
+expiry and once on a `401`; without it they fire `hyperion-token-expired` (bubbles, composed) and the host
+sets a new `token`. `<hyperion-agent-quality>` fires `hyperion-open-run` `{runId}`; `<hyperion-feedback>`
+fires `hyperion-feedback-sent` `{value}`. Colours come from `--hyperion-ink`, `--hyperion-ink-muted`,
+`--hyperion-line`, `--hyperion-surface`, `--hyperion-surface-sunken`, `--hyperion-accent`, `--hyperion-good`,
+`--hyperion-bad`, `--hyperion-radius`, `--hyperion-font-size`, `--hyperion-font-data`.
+
+Server rules for embed-token requests:
+
+- EmbedKey: `{id, orgId, name, allowedOrigins: string[], revokedAt, createdAt}`; each origin is
+  `scheme://host[:port]` with no path, and an empty list allows any site.
+- Cross-origin: `OPTIONS` on `/v1/projects/*` answers any origin with `Access-Control-Allow-Origin: <origin>`,
+  `Access-Control-Allow-Headers: Authorization, Content-Type`, `Access-Control-Allow-Methods: GET, POST`,
+  `Vary: Origin`, and never `Allow-Credentials` (embed requests carry no cookie). When the embed key has
+  `allowedOrigins` (`POST …/embed-keys` `{name, allowedOrigins?: string[]}`), a request whose `Origin` is not
+  listed is `403 permission_denied`.
+- A route is allowed only if the token's `views` include the view in the table above and its method is
+  covered by `permissions` (`read` for GET; `feedback` for `POST …/feedback`; `write_cases` for
+  `POST …/traces/{traceId}/cases`). Anything else is `403 permission_denied`.
+- Feedback posted with an embed token takes `externalUserId` from the token's `sub`; a body value is ignored.
 
 ## Overview
 

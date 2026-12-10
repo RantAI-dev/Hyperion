@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import { ApiError, api } from "./api";
 import type { Me, Project } from "./types";
 
@@ -28,13 +28,20 @@ export function useProject(projectId: string) {
   });
 }
 
+const orgProjectsQuery = (orgId: string | undefined) => ({
+  queryKey: ["org-projects", orgId],
+  queryFn: () => api.get<{ data: Project[] }>(`/v1/orgs/${orgId}/projects`, { limit: 200 }),
+  enabled: Boolean(orgId),
+  staleTime: 60_000,
+});
+
 export function useOrgProjects(orgId: string | undefined) {
-  return useQuery({
-    queryKey: ["org-projects", orgId],
-    queryFn: () => api.get<{ data: Project[] }>(`/v1/orgs/${orgId}/projects`, { limit: 200 }),
-    enabled: Boolean(orgId),
-    staleTime: 60_000,
-  });
+  return useQuery(orgProjectsQuery(orgId));
+}
+
+/** Projects of several organisations, in the order given. */
+export function useProjectsOfOrgs(orgIds: string[]) {
+  return useQueries({ queries: orgIds.map(orgProjectsQuery) });
 }
 
 const LAST_PROJECT = "hyperion.lastProject";
