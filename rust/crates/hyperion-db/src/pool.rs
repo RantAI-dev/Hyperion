@@ -18,8 +18,9 @@ impl Db {
     /// Connects twice: `admin` as the URL's user; `app` with a `SET ROLE hyperion_app` hook, so
     /// every query the application makes is filtered by the policies in the migration.
     ///
-    /// The role must exist; run [`Db::migrate`] first, or use the test harness, which migrates
-    /// before it opens the app pool.
+    /// The app pool opens lazily, so connecting needs no `hyperion_app` role yet: on a fresh
+    /// database `serve` and `migrate` connect, then [`Db::migrate`] creates the role before the
+    /// first app query. An eager app pool would fail its `SET ROLE` and never reach the migration.
     ///
     /// # Errors
     /// A connection failure, or a role the URL's user cannot assume.
@@ -38,8 +39,7 @@ impl Db {
                     Ok(())
                 })
             })
-            .connect(database_url)
-            .await?;
+            .connect_lazy(database_url)?;
         Ok(Self { app, admin })
     }
 
