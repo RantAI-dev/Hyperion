@@ -307,6 +307,26 @@ pub async fn archive(conn: &mut PgConnection, org_id: Uuid, id: Uuid) -> Result<
     Ok(suite)
 }
 
+/// Drops a suite and its cases that were created for a run which never used them. Only an
+/// unshared generated suite qualifies: its cases are removed first, and a run that still names it
+/// makes the delete fail rather than leave a dangling reference.
+///
+/// # Errors
+/// A driver error.
+pub async fn discard(conn: &mut PgConnection, org_id: Uuid, id: Uuid) -> Result<(), DbError> {
+    sqlx::query("delete from cases where org_id = $1 and suite_id = $2")
+        .bind(org_id)
+        .bind(id)
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query("delete from suites where org_id = $1 and id = $2")
+        .bind(org_id)
+        .bind(id)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
 /// Creates or updates a suite from a spec and replaces its cases, in the caller's transaction.
 ///
 /// The second value is whether anything changed: an identical `content_hash` short-circuits, so a

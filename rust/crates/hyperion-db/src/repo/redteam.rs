@@ -47,20 +47,22 @@ pub async fn set_status(
     Ok(())
 }
 
-/// Records the suite the scan's attacks were saved as and the run they executed in.
+/// Claims the scan's suite and run: true when this caller set them, false when another attempt
+/// already did. Setting both ids in one statement means a scan never points at a half-created pair,
+/// and `run_id is null` makes exactly one of two concurrent attempts the winner.
 ///
 /// # Errors
-/// `DbError::NotFound` when the scan is not this tenant's.
-pub async fn link_suite_and_run(
+/// A driver error.
+pub async fn claim_run(
     conn: &mut PgConnection,
     org_id: Uuid,
     scan_id: Uuid,
     suite_id: Uuid,
     run_id: Uuid,
-) -> Result<(), DbError> {
+) -> Result<bool, DbError> {
     let changed = sqlx::query(
         "update redteam_scans set suite_id = $3, run_id = $4
-         where org_id = $1 and id = $2",
+         where org_id = $1 and id = $2 and run_id is null",
     )
     .bind(org_id)
     .bind(scan_id)
@@ -68,10 +70,7 @@ pub async fn link_suite_and_run(
     .bind(run_id)
     .execute(&mut *conn)
     .await?;
-    if changed.rows_affected() == 0 {
-        return Err(DbError::NotFound);
-    }
-    Ok(())
+    Ok(changed.rows_affected() > 0)
 }
 
 /// Records how many findings the scan produced.

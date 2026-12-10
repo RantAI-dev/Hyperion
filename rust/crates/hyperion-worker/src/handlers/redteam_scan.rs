@@ -52,13 +52,18 @@ pub async fn handle(worker: &Worker, job: &ClaimedJob) -> Result<(), JobError> {
     };
     tx.commit().await.map_err(JobError::from)?;
 
-    let run = match existing_run(worker, org_id, &scan).await? {
-        Some(run) => run,
-        None => match suite_and_run(worker, org_id, &scan, &config).await {
+    let (run, is_ours) = match existing_run(worker, org_id, &scan).await? {
+        Some(run) => (run, true),
+        None => match suite_and_run(worker, job, org_id, &scan, &config).await {
             Ok(run) => run,
             Err(error) => return Err(fail_scan_with(worker, org_id, scan.id, error).await),
         },
     };
+    if !is_ours && !is_terminal(&run) {
+        // Another attempt of this job owns the run and is executing it. Retry later and read the
+        // result back, rather than running the same attacks twice.
+        return Err(JobError::transient("job_stale"));
+    }
 
     let report = if is_terminal(&run) {
         // A retried job whose run already finished reads the stored result back instead of
@@ -110,18 +115,24 @@ async fn existing_run(
 }
 
 /// Generates the attacks, saves them as an agent suite and queues that suite as a red-team run.
+///
+/// Two attempts of one job can reach this at the same time. The lease is checked first, and the
+/// scan row is claimed before either run is used: only the attempt that moves `run_id` from NULL
+/// keeps its own run; the other cancels the run it made and continues with the winner's.
 async fn suite_and_run(
     worker: &Worker,
+    job: &ClaimedJob,
     org_id: Uuid,
     scan: &RedteamScan,
     config: &ScanConfig,
-) -> Result<Run, JobError> {
+) -> Result<(Run, bool), JobError> {
     let mut tx = worker.db.tenant(org_id).await.map_err(JobError::from)?;
+    eval_run::check_lease(&mut tx, job, worker).await?;
     let target = eval_run::target_for_scan(&mut tx, org_id, scan.target_id).await?;
     if !target.target.is_redteam_allowed {
         return Err(JobError::permanent("redteam_not_confirmed"));
     }
-    let key = suite_key(&target.target.key, Utc::now());
+    let key = suite_key(&target.target.key, Utc::now(), scan.id);
     let spec = generate(config, &key)
         .map_err(|error| JobError::broken(format!("the scan config was refused: {error}")))?;
     let (suite, _) = suites::upsert_from_spec(
@@ -152,22 +163,48 @@ async fn suite_and_run(
             baseline_run_id: None,
             estimated_cost_micro_usd: None,
             budget_micro_usd: None,
+            trials_per_case: None,
             is_redteam: true,
             created_by: scan.confirmed_by,
         },
     )
     .await
     .map_err(JobError::from)?;
-    redteam::link_suite_and_run(&mut tx, org_id, scan.id, suite.id, run.id)
+    if redteam::claim_run(&mut tx, org_id, scan.id, suite.id, run.id)
+        .await
+        .map_err(JobError::from)?
+    {
+        tx.commit().await.map_err(JobError::from)?;
+        return Ok((run, true));
+    }
+    // Another attempt won the scan. This attempt's suite and run were never used, so they are
+    // removed instead of left behind as an orphan suite or a queued run nobody executes; the
+    // winner's run is the one to carry on with.
+    runs::discard_queued(&mut tx, org_id, run.id)
         .await
         .map_err(JobError::from)?;
+    suites::discard(&mut tx, org_id, suite.id)
+        .await
+        .map_err(JobError::from)?;
+    let claimed = redteam::get(&mut tx, org_id, scan.id)
+        .await
+        .map_err(JobError::from)?
+        .and_then(|scan| scan.run_id)
+        .ok_or_else(JobError::not_found)?;
+    let winner = runs::get(&mut tx, org_id, claimed)
+        .await
+        .map_err(JobError::from)?
+        .ok_or_else(JobError::not_found)?;
     tx.commit().await.map_err(JobError::from)?;
-    Ok(run)
+    Ok((winner, false))
 }
 
-/// `redteam-<target key>-<yyyymmdd-hhmm>`, lower kebab and at most 64 characters so it is a legal
-/// suite key whatever the target's key holds.
-fn suite_key(target_key: &str, at: chrono::DateTime<Utc>) -> String {
+/// `redteam-<target key>-<yyyymmdd-hhmm>-<scan id tail>`, lower kebab and at most 64 characters
+/// so it is a legal suite key whatever the target's key holds. The tail of the scan id makes it
+/// unique per scan: two scans of one target in the same minute never share (or overwrite) a suite.
+/// The *last* six characters are random; the first six of a version 7 id are its timestamp, which
+/// two scans of one minute would share.
+fn suite_key(target_key: &str, at: chrono::DateTime<Utc>, scan_id: Uuid) -> String {
     let mut slug = String::with_capacity(target_key.len());
     let mut last_dash = true;
     for character in target_key.chars() {
@@ -181,11 +218,16 @@ fn suite_key(target_key: &str, at: chrono::DateTime<Utc>) -> String {
     }
     let slug = slug.trim_matches('-');
     let slug = if slug.is_empty() { "target" } else { slug };
-    let stamp = at.format("%Y%m%d-%H%M");
-    // "redteam-" + "-" + the stamp take 22 bytes; a suite key stops at 64.
-    let room = 64 - 9 - stamp.to_string().len();
+    let stamp = at.format("%Y%m%d-%H%M").to_string();
+    let simple = scan_id.simple().to_string();
+    let short: String = simple
+        .chars()
+        .skip(simple.chars().count().saturating_sub(6))
+        .collect();
+    // "redteam-" (8) + "-" (1) + stamp (13) + "-" (1) + short (6): a suite key stops at 64.
+    let room = 64 - 9 - stamp.len() - 1 - short.len();
     let slug: String = slug.bytes().take(room).map(char::from).collect();
-    format!("redteam-{}-{stamp}", slug.trim_end_matches('-'))
+    format!("redteam-{}-{stamp}-{short}", slug.trim_end_matches('-'))
 }
 
 /// One finding per failed trial, replacing whatever a previous attempt wrote.
@@ -267,7 +309,8 @@ async fn fail_scan(conn: &mut PgConnection, org_id: Uuid, scan_id: Uuid) -> Resu
 
 /// Marks the scan failed in a short transaction, then hands the original error back.
 async fn fail_scan_with(worker: &Worker, org_id: Uuid, scan_id: Uuid, error: JobError) -> JobError {
-    if error.retryable {
+    // Another worker owns the job now: this attempt must not mark the scan failed under it.
+    if error.retryable || error.lease_lost {
         return error;
     }
     if let Ok(mut tx) = worker.db.tenant(org_id).await
