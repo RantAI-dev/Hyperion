@@ -82,6 +82,8 @@ jobs:
           workspaces: rust
       - if: matrix.part == 'ts'
         uses: oven-sh/setup-bun@v2
+      - if: matrix.part == 'python'
+        uses: astral-sh/setup-uv@v6
       - run: scripts/setup-worktree.sh
       # The same script people and agents run. If CI needs a step that is not in check.sh, put it in
       # check.sh, or "green locally" stops meaning "green in CI".

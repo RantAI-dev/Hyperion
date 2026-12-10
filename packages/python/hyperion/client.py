@@ -157,9 +157,7 @@ class Runs:
         run_id: str,
         timeout_ms: int = 600_000,
         interval_ms: int = 2_000,
-        signal: Any | None = None,
     ) -> Run:
-        _ = signal
         deadline = time.time() + timeout_ms / 1000
         while True:
             run: Run = self._client._http.request(
