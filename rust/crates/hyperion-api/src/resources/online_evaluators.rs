@@ -240,9 +240,36 @@ fn check_rate(check: &mut Validation, rate: f64) {
     }
 }
 
+/// The worker matches exactly `targetKey` (string), `environment` (string) and `tags` (an array of
+/// strings, all of which must be present). Anything else is a typo, not a filter that scores
+/// nothing: it is a field error naming the path.
 fn check_filter(check: &mut Validation, filter: &Value) {
-    if !filter.is_object() {
+    let Some(object) = filter.as_object() else {
         check.push("filter", "Use a JSON object.");
+        return;
+    };
+    for (key, value) in object {
+        match key.as_str() {
+            "targetKey" | "environment" => {
+                if !value.is_string() {
+                    check.push(&format!("filter/{key}"), "Use a string.");
+                }
+            }
+            "tags" => match value.as_array() {
+                None => check.push("filter/tags", "Use an array of strings."),
+                Some(tags) => {
+                    for (index, tag) in tags.iter().enumerate() {
+                        if !tag.is_string() {
+                            check.push(&format!("filter/tags/{index}"), "Use a string.");
+                        }
+                    }
+                }
+            },
+            _ => check.push(
+                &format!("filter/{key}"),
+                "Use targetKey, environment or tags.",
+            ),
+        }
     }
 }
 

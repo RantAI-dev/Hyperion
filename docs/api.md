@@ -126,7 +126,9 @@ Embed token claims: `{ "iss": "<embedKeyId>", "org": "<orgId>", "project": "<pro
 - `POST …/traces/{traceId}/cases` `{suiteId, key?, assert?}` → `201 Case` with `sourceTraceId`
 - `POST /v1/projects/{p}/feedback` `{traceId, value: 1|-1, comment?, externalUserId?}` → `201 Feedback`; a `-1`
   also queues an annotation item in the project's default queue.
-- `GET/POST …/online-evaluators`, `PATCH/DELETE …/online-evaluators/{id}` `{name, assertion, sampleRate, filter, judgeId?, isEnabled}`
+- `GET/POST …/online-evaluators`, `PATCH/DELETE …/online-evaluators/{id}` `{name, assertion, sampleRate, filter, judgeId?, isEnabled}`;
+  `filter` accepts exactly `targetKey` (string), `environment` (string) and `tags` (array of strings, all must match);
+  any other key or type is `400 invalid_request`
 - Trace: `{id, traceId, sessionId, externalUserId, name, targetKey, targetVersion, environment, status, input, output,
   model, tokensInput, tokensOutput, costMicroUsd, spanCount, tags, metadata, runId, startedAt, endedAt, durationMs}`.
 - Span: `{spanId, parentSpanId, name, kind, operation, model, provider, status, statusMessage, input, output,
