@@ -18,6 +18,7 @@ import {
   Scale,
   Settings,
   ShieldAlert,
+  ShieldCheck,
   Sun,
 } from "lucide-react";
 import { createContext, type ReactNode, useContext, useEffect, useMemo, useState } from "react";
@@ -61,7 +62,10 @@ const NAV: { title: string; items: { to: string; label: string; icon: typeof Bot
   },
   {
     title: "Safety",
-    items: [{ to: "/redteam", label: "Red team", icon: ShieldAlert }],
+    items: [
+      { to: "/guard", label: "Guard", icon: ShieldCheck },
+      { to: "/redteam", label: "Red team", icon: ShieldAlert },
+    ],
   },
   {
     title: "Library",
