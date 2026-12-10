@@ -24,3 +24,4 @@ chrono = { workspace = true }
 [dev-dependencies]
 tokio = { workspace = true }
 wiremock = { workspace = true }
+reqwest = { workspace = true }
