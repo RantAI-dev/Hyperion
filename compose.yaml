@@ -1,0 +1,41 @@
+# Full Hyperion: `docker compose up`. Postgres only ("small mode"); the web app is served by the API.
+name: hyperion
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: hyperion
+      POSTGRES_PASSWORD: hyperion
+      POSTGRES_DB: hyperion
+    ports:
+      - "${HYPERION_PG_PORT:-54329}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hyperion"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  hyperion:
+    build: .
+    command: ["serve", "--with-worker"]
+    environment:
+      DATABASE_URL: postgres://hyperion:hyperion@postgres:5432/hyperion
+      # Empty: a key is generated once into /data/encryption.key. Set it in production (openssl rand -hex 32).
+      HYPERION_ENCRYPTION_KEY: ${HYPERION_ENCRYPTION_KEY:-}
+      HYPERION_DATA_DIR: /data
+      HYPERION_PUBLIC_URL: ${HYPERION_PUBLIC_URL:-http://localhost:8080}
+      PORT: "8080"
+      LOG_LEVEL: info
+    volumes:
+      - hyperiondata:/data
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  pgdata:
+  hyperiondata:

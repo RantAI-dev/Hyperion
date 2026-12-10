@@ -1,0 +1,29 @@
+[package]
+name = "hyperion-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+hyperion-core = { workspace = true }
+hyperion-providers = { workspace = true }
+hyperion-eval = { workspace = true }
+hyperion-db = { workspace = true }
+hyperion-api = { workspace = true }
+hyperion-worker = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_norway = { workspace = true }
+clap = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+
+[[bin]]
+name = "hyperion"
+path = "src/main.rs"
