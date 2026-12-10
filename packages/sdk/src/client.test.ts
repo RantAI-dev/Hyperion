@@ -81,6 +81,38 @@ describe("Hyperion", () => {
     expect(calls[0]?.url).toBe("https://h.example/v1/provisioning/orgs/tenant-7");
   });
 
+  test("guard posts the text to the policy key and returns the typed decision", async () => {
+    const { calls, fetcher } = fakeFetch([
+      Response.json({
+        decision: "block",
+        text: "mail [REDACTED:email]",
+        violations: [
+          { metric: "prompt_injection", reason: "Text shows a prompt injection attempt." },
+        ],
+        latencyMs: 3,
+      }),
+    ]);
+    const decision = await client(fetcher).guard("support input", "mail ada@example.com", {
+      traceId: "t1",
+    });
+    expect(decision.decision).toBe("block");
+    expect(decision.violations[0]?.metric).toBe("prompt_injection");
+    expect(calls[0]?.method).toBe("POST");
+    expect(calls[0]?.url).toBe("https://h.example/v1/projects/p1/guard/support%20input");
+    expect(JSON.parse(calls[0]?.body ?? "")).toEqual({
+      text: "mail ada@example.com",
+      traceId: "t1",
+    });
+  });
+
+  test("guard omits traceId when the caller gives none", async () => {
+    const { calls, fetcher } = fakeFetch([
+      Response.json({ decision: "allow", text: "hi", violations: [], latencyMs: 1 }),
+    ]);
+    await client(fetcher).guard("support-input", "hi");
+    expect(JSON.parse(calls[0]?.body ?? "")).toEqual({ text: "hi" });
+  });
+
   test("otlpExporterConfig points at the OTLP route with the key", () => {
     expect(otlpExporterConfig({ baseUrl: "https://h.example/", apiKey: "hyp_sk_i" })).toEqual({
       url: "https://h.example/otlp/v1/traces",

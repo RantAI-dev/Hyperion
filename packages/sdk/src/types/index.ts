@@ -1,4 +1,5 @@
 // Wire types of the REST API (docs/api.md), one module per area. Field names match the server exactly.
+export type * from "./guard";
 export type * from "./identity";
 export type * from "./operations";
 export type * from "./redteam";
