@@ -83,6 +83,10 @@ struct SourceQuery {
     target_key: Option<String>,
     #[serde(default)]
     parent_key: Option<String>,
+    /// Which side owns the suite afterwards: `code` (default, the CLI) or `ui` (an import made in
+    /// the web app, which people then edit there).
+    #[serde(default)]
+    source: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -507,6 +511,11 @@ async fn push_source(
     if !matches!(level.as_str(), "org" | "agent") {
         return Err(AppError::field("level", "Use org or agent."));
     }
+    let owner = match query.source.as_deref() {
+        None | Some("code") => "code",
+        Some("ui") => "ui",
+        Some(_) => return Err(AppError::field("source", "Use code or ui.")),
+    };
 
     let mut tx = state.db().tenant(access.org_id).await?;
     let target_id = match level.as_str() {
@@ -530,7 +539,7 @@ async fn push_source(
         target_id,
         &level,
         &spec,
-        "code",
+        owner,
     )
     .await?;
 

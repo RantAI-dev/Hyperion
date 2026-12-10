@@ -328,7 +328,7 @@ async fn a_promptfoo_file_imports_as_suite_yaml_that_saves() {
     let saved = app
         .send_raw(
             Method::PUT,
-            &format!("/v1/projects/{project_id}/suites/by-key/from-promptfoo/source"),
+            &format!("/v1/projects/{project_id}/suites/by-key/from-promptfoo/source?source=ui"),
             Some(yaml),
             Auth::Cookie(&cookie),
             true,
@@ -351,6 +351,8 @@ async fn a_promptfoo_file_imports_as_suite_yaml_that_saves() {
         saved.json()["suite"]["caseCount"].as_u64(),
         body["caseCount"].as_u64()
     );
+    // An import made in the web app stays editable there.
+    assert_eq!(saved.json()["suite"]["source"], "ui");
 
     let deepeval = include_str!("../../hyperion-core/tests/fixtures/import/deepeval.json");
     let from_deepeval = app
