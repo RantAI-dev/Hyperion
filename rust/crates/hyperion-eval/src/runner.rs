@@ -1,0 +1,340 @@
+//! The runner: one trial per (case, index), targets and judges called, rules scored first.
+use std::sync::Arc;
+
+use chrono::Utc;
+use hyperion_core::{
+    Assertion, CaseInput, CaseSpec, Message, MicroUsd, Role, RuleContext, Score, ScoreSource,
+    SuiteDefaults, TargetOutput, TrialResult, evaluate_rule, render_case, summarize, trial_passed,
+};
+use hyperion_providers::{Judge, JudgeRequest, PriceTable, ProviderError, Target, TargetRequest};
+use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
+
+use crate::error::EvalError;
+use crate::observer::RunObserver;
+use crate::plan::{Estimate, RunPlan, estimate};
+use crate::report::{RunReport, finish};
+
+/// Calls one target and, when a suite has judge assertions, one judge.
+pub struct Runner {
+    target: Arc<dyn Target>,
+    judge: Option<Arc<dyn Judge>>,
+    prices: Arc<PriceTable>,
+}
+
+impl Runner {
+    #[must_use]
+    pub fn new(
+        target: Arc<dyn Target>,
+        judge: Option<Arc<dyn Judge>>,
+        prices: Arc<PriceTable>,
+    ) -> Self {
+        Self {
+            target,
+            judge,
+            prices,
+        }
+    }
+
+    /// What this runner's price table says the plan would cost.
+    #[must_use]
+    pub fn estimate(&self, plan: &RunPlan, model: Option<&str>) -> Estimate {
+        estimate(plan, &self.prices, model)
+    }
+
+    /// Runs every trial of the plan, at most `plan.concurrency()` at a time.
+    ///
+    /// A target or judge error becomes the trial's `error`; the run continues. The budget is
+    /// checked before each trial starts, so a trial that already began is always allowed to
+    /// finish and be counted. A cancelled observer stops new trials the same way.
+    ///
+    /// # Errors
+    /// `Config` when a trial task panics, `Render` when a case template is wrong, and whatever
+    /// the observer returns; each stops the run rather than reporting a partial one.
+    pub async fn run(
+        &self,
+        plan: &RunPlan,
+        observer: &dyn RunObserver,
+    ) -> Result<RunReport, EvalError> {
+        let started_at = Utc::now();
+        let defaults = Arc::new(plan.suite.defaults.clone());
+        let mut tasks: Vec<(CaseSpec, u32)> = Vec::new();
+        for case in &plan.suite.cases {
+            let rendered = render_case(case, &plan.suite.defaults.vars)?;
+            for index in 0..plan.trials_for(case) {
+                tasks.push((rendered.clone(), index));
+            }
+        }
+
+        let total = u32::try_from(tasks.len()).unwrap_or(u32::MAX);
+        let concurrency = usize::try_from(plan.concurrency()).unwrap_or(1);
+        let budget = plan.budget();
+        let semaphore = Arc::new(Semaphore::new(concurrency));
+        let mut join: JoinSet<TrialResult> = JoinSet::new();
+        let mut trials: Vec<TrialResult> = Vec::with_capacity(tasks.len());
+        let mut spent = MicroUsd(0);
+        let mut next = 0usize;
+        let mut done = 0u32;
+        let mut cancelled = false;
+        let mut over_budget = false;
+
+        while next < tasks.len() || !join.is_empty() {
+            while join.len() < concurrency && next < tasks.len() {
+                if observer.is_cancelled() {
+                    cancelled = true;
+                    break;
+                }
+                if let Some(limit) = budget
+                    && spent.0 >= limit
+                {
+                    over_budget = true;
+                    break;
+                }
+                let permit = Arc::clone(&semaphore).acquire_owned().await.map_err(|_| {
+                    EvalError::Config("the concurrency semaphore closed".to_owned())
+                })?;
+                let Some(trial) = tasks.get(next) else { break };
+                let (case, index) = trial.clone();
+                next += 1;
+                let target = Arc::clone(&self.target);
+                let judge = self.judge.clone();
+                let defaults = Arc::clone(&defaults);
+                join.spawn(async move {
+                    let _permit = permit;
+                    run_trial(target.as_ref(), judge.as_deref(), &case, index, &defaults).await
+                });
+            }
+            if join.is_empty() {
+                break;
+            }
+            let Some(joined) = join.join_next().await else {
+                break;
+            };
+            let trial = joined.map_err(|error| {
+                EvalError::Config(format!("a trial task did not finish: {error}"))
+            })?;
+            spent = spent.saturating_add(trial_cost(&trial));
+            done = done.saturating_add(1);
+            observer.trial_finished(&trial, done, total).await?;
+            trials.push(trial);
+        }
+
+        trials.sort_by(|left, right| {
+            left.case_key
+                .cmp(&right.case_key)
+                .then(left.index.cmp(&right.index))
+        });
+        let status = if cancelled {
+            hyperion_core::RunStatus::Cancelled
+        } else if over_budget || trials.iter().any(|trial| trial.error.is_some()) {
+            hyperion_core::RunStatus::Failed
+        } else {
+            hyperion_core::RunStatus::Succeeded
+        };
+        let error = if over_budget {
+            Some("budget_exceeded".to_owned())
+        } else {
+            None
+        };
+        let mut report = RunReport {
+            suite_key: plan.suite.key.clone(),
+            status,
+            trials,
+            // `finish` derives these from the trials below; the placeholders are overwritten.
+            outcomes: Vec::new(),
+            summary: summarize(&[], &[]),
+            comparison: None,
+            gate: None,
+            started_at,
+            finished_at: Utc::now(),
+            error,
+        };
+        finish(&mut report, plan, None, None);
+        Ok(report)
+    }
+}
+
+/// One trial: target, then rules, then judges.
+async fn run_trial(
+    target: &dyn Target,
+    judge: Option<&dyn Judge>,
+    case: &CaseSpec,
+    index: u32,
+    defaults: &SuiteDefaults,
+) -> TrialResult {
+    let request = TargetRequest {
+        messages: messages_for(&case.input),
+        vars: vars_for(defaults, case),
+        trial_index: index,
+        timeout_ms: defaults.timeout_ms,
+        traceparent: None,
+    };
+    let output = match target.call(&request).await {
+        Ok(output) => output,
+        Err(error) => return failed_trial(case, index, describe(&error)),
+    };
+
+    let mut scores: Vec<Score> = Vec::new();
+    let mut judge_assertions: Vec<&Assertion> = Vec::new();
+    for assertion in defaults.assert.iter().chain(case.assert.iter()) {
+        match evaluate_rule(
+            assertion,
+            &RuleContext {
+                output: &output,
+                case,
+            },
+        ) {
+            Some(score) => scores.push(score),
+            None => judge_assertions.push(assertion),
+        }
+    }
+    let rules_failed = scores.iter().any(|score| !score.is_passed);
+    let mut judge_cost = MicroUsd(0);
+    let mut error: Option<String> = None;
+    // A skipped judge records no score at all, so it cannot tilt a metric mean.
+    if !(rules_failed && defaults.skip_judges_on_rule_failure) {
+        for assertion in judge_assertions {
+            match score_with_judge(judge, assertion, case, &output).await {
+                Ok((score, cost)) => {
+                    scores.push(score);
+                    judge_cost = judge_cost.saturating_add(cost);
+                }
+                Err(message) => {
+                    // `TrialResult.error` covers a failed judge as well as a failed target.
+                    error = Some(message);
+                    break;
+                }
+            }
+        }
+    }
+
+    TrialResult {
+        case_key: case.key.clone(),
+        index,
+        is_passed: trial_passed(&scores, error.as_deref()),
+        output: Some(output),
+        scores,
+        error,
+        judge_cost_micro_usd: judge_cost,
+    }
+}
+
+/// Scores one judge assertion. Without a judge the assertion fails with `judge_not_configured`; a
+/// judge that could not answer returns its message, which becomes the trial's error.
+async fn score_with_judge(
+    judge: Option<&dyn Judge>,
+    assertion: &Assertion,
+    case: &CaseSpec,
+    output: &TargetOutput,
+) -> Result<(Score, MicroUsd), String> {
+    let metric = assertion.metric_name().to_owned();
+    let Some(judge) = judge else {
+        return Ok((
+            Score {
+                metric,
+                value: 0.0,
+                is_passed: false,
+                source: ScoreSource::Judge,
+                reason: Some("judge_not_configured".to_owned()),
+            },
+            MicroUsd(0),
+        ));
+    };
+    let request = JudgeRequest {
+        assertion: assertion.clone(),
+        input: input_text(&case.input),
+        output: output.clone(),
+        expected: case.expected.clone(),
+        // `CaseSpec.context` is "for RAG metrics when the target reports none" (hyperion-core):
+        // the target's own retrieved context wins, the case's is the fallback.
+        context: if output.retrieved_context.is_empty() {
+            case.context.clone()
+        } else {
+            output.retrieved_context.clone()
+        },
+        system_prompt: None,
+    };
+    match judge.judge(&request).await {
+        Ok(verdict) => {
+            let value = verdict.value.clamp(0.0, 1.0);
+            Ok((
+                Score {
+                    metric,
+                    value,
+                    is_passed: value >= assertion.effective_threshold(),
+                    source: ScoreSource::Judge,
+                    reason: Some(verdict.reason),
+                },
+                verdict.cost_micro_usd,
+            ))
+        }
+        Err(error) => Err(describe(&error)),
+    }
+}
+
+fn failed_trial(case: &CaseSpec, index: u32, error: String) -> TrialResult {
+    TrialResult {
+        case_key: case.key.clone(),
+        index,
+        output: None,
+        scores: Vec::new(),
+        is_passed: false,
+        error: Some(error),
+        judge_cost_micro_usd: MicroUsd(0),
+    }
+}
+
+fn trial_cost(trial: &TrialResult) -> MicroUsd {
+    let target = trial
+        .output
+        .as_ref()
+        .map_or(MicroUsd(0), |output| output.cost_micro_usd);
+    target.saturating_add(trial.judge_cost_micro_usd)
+}
+
+fn messages_for(input: &CaseInput) -> Vec<Message> {
+    match input {
+        CaseInput::Text(text) => vec![Message {
+            role: Role::User,
+            content: text.clone(),
+        }],
+        CaseInput::Messages(messages) => messages.clone(),
+    }
+}
+
+fn input_text(input: &CaseInput) -> String {
+    match input {
+        CaseInput::Text(text) => text.clone(),
+        CaseInput::Messages(messages) => messages
+            .iter()
+            .rev()
+            .find(|message| message.role == Role::User)
+            .map_or_else(String::new, |message| message.content.clone()),
+    }
+}
+
+fn vars_for(
+    defaults: &SuiteDefaults,
+    case: &CaseSpec,
+) -> std::collections::BTreeMap<String, serde_json::Value> {
+    let mut vars = defaults.vars.clone();
+    for (name, value) in &case.vars {
+        vars.insert(name.clone(), value.clone());
+    }
+    vars
+}
+
+/// A failure a report and a terminal can show: no upstream body, no secret, no stack trace.
+fn describe(error: &ProviderError) -> String {
+    match error {
+        ProviderError::Config(_) => "The target is not configured correctly.".to_owned(),
+        ProviderError::Template(_) => "The target request could not be built.".to_owned(),
+        ProviderError::Upstream { status } => {
+            format!("The target returned an error (status {status}).")
+        }
+        ProviderError::Response(_) => "The target response could not be read.".to_owned(),
+        ProviderError::Timeout => "The target did not answer before the timeout.".to_owned(),
+        ProviderError::Network(_) => "The target could not be reached.".to_owned(),
+        ProviderError::MissingSecret(_) => "A secret the target needs is not set.".to_owned(),
+    }
+}
