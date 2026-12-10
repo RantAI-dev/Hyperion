@@ -13,7 +13,6 @@ use hyperion_core::{CasePolicy, SuiteSpec};
 use hyperion_db::repo::idempotency::{self, Begin};
 use hyperion_db::repo::{cases, jobs, overview, runs, suites, target_versions, trials};
 use hyperion_eval::{RunPlan, estimate};
-use hyperion_providers::PriceTable;
 use serde::{Deserialize, Serialize};
 use sqlx::PgConnection;
 use std::collections::HashMap;
@@ -188,21 +187,7 @@ async fn create_run(
         budget_micro_usd: request.budget_micro_usd,
         concurrency: None,
     };
-    let mut prices = PriceTable::builtin();
-    let quotes = hyperion_db::repo::model_prices::list(&mut tx).await?;
-    if !quotes.is_empty() {
-        prices = PriceTable::new(
-            quotes
-                .into_iter()
-                .map(|row| hyperion_providers::ModelPrice {
-                    provider: row.provider,
-                    model_prefix: row.model_prefix,
-                    input_micro_usd_per_mtok: row.input_micro_usd_per_mtok,
-                    output_micro_usd_per_mtok: row.output_micro_usd_per_mtok,
-                })
-                .collect(),
-        );
-    }
+    let prices = crate::resources::prices::table(&mut tx).await?;
     let estimated = estimate(
         &plan,
         &prices,

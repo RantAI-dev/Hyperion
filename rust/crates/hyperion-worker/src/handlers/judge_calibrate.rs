@@ -40,7 +40,7 @@ pub async fn handle(worker: &Worker, job: &ClaimedJob) -> Result<(), JobError> {
         &secrets,
         worker.client.clone(),
         worker.config.egress.clone(),
-        std::sync::Arc::clone(&worker.prices),
+        worker.prices().await?,
     )?;
 
     let mut values: Vec<(f64, String)> = Vec::with_capacity(items.len());

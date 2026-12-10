@@ -13,7 +13,7 @@ use hyperion_db::models::target::Target;
 use hyperion_db::repo::{secrets, target_versions, targets, traces};
 use hyperion_providers::template::scan_secret_names_in_value;
 use hyperion_providers::{
-    EgressPolicy, MapSecrets, PriceTable, ProviderError, TargetConfig, TargetRequest, build_client,
+    EgressPolicy, MapSecrets, ProviderError, TargetConfig, TargetRequest, build_client,
     build_target,
 };
 use serde::Deserialize;
@@ -229,12 +229,18 @@ async fn call_target(
         AppError::internal()
     })?;
     let secret_values = project_secrets(state, access, &prepared.secret_names).await?;
+    let prices = {
+        let mut tx = state.db().tenant(access.org_id).await?;
+        let table = crate::resources::prices::table(&mut tx).await?;
+        tx.commit().await?;
+        table
+    };
     let target = build_target(
         &prepared.config,
         &MapSecrets(secret_values),
         client,
         policy,
-        Arc::new(PriceTable::builtin()),
+        Arc::new(prices),
     )
     .map_err(|error| provider_error(&error))?;
     let request = TargetRequest {

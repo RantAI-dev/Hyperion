@@ -314,12 +314,14 @@ pub(super) async fn execute(
         .map_err(JobError::from)?;
     tx.commit().await.map_err(JobError::from)?;
 
+    // One read per run: every trial of a run is priced by the same table.
+    let prices = worker.prices().await?;
     let target = match crate::targets::build(
         &target_spec,
         &secrets,
         worker.client.clone(),
         worker.config.egress.clone(),
-        Arc::clone(&worker.prices),
+        Arc::clone(&prices),
     ) {
         Ok(target) => target,
         Err(error) => {
@@ -335,7 +337,7 @@ pub(super) async fn execute(
             &secrets,
             worker.client.clone(),
             worker.config.egress.clone(),
-            Arc::clone(&worker.prices),
+            Arc::clone(&prices),
         ) {
             Ok(judge) => Some(judge),
             Err(error) => {
@@ -382,7 +384,7 @@ pub(super) async fn execute(
         Arc::clone(&cancelled),
     );
     let watcher = observer.watch_cancellation();
-    let runner = Runner::new(target, judge, Arc::clone(&worker.prices));
+    let runner = Runner::new(target, judge, Arc::clone(&prices));
     let result = runner.run(&plan, &observer).await;
     watcher.abort();
     let mut report = match result {

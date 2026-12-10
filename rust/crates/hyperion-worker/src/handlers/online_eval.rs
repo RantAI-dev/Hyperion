@@ -275,7 +275,7 @@ async fn score_with_judge(
         secrets,
         worker.client.clone(),
         worker.config.egress.clone(),
-        std::sync::Arc::clone(&worker.prices),
+        worker.prices().await?,
     )?;
     let verdict = judge
         .judge(&JudgeRequest {

@@ -11,6 +11,7 @@ pub mod job_loop;
 pub mod judges;
 pub mod observer;
 pub mod payloads;
+pub mod prices;
 pub mod schedule;
 pub mod secrets;
 pub mod targets;

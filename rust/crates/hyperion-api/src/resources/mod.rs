@@ -22,6 +22,7 @@ pub mod orgs;
 pub mod otlp;
 pub mod overview;
 pub mod playground;
+pub mod prices;
 pub mod projects;
 pub mod prompt_diff;
 pub mod prompts;

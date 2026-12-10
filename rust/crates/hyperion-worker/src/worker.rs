@@ -6,6 +6,8 @@ use hyperion_db::Db;
 use hyperion_db::models::ops::ClaimedJob;
 use hyperion_providers::{PriceTable, build_client};
 
+use crate::prices::Prices;
+
 use crate::config::WorkerConfig;
 use crate::error::{JobError, WorkerError};
 use crate::handlers;
@@ -17,7 +19,7 @@ pub struct Worker {
     pub db: Db,
     pub config: Arc<WorkerConfig>,
     pub client: reqwest::Client,
-    pub prices: Arc<PriceTable>,
+    prices: Arc<Prices>,
 }
 
 impl Worker {
@@ -40,8 +42,16 @@ impl Worker {
             db,
             config: Arc::new(config),
             client,
-            prices: Arc::new(PriceTable::builtin()),
+            prices: Arc::new(Prices::default()),
         })
+    }
+
+    /// The model price table an instance admin last stored.
+    ///
+    /// # Errors
+    /// A database error.
+    pub async fn prices(&self) -> Result<Arc<PriceTable>, JobError> {
+        self.prices.current(&self.db).await
     }
 
     /// The cipher for stored secrets.

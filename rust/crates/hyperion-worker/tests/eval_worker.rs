@@ -11,7 +11,7 @@ mod support;
 
 use std::time::Duration;
 
-use hyperion_db::repo::{runs, trials};
+use hyperion_db::repo::{model_prices, runs, trials};
 use hyperion_worker::JobError;
 use hyperion_worker::config::WorkerConfig;
 use support::{Fixture, case, contains, http_target, suite};
@@ -151,6 +151,48 @@ async fn an_unpriced_model_stores_an_unknown_cost_not_zero() {
     let summary = run.summary.as_ref().unwrap().0.clone();
     assert!(summary.cost_micro_usd.is_none());
     assert!(summary.is_cost_partial);
+    fixture.drop().await;
+}
+
+#[tokio::test]
+async fn a_price_an_admin_stores_prices_the_next_run() {
+    let fixture = Fixture::new().await;
+    let mut system = fixture.db().system().await.unwrap();
+    model_prices::replace_all(
+        &mut system,
+        &[model_prices::NewPrice {
+            provider: "openai".to_owned(),
+            model_prefix: "gpt-5-mini".to_owned(),
+            input_micro_usd_per_mtok: 250_000,
+            output_micro_usd_per_mtok: 2_000_000,
+        }],
+    )
+    .await
+    .unwrap();
+    system.commit().await.unwrap();
+    let server = target_server_with_model("gpt-5-mini", "looks fine").await;
+    let (target_id, version_id) = fixture
+        .target("http", http_target(&format!("{}/t", server.uri())), None)
+        .await;
+    let spec = suite("priced-suite", vec![case("one", "q1", vec![])]);
+    let suite_id = fixture.suite("priced-suite", serde_json::json!({})).await;
+    let run_id = fixture
+        .run(suite_id, target_id, version_id, &spec, "queued", None, None)
+        .await;
+    fixture
+        .enqueue("eval_run", serde_json::json!({"runId": run_id}), None)
+        .await;
+    let job = fixture.claim_kind("eval_run").await;
+    fixture.process(&job).await.unwrap();
+
+    let mut tx = fixture.db().tenant(fixture.org).await.unwrap();
+    let run = runs::get(&mut tx, fixture.org, run_id)
+        .await
+        .unwrap()
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert!(run.cost_micro_usd.is_some_and(|cost| cost > 0));
+    assert!(!run.is_cost_partial);
     fixture.drop().await;
 }
 
