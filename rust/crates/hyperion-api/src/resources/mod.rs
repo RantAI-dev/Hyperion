@@ -1,21 +1,28 @@
 //! One module per resource group. Each owns its paths and returns a router, so a later slice adds
 //! a file here instead of editing the handlers in another one.
 
+pub mod annotation;
 pub mod api_keys;
 pub mod auth;
 pub mod cases;
 pub mod common;
+pub mod datasets;
 pub mod embed_keys;
 pub mod feedback;
 pub mod gate;
 pub mod health;
+pub mod judges;
 pub mod me;
 pub mod members;
+pub mod monitors;
 pub mod online_evaluators;
 pub mod orgs;
 pub mod otlp;
 pub mod overview;
+pub mod playground;
 pub mod projects;
+pub mod prompt_diff;
+pub mod prompts;
 pub mod provisioning;
 pub mod redteam;
 pub mod reports;
@@ -27,6 +34,7 @@ pub mod suites;
 pub mod target_versions;
 pub mod targets;
 pub mod traces;
+pub mod webhooks;
 
 use axum::Router;
 
@@ -49,6 +57,13 @@ pub fn router() -> Router<AppState> {
         .merge(target_versions::routes())
         .merge(suites::routes())
         .merge(cases::routes())
+        .merge(datasets::routes())
+        .merge(prompts::routes())
+        .merge(judges::routes())
+        .merge(annotation::routes())
+        .merge(monitors::routes())
+        .merge(webhooks::routes())
+        .merge(playground::routes())
         .merge(runs::routes())
         .merge(gate::routes())
         .merge(reports::routes())

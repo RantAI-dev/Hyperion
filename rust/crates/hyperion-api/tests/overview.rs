@@ -143,6 +143,46 @@ async fn the_overview_reads_every_target_in_a_page_of_sections() {
 }
 
 #[tokio::test]
+async fn the_overview_includes_more_than_one_page_of_targets() {
+    let setup = settle().await;
+    let org_id = uuid::Uuid::parse_str(&setup.org_id).unwrap();
+    let project_id = uuid::Uuid::parse_str(&setup.project_id).unwrap();
+    let mut tx = setup.app.tenant(&setup.org_id).await;
+    let config = json!({});
+    for index in 0..201 {
+        let key = format!("agent-{index}");
+        hyperion_db::repo::targets::create(
+            &mut tx,
+            &hyperion_db::repo::targets::NewTarget {
+                org_id,
+                project_id,
+                key: &key,
+                name: &key,
+                description: "",
+                kind: "http",
+                config: &config,
+                is_redteam_allowed: false,
+            },
+        )
+        .await
+        .unwrap();
+    }
+    tx.commit().await.unwrap();
+
+    let reply = setup
+        .app
+        .get(
+            &format!("/v1/projects/{}/overview", setup.project_id),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(reply.json()["targets"].as_array().unwrap().len(), 201);
+
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
 async fn the_overview_is_closed_to_another_tenant() {
     let setup = settle().await;
     let (other_cookie, other) = setup.app.signup("other@example.com", "Other").await;

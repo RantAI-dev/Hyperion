@@ -61,6 +61,7 @@ struct Setup {
     org_id: String,
     project_id: String,
     target_id: String,
+    suite_id: String,
     run_id: String,
     trace_id: String,
     key_id: Uuid,
@@ -142,6 +143,7 @@ async fn setup() -> Setup {
         org_id,
         project_id,
         target_id,
+        suite_id: suite,
         run_id,
         trace_id: trace_id.to_owned(),
         key_id,
@@ -208,6 +210,57 @@ async fn run_diff_and_trace_views_open_only_their_own_routes() {
         )
         .await;
     assert_eq!(trace.status, StatusCode::OK, "{}", trace.body);
+
+    // The trace view also carries `write_cases`: the case editor is not a separate view.
+    let case_token = token(
+        setup.key_id,
+        &setup.secret,
+        &claims(
+            &setup.org_id,
+            &setup.project_id,
+            None,
+            &["trace"],
+            &["read", "write_cases"],
+        ),
+    );
+    let case = setup
+        .app
+        .post(
+            &format!(
+                "/v1/projects/{}/traces/{}/cases",
+                setup.project_id, setup.trace_id
+            ),
+            json!({"suiteId": setup.suite_id}),
+            Auth::Bearer(&case_token),
+        )
+        .await;
+    assert_eq!(case.status, StatusCode::CREATED, "{}", case.body);
+    assert_eq!(case.json()["sourceTraceId"], setup.trace_id);
+
+    let no_write = token(
+        setup.key_id,
+        &setup.secret,
+        &claims(
+            &setup.org_id,
+            &setup.project_id,
+            None,
+            &["trace"],
+            &["read"],
+        ),
+    );
+    let refused = setup
+        .app
+        .post(
+            &format!(
+                "/v1/projects/{}/traces/{}/cases",
+                setup.project_id, setup.trace_id
+            ),
+            json!({"suiteId": setup.suite_id}),
+            Auth::Bearer(&no_write),
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    assert_eq!(refused.code(), "permission_denied");
 
     // A run_diff token does not read a trace.
     let crossed = setup

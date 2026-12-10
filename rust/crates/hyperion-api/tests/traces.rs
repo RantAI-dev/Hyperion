@@ -99,6 +99,26 @@ fn json_export(trace_id: &str, name: &str, input: &str, output: &str, session_id
     body.to_string().into_bytes()
 }
 
+/// One root span with its own usage, for a concurrent ingest of a shared trace.
+fn single_span_export(trace_id: &str, span_id: &str, tokens_in: i64, tokens_out: i64) -> Vec<u8> {
+    let body = json!({
+        "resourceSpans": [{"scopeSpans": [{"spans": [{
+            "traceId": trace_id,
+            "spanId": span_id,
+            "name": "chat",
+            "startTimeUnixNano": START_NANOS.to_string(),
+            "endTimeUnixNano": (START_NANOS + DURATION_NANOS).to_string(),
+            "attributes": [
+                attribute_string("hyperion.input", "shared trace"),
+                attribute_string("gen_ai.request.model", "gpt-4o-mini"),
+                attribute_int("gen_ai.usage.input_tokens", tokens_in),
+                attribute_int("gen_ai.usage.output_tokens", tokens_out),
+            ],
+        }]}]}]
+    });
+    body.to_string().into_bytes()
+}
+
 fn json_headers() -> [(&'static str, &'static str); 1] {
     [(header::CONTENT_TYPE.as_str(), "application/json")]
 }
@@ -288,6 +308,66 @@ async fn a_gzip_export_is_decompressed_within_the_limit() {
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     assert_eq!(reply.json()["input"], "from gzip");
     assert_eq!(reply.json()["tokensInput"], 3);
+
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn concurrent_exports_of_one_trace_keep_both_spans_totals() {
+    let setup = setup().await;
+    let headers = json_headers();
+    // Several rounds catch both the fresh-trace insert race and the update/totals race.
+    for round in 0..10_u32 {
+        let trace_id = format!("abcdef00112233445566778899aa{round:04x}");
+        let first_span = format!("{:016x}", round * 2 + 1);
+        let second_span = format!("{:016x}", round * 2 + 2);
+        let (first, second) = tokio::join!(
+            setup.app.send_bytes(
+                axum::http::Method::POST,
+                "/otlp/v1/traces",
+                single_span_export(&trace_id, &first_span, 3, 2),
+                Auth::Bearer(&setup.key),
+                &headers,
+            ),
+            setup.app.send_bytes(
+                axum::http::Method::POST,
+                "/otlp/v1/traces",
+                single_span_export(&trace_id, &second_span, 5, 4),
+                Auth::Bearer(&setup.key),
+                &headers,
+            ),
+        );
+        assert_eq!(
+            first.status,
+            StatusCode::OK,
+            "round {round}: {}",
+            first.body
+        );
+        assert_eq!(
+            second.status,
+            StatusCode::OK,
+            "round {round}: {}",
+            second.body
+        );
+
+        let reply = setup
+            .app
+            .get(
+                &format!("/v1/projects/{}/traces/{trace_id}", setup.project_id),
+                Auth::Cookie(&setup.cookie),
+            )
+            .await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+        let body = reply.json();
+        assert_eq!(
+            body["spans"].as_array().unwrap().len(),
+            2,
+            "round {round}: {}",
+            reply.body
+        );
+        assert_eq!(body["tokensInput"], 8, "round {round}: {}", reply.body);
+        assert_eq!(body["tokensOutput"], 6, "round {round}: {}", reply.body);
+    }
 
     setup.app.shutdown().await;
 }
@@ -537,6 +617,161 @@ async fn a_trace_becomes_a_case_and_negative_feedback_is_queued() {
     setup.app.shutdown().await;
 }
 
+#[tokio::test]
+async fn feedback_queues_one_webhook_job_per_subscribed_webhook() {
+    let setup = setup().await;
+    let trace_id = "dd00112233445566778899aabbccddee";
+    assert_eq!(
+        export(&setup, trace_id, "chat", "hello").await.status,
+        StatusCode::OK
+    );
+
+    let created = setup
+        .app
+        .post(
+            &format!("/v1/projects/{}/webhooks", setup.project_id),
+            json!({
+                "url": "https://example.com/hook",
+                "eventTypes": ["feedback.received"]
+            }),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let webhook_id = id_of(&created.json(), "/webhook/id");
+
+    let feedback = setup
+        .app
+        .post(
+            &format!("/v1/projects/{}/feedback", setup.project_id),
+            json!({"traceId": trace_id, "value": 1}),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(feedback.status, StatusCode::CREATED, "{}", feedback.body);
+    let feedback_id = id_of(&feedback.json(), "/id");
+
+    let mut tx = setup.app.tenant(&setup.org_id).await;
+    let jobs: Vec<(Value, String)> = sqlx::query_as(
+        "select payload, dedupe_key from jobs where org_id = $1 and kind = 'webhook'",
+    )
+    .bind(Uuid::parse_str(&setup.org_id).unwrap())
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(jobs.len(), 1);
+    let (payload, dedupe) = &jobs[0];
+    assert_eq!(payload["webhookId"], webhook_id);
+    assert_eq!(payload["eventType"], "feedback.received");
+    assert_eq!(payload["data"]["feedbackId"], feedback_id);
+    let event_id = payload["eventId"].as_str().unwrap();
+    assert!(Uuid::parse_str(event_id).is_ok());
+    assert_eq!(dedupe, &format!("webhook:{webhook_id}:{event_id}"));
+
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn repeated_feedback_updates_one_row_and_one_queue_item() {
+    let setup = setup().await;
+    let trace_id = "ee11223344556677889900aabbccddff";
+    assert_eq!(
+        export(&setup, trace_id, "chat", "hello").await.status,
+        StatusCode::OK
+    );
+    let path = format!("/v1/projects/{}/feedback", setup.project_id);
+
+    let first = setup
+        .app
+        .post(
+            &path,
+            json!({
+                "traceId": trace_id,
+                "value": -1,
+                "comment": "first",
+                "externalUserId": "host-user-1"
+            }),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(first.status, StatusCode::CREATED, "{}", first.body);
+    let first_id = id_of(&first.json(), "/id");
+
+    let second = setup
+        .app
+        .post(
+            &path,
+            json!({
+                "traceId": trace_id,
+                "value": -1,
+                "comment": "second",
+                "externalUserId": "host-user-1"
+            }),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(second.status, StatusCode::CREATED, "{}", second.body);
+    assert_eq!(second.json()["id"], first_id);
+    assert_eq!(second.json()["comment"], "second");
+
+    let mut tx = setup.app.tenant(&setup.org_id).await;
+    let feedback_rows: i64 = sqlx::query_scalar(
+        "select count(*)::bigint from feedback where org_id = $1 and trace_id = $2",
+    )
+    .bind(Uuid::parse_str(&setup.org_id).unwrap())
+    .bind(trace_id)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    let items: i64 = sqlx::query_scalar(
+        "select count(*)::bigint from annotation_items where org_id = $1 and trace_id = $2",
+    )
+    .bind(Uuid::parse_str(&setup.org_id).unwrap())
+    .bind(trace_id)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(feedback_rows, 1);
+    assert_eq!(items, 1);
+
+    let other = setup
+        .app
+        .post(
+            &path,
+            json!({
+                "traceId": trace_id,
+                "value": -1,
+                "externalUserId": "host-user-2"
+            }),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(other.status, StatusCode::CREATED, "{}", other.body);
+    assert_ne!(other.json()["id"], first_id);
+    let feedback_rows: i64 = sqlx::query_scalar(
+        "select count(*)::bigint from feedback where org_id = $1 and trace_id = $2",
+    )
+    .bind(Uuid::parse_str(&setup.org_id).unwrap())
+    .bind(trace_id)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    let items: i64 = sqlx::query_scalar(
+        "select count(*)::bigint from annotation_items where org_id = $1 and trace_id = $2",
+    )
+    .bind(Uuid::parse_str(&setup.org_id).unwrap())
+    .bind(trace_id)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(feedback_rows, 2);
+    assert_eq!(items, 1, "one open feedback item per trace");
+
+    setup.app.shutdown().await;
+}
+
 fn sign_embed(key_id: Uuid, secret: &str, claims: &EmbedClaims) -> String {
     let mut header = Header::new(Algorithm::HS256);
     header.kid = Some(key_id.to_string());
@@ -643,7 +878,49 @@ async fn online_evaluators_are_validated_and_crud() {
             Auth::Cookie(&setup.cookie),
         )
         .await;
-    assert_eq!(bad_judge.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        bad_judge.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        bad_judge.body
+    );
+    assert_eq!(bad_judge.code(), "invalid_request");
+
+    // A judge that exists in the org but in another project is still a bad field, not a 404.
+    let other_project = setup
+        .app
+        .create_project(&setup.cookie, &setup.org_id, "Other project")
+        .await;
+    let judge = setup
+        .app
+        .post(
+            &format!("/v1/projects/{other_project}/judges"),
+            json!({
+                "key": "grader",
+                "name": "Grader",
+                "provider": "openai",
+                "model": "gpt-4o-mini"
+            }),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(judge.status, StatusCode::CREATED, "{}", judge.body);
+    let foreign_judge = id_of(&judge.json(), "/id");
+    let foreign = setup
+        .app
+        .post(
+            &path,
+            json!({
+                "name": "quality",
+                "assertion": {"type": "contains", "value": "hi"},
+                "sampleRate": 0.5,
+                "judgeId": foreign_judge
+            }),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(foreign.status, StatusCode::BAD_REQUEST, "{}", foreign.body);
+    assert_eq!(foreign.code(), "invalid_request");
 
     let created = setup
         .app

@@ -15,6 +15,7 @@ hyperion-core = { path = "crates/hyperion-core" }
 hyperion-providers = { path = "crates/hyperion-providers" }
 hyperion-eval = { path = "crates/hyperion-eval" }
 hyperion-db = { path = "crates/hyperion-db" }
+hyperion-ingest = { path = "crates/hyperion-ingest" }
 hyperion-api = { path = "crates/hyperion-api" }
 hyperion-worker = { path = "crates/hyperion-worker" }
 

@@ -252,6 +252,7 @@ pub async fn baseline_for(
         "select * from runs r
          where r.org_id = $1 and r.suite_id = $2 and r.target_id = $3
            and r.status = 'succeeded' and r.id <> $4
+           and r.project_id = (select project_id from runs where org_id = $1 and id = $4)
            and case
              when $5::uuid is null then
                (r.created_at < $6 or (r.created_at = $6 and r.id < $4))

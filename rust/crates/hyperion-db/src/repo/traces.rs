@@ -119,6 +119,32 @@ pub async fn by_trace_id(
     Ok(trace)
 }
 
+/// Takes the trace row's lock for the rest of the transaction. An ingest locks the row before it
+/// writes spans or recomputes totals, so two exports of one trace serialize and neither computes
+/// totals from a read that misses the other's spans.
+///
+/// # Errors
+/// `DbError::NotFound` when the trace is gone.
+pub async fn lock(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    project_id: Uuid,
+    trace_id: &str,
+) -> Result<Uuid, DbError> {
+    let id = sqlx::query_scalar::<_, Uuid>(
+        "select id from traces
+         where org_id = $1 and project_id = $2 and trace_id = $3
+         for update",
+    )
+    .bind(org_id)
+    .bind(project_id)
+    .bind(trace_id)
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or(DbError::NotFound)?;
+    Ok(id)
+}
+
 /// The spans of a trace, flat and in start order.
 ///
 /// # Errors
@@ -269,7 +295,49 @@ pub async fn upsert_trace(
 ) -> Result<(Trace, bool), DbError> {
     let status = if delta.has_error { "error" } else { "ok" };
     let name = delta.name.unwrap_or_default();
-    let existing = sqlx::query_scalar::<_, Uuid>(
+    // One atomic upsert: two exports that both find no row cannot race into a unique violation.
+    // The inserting transaction holds the row lock; the loser falls through to the locked read.
+    let inserted = sqlx::query_scalar::<_, Uuid>(
+        "insert into traces
+           (id, org_id, project_id, trace_id, session_id, external_user_id, name, target_key,
+            target_version, environment, status, input, output, model, tags, run_id, started_at,
+            ended_at)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
+                 $18)
+         on conflict (project_id, trace_id) do nothing
+         returning id",
+    )
+    .bind(Uuid::now_v7())
+    .bind(org_id)
+    .bind(project_id)
+    .bind(delta.trace_id)
+    .bind(delta.session_id)
+    .bind(delta.external_user_id)
+    .bind(name)
+    .bind(delta.target_key)
+    .bind(delta.target_version)
+    .bind(delta.environment)
+    .bind(status)
+    .bind(delta.input)
+    .bind(delta.output)
+    .bind(delta.model)
+    .bind(delta.tags)
+    .bind(delta.run_id)
+    .bind(delta.started_at)
+    .bind(delta.ended_at)
+    .fetch_optional(&mut *conn)
+    .await?;
+
+    if let Some(id) = inserted {
+        let row = sqlx::query_as::<_, Trace>("select * from traces where org_id = $1 and id = $2")
+            .bind(org_id)
+            .bind(id)
+            .fetch_one(&mut *conn)
+            .await?;
+        return Ok((row, true));
+    }
+
+    let id = sqlx::query_scalar::<_, Uuid>(
         "select id from traces
          where org_id = $1 and project_id = $2 and trace_id = $3
          for update",
@@ -278,11 +346,11 @@ pub async fn upsert_trace(
     .bind(project_id)
     .bind(delta.trace_id)
     .fetch_optional(&mut *conn)
-    .await?;
+    .await?
+    .ok_or(DbError::NotFound)?;
 
-    if let Some(id) = existing {
-        let row = sqlx::query_as::<_, Trace>(
-            "update traces set
+    let row = sqlx::query_as::<_, Trace>(
+        "update traces set
                session_id = coalesce(session_id, $3),
                external_user_id = coalesce(external_user_id, $4),
                target_key = coalesce(target_key, $5),
@@ -307,59 +375,27 @@ pub async fn upsert_trace(
                updated_at = now()
              where org_id = $1 and id = $2
              returning *",
-        )
-        .bind(org_id)
-        .bind(id)
-        .bind(delta.session_id)
-        .bind(delta.external_user_id)
-        .bind(delta.target_key)
-        .bind(delta.target_version)
-        .bind(delta.environment)
-        .bind(delta.run_id)
-        .bind(delta.has_root_span)
-        .bind(name)
-        .bind(delta.input)
-        .bind(delta.output)
-        .bind(delta.model)
-        .bind(delta.has_error)
-        .bind(delta.tags)
-        .bind(delta.started_at)
-        .bind(delta.ended_at)
-        .fetch_one(&mut *conn)
-        .await?;
-        return Ok((row, false));
-    }
-
-    let row = sqlx::query_as::<_, Trace>(
-        "insert into traces
-           (id, org_id, project_id, trace_id, session_id, external_user_id, name, target_key,
-            target_version, environment, status, input, output, model, tags, run_id, started_at,
-            ended_at)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
-                 $18)
-         returning *",
     )
-    .bind(Uuid::now_v7())
     .bind(org_id)
-    .bind(project_id)
-    .bind(delta.trace_id)
+    .bind(id)
     .bind(delta.session_id)
     .bind(delta.external_user_id)
-    .bind(name)
     .bind(delta.target_key)
     .bind(delta.target_version)
     .bind(delta.environment)
-    .bind(status)
+    .bind(delta.run_id)
+    .bind(delta.has_root_span)
+    .bind(name)
     .bind(delta.input)
     .bind(delta.output)
     .bind(delta.model)
+    .bind(delta.has_error)
     .bind(delta.tags)
-    .bind(delta.run_id)
     .bind(delta.started_at)
     .bind(delta.ended_at)
     .fetch_one(&mut *conn)
     .await?;
-    Ok((row, true))
+    Ok((row, false))
 }
 
 /// Writes the totals the caller recomputed from the stored spans. Adding deltas is wrong: a
@@ -537,4 +573,33 @@ pub fn decode_session_cursor(raw: &str) -> Result<(DateTime<Utc>, String), DbErr
         .map_err(|_| DbError::InvalidCursor)?
         .with_timezone(&Utc);
     Ok((at, session_id))
+}
+
+/// The part of a trace a replay needs.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct TraceInput {
+    pub id: Uuid,
+    pub input: Option<String>,
+}
+
+/// Finds a trace by its wire id within a project (the playground's replay path).
+///
+/// # Errors
+/// A driver error.
+pub async fn input_by_trace_id(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    project_id: Uuid,
+    trace_id: &str,
+) -> Result<Option<TraceInput>, DbError> {
+    let trace = sqlx::query_as::<_, TraceInput>(
+        "select id, input from traces
+         where org_id = $1 and project_id = $2 and trace_id = $3",
+    )
+    .bind(org_id)
+    .bind(project_id)
+    .bind(trace_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(trace)
 }

@@ -73,18 +73,23 @@ impl TestApp {
         Self::with_dirs(open_signup, None, None).await
     }
 
+    /// A fresh database that may reach loopback and other private addresses, for a local target.
+    pub async fn with_private_networks() -> Self {
+        Self::with_options(true, None, None, false, true).await
+    }
+
     /// A fresh database with optional directories for the web app and the embed script.
     pub async fn with_dirs(
         open_signup: bool,
         web_dir: Option<std::path::PathBuf>,
         embed_dir: Option<std::path::PathBuf>,
     ) -> Self {
-        Self::with_options(open_signup, web_dir, embed_dir, false).await
+        Self::with_options(open_signup, web_dir, embed_dir, false, false).await
     }
 
     /// A fresh database that believes a proxy sets `X-Forwarded-For`.
     pub async fn with_trust_proxy() -> Self {
-        Self::with_options(true, None, None, true).await
+        Self::with_options(true, None, None, true, false).await
     }
 
     /// A fresh database and the router on top of it, with every option set.
@@ -93,6 +98,7 @@ impl TestApp {
         web_dir: Option<std::path::PathBuf>,
         embed_dir: Option<std::path::PathBuf>,
         trust_proxy: bool,
+        allow_private_networks: bool,
     ) -> Self {
         let db = TestDb::new().await;
         let config = ApiConfig {
@@ -106,6 +112,8 @@ impl TestApp {
             web_dir,
             embed_dir,
             max_body_bytes: 10 * 1024 * 1024,
+            allow_insecure_webhooks: false,
+            allow_private_networks,
         };
         let state = AppState::new(db.db.clone(), config).unwrap();
         Self {
@@ -158,6 +166,43 @@ impl TestApp {
             extra,
         )
         .await
+    }
+
+    /// A raw body with its own content type, for JSONL, CSV and other non-JSON imports.
+    pub async fn send_typed(
+        &self,
+        method: Method,
+        path: &str,
+        body: String,
+        content_type: &str,
+        auth: Auth<'_>,
+    ) -> Reply {
+        let mut builder = Request::builder()
+            .method(method.clone())
+            .uri(path)
+            .header(header::CONTENT_TYPE, content_type);
+        match auth {
+            Auth::None => {}
+            Auth::Cookie(token) => {
+                builder = builder.header(header::COOKIE, format!("hyperion_session={token}"));
+            }
+            Auth::Bearer(token) => {
+                builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
+            }
+        }
+        if method != Method::GET {
+            builder = builder.header("x-requested-with", "hyperion");
+        }
+        let request = builder.body(Body::from(body)).unwrap();
+        let response = self.router.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        Reply {
+            status,
+            headers,
+            body: String::from_utf8_lossy(&bytes).into_owned(),
+        }
     }
 
     /// A request whose body is bytes: OTLP protobuf, a gzip export, a YAML source.

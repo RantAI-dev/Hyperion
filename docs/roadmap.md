@@ -35,4 +35,8 @@ reviewed, merged into `main` by the lead and pushed.
 | M4-a | Red team generators + scans | `hyperion-core/src/redteam/`, api, worker | core done; scans with M2-b/M2-c |
 | M4-b | Embed keys, JWT, provisioning | api | done |
 | M4-ui | `packages/embed` components, red-team screens | `packages/embed/`, `web/` | done |
-| M5-* | Datasets, prompts, judges, annotation, alerts, audit, secrets | api, worker, web | web done; api and worker todo |
+| M5-* | Datasets, prompts, judges, annotation, alerts, audit, secrets | api, worker, web | web and api done; worker todo |
+
+## Later work
+
+- Secrets: per-secret allowed hosts, so a secret can only be sent to the hosts its owner named.

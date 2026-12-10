@@ -13,9 +13,7 @@ hyperion-core = { workspace = true }
 hyperion-db = { workspace = true }
 hyperion-eval = { workspace = true }
 hyperion-providers = { workspace = true }
-# hyperion-ingest is a workspace crate but not listed in [workspace.dependencies]; the API is its
-# only caller (OTLP ingest), so it is named by path. See the handoff.
-hyperion-ingest = { path = "../hyperion-ingest" }
+hyperion-ingest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 serde_norway = { workspace = true }
@@ -43,3 +41,4 @@ futures = { workspace = true }
 [dev-dependencies]
 tokio = { workspace = true }
 hyperion-db = { path = "../hyperion-db", features = ["testing"] }
+wiremock = { workspace = true }

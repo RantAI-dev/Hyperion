@@ -90,35 +90,32 @@ async fn create_scan(
     {
         check.push("casesPerPlugin", "Use between 1 and 50.");
     }
-    check.finish()?;
 
-    let mut unknown = serde_json::Map::new();
     let plugins: Vec<Plugin> = parse_names(
         "plugins",
         &request.plugins,
         Plugin::ALL,
         Plugin::as_str,
-        &mut unknown,
+        &mut check,
     );
     let strategies: Vec<Strategy> = parse_names(
         "strategies",
         &request.strategies,
         Strategy::ALL,
         Strategy::as_str,
-        &mut unknown,
+        &mut check,
     );
-    let languages = supported_languages(&request.languages, &mut unknown);
-    if !unknown.is_empty() {
-        return Err(AppError::new(ErrorCode::InvalidRequest)
-            .message("Some plugin, strategy or language names are not in the catalog.")
-            .details(serde_json::Value::Object(unknown)));
+    let languages = supported_languages(&request.languages, &mut check);
+    if request.plugins.is_empty() {
+        check.push("plugins", "Choose at least one plugin.");
     }
-    if plugins.is_empty() || strategies.is_empty() || languages.is_empty() {
-        return Err(AppError::field(
-            "plugins",
-            "Choose at least one plugin, strategy and language.",
-        ));
+    if request.strategies.is_empty() {
+        check.push("strategies", "Choose at least one strategy.");
     }
+    if request.languages.is_empty() {
+        check.push("languages", "Choose at least one language.");
+    }
+    check.finish()?;
 
     let config = ScanConfig {
         plugins,
@@ -290,45 +287,37 @@ async fn catalog(
     }))
 }
 
-/// Parses names against a core catalog; unknown ones are collected under the request field.
+/// Parses names against a core catalog; one field error per unknown name, at its position.
 fn parse_names<T: Copy>(
     field: &str,
     names: &[String],
     all: impl IntoIterator<Item = T>,
     name_of: impl Fn(T) -> &'static str,
-    unknown: &mut serde_json::Map<String, serde_json::Value>,
+    check: &mut Validation,
 ) -> Vec<T> {
     let all: Vec<T> = all.into_iter().collect();
     let mut parsed = Vec::new();
-    let mut missing = Vec::new();
-    for name in names {
+    for (index, name) in names.iter().enumerate() {
         match all.iter().copied().find(|item| name_of(*item) == name) {
             Some(item) => parsed.push(item),
-            None => missing.push(name.clone()),
+            None => check.push(
+                &format!("{field}[{index}]"),
+                "This name is not in the catalog.",
+            ),
         }
-    }
-    if !missing.is_empty() {
-        unknown.insert(field.to_owned(), serde_json::json!(missing));
     }
     parsed
 }
 
 /// The two corpora the core ships, `en` and `id`.
-fn supported_languages(
-    names: &[String],
-    unknown: &mut serde_json::Map<String, serde_json::Value>,
-) -> Vec<String> {
+fn supported_languages(names: &[String], check: &mut Validation) -> Vec<String> {
     let mut parsed = Vec::new();
-    let mut missing = Vec::new();
-    for name in names {
+    for (index, name) in names.iter().enumerate() {
         if matches!(name.as_str(), "en" | "id") {
             parsed.push(name.clone());
         } else {
-            missing.push(name.clone());
+            check.push(&format!("languages[{index}]"), "Use en or id.");
         }
-    }
-    if !missing.is_empty() {
-        unknown.insert("languages".to_owned(), serde_json::json!(missing));
     }
     parsed
 }

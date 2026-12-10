@@ -11,11 +11,12 @@ use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use hyperion_core::{CasePolicy, SuiteSpec};
 use hyperion_db::repo::idempotency::{self, Begin};
-use hyperion_db::repo::{cases, jobs, runs, suites, target_versions, targets, trials};
+use hyperion_db::repo::{cases, jobs, overview, runs, suites, target_versions, trials};
 use hyperion_eval::{RunPlan, estimate};
 use hyperion_providers::PriceTable;
 use serde::{Deserialize, Serialize};
 use sqlx::PgConnection;
+use std::collections::HashMap;
 use uuid::Uuid;
 
 use crate::access::{EmbedRoute, Need, ProjectAccess};
@@ -324,10 +325,7 @@ async fn list_runs(
         &request,
     )
     .await?;
-    let mut data = Vec::with_capacity(page.data.len());
-    for run in page.data {
-        data.push(view_for(&mut tx, access.org_id, run).await?);
-    }
+    let data = views_for(&mut tx, access.org_id, access.project_id, page.data).await?;
     tx.commit().await?;
     Ok(Json(List {
         data,
@@ -343,7 +341,7 @@ async fn get_run(
     access.require(Need::Read)?;
     let mut tx = state.db().tenant(access.org_id).await?;
     let run = find_run(&mut tx, &access, path.run_id).await?;
-    let view = view_for(&mut tx, access.org_id, run).await?;
+    let view = view_for(&mut tx, access.org_id, access.project_id, run).await?;
     tx.commit().await?;
     Ok(Json(view))
 }
@@ -358,7 +356,7 @@ async fn cancel_run(
     let run = find_run(&mut tx, &access, path.run_id).await?;
     let cancelled = runs::cancel(&mut tx, access.org_id, run.id).await?;
     jobs::cancel_for_run(&mut tx, access.org_id, run.id).await?;
-    let view = view_for(&mut tx, access.org_id, cancelled).await?;
+    let view = view_for(&mut tx, access.org_id, access.project_id, cancelled).await?;
     tx.commit().await?;
 
     common::audit(
@@ -462,28 +460,58 @@ pub(crate) async fn find_run(
 pub(crate) async fn view_for(
     conn: &mut PgConnection,
     org_id: Uuid,
+    project_id: Uuid,
     run: hyperion_db::models::run::Run,
 ) -> ApiResult<RunView> {
-    let suite = suites::get(conn, org_id, run.suite_id)
+    views_for(conn, org_id, project_id, vec![run])
         .await?
-        .ok_or_else(AppError::internal)?;
-    let target = targets::get(conn, org_id, run.target_id)
-        .await?
-        .ok_or_else(AppError::internal)?;
-    let version = match run.target_version_id {
-        Some(id) => target_versions::get(conn, org_id, id).await?,
-        None => None,
-    };
-    Ok(RunView::new(
-        run,
-        RunNames {
-            suite_key: suite.key,
-            suite_name: suite.name,
-            target_key: target.key,
-            target_name: target.name,
-            target_version: version.map(|version| (version.version, version.label)),
-        },
-    ))
+        .into_iter()
+        .next()
+        .ok_or_else(AppError::internal)
+}
+
+/// Builds a page of run views with one names query, so the number of queries does not grow with
+/// the page size.
+pub(crate) async fn views_for(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    project_id: Uuid,
+    runs: Vec<hyperion_db::models::run::Run>,
+) -> ApiResult<Vec<RunView>> {
+    let ids: Vec<Uuid> = runs.iter().map(|run| run.id).collect();
+    let names: HashMap<Uuid, overview::RunNameRow> =
+        overview::run_names(conn, org_id, project_id, &ids)
+            .await?
+            .into_iter()
+            .map(|row| (row.run_id, row))
+            .collect();
+    Ok(runs
+        .into_iter()
+        .map(|run| {
+            let row = names.get(&run.id);
+            RunView::new(
+                run,
+                RunNames {
+                    suite_key: row
+                        .and_then(|row| row.suite_key.clone())
+                        .unwrap_or_default(),
+                    suite_name: row
+                        .and_then(|row| row.suite_name.clone())
+                        .unwrap_or_default(),
+                    target_key: row
+                        .and_then(|row| row.target_key.clone())
+                        .unwrap_or_default(),
+                    target_name: row
+                        .and_then(|row| row.target_name.clone())
+                        .unwrap_or_default(),
+                    target_version: row.and_then(|row| {
+                        row.version
+                            .map(|version| (version, row.label.clone().unwrap_or_default()))
+                    }),
+                },
+            )
+        })
+        .collect())
 }
 
 /// The suite with inheritance applied, exactly as a run stores it.

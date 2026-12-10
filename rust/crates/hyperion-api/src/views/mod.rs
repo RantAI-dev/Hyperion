@@ -2,6 +2,8 @@
 //! ciphertext, org ids); these views are the wire shapes in `packages/sdk/src/types`.
 
 pub mod identity;
+pub mod library;
+pub mod monitor;
 pub mod operations;
 pub mod redteam;
 pub mod run;

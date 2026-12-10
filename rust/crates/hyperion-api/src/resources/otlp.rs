@@ -90,6 +90,16 @@ async fn ingest(
     let prices = model_prices::list(&mut tx).await?;
     let batch = normalise(&request, &limits, &DbPrices { rows: &prices });
 
+    // The trace rows are upserted and locked before any span is written. Two exports of the same
+    // trace then serialize: the second cannot recompute totals from a read that misses the first's
+    // spans, and exports of different traces do not wait for each other.
+    let mut touched = Vec::with_capacity(batch.traces.len());
+    for delta in &batch.traces {
+        let (_, created) =
+            traces::upsert_trace(&mut tx, key.org_id, project_id, &new_delta(delta)).await?;
+        traces::lock(&mut tx, key.org_id, project_id, &delta.trace_id).await?;
+        touched.push((delta.trace_id.clone(), created));
+    }
     for span in &batch.spans {
         traces::upsert_span(&mut tx, key.org_id, project_id, &new_span(span)).await?;
     }
@@ -98,17 +108,15 @@ async fn ingest(
         .await?
         .is_empty();
     let mut online_jobs = Vec::new();
-    for delta in &batch.traces {
-        let (_, created) =
-            traces::upsert_trace(&mut tx, key.org_id, project_id, &new_delta(delta)).await?;
-        let stored = traces::spans(&mut tx, key.org_id, project_id, &delta.trace_id).await?;
+    for (trace_id, created) in touched {
+        let stored = traces::spans(&mut tx, key.org_id, project_id, &trace_id).await?;
         let rows: Vec<SpanRow> = stored.iter().map(ingest_row).collect();
         let totals = trace_totals(&rows);
         let trace = traces::set_totals(
             &mut tx,
             key.org_id,
             project_id,
-            &delta.trace_id,
+            &trace_id,
             traces::TraceTotals {
                 tokens_input: totals.tokens_input,
                 tokens_output: totals.tokens_output,

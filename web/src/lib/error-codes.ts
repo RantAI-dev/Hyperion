@@ -20,6 +20,8 @@ export const ERROR_CODES = {
   run_not_finished: { status: 409, message: "The run has not finished yet. Try again when its status is succeeded." },
   judge_not_configured: { status: 409, message: "This suite needs a judge. Configure a judge for the project first." },
   redteam_not_confirmed: { status: 403, message: "Red-team scans are not enabled for this target. An admin must confirm the target first." },
+  target_failed: { status: 502, message: "The target did not answer successfully." },
+  annotation_claimed: { status: 409, message: "Another reviewer currently holds this annotation item." },
 } as const;
 
 export type ErrorCode = keyof typeof ERROR_CODES;

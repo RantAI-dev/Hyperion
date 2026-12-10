@@ -1,4 +1,4 @@
-export type EmbedView = "agent_quality" | "run_diff" | "trace" | "case_editor";
+export type EmbedView = "agent_quality" | "run_diff" | "trace";
 export type EmbedPermission = "read" | "write_cases" | "feedback";
 
 export interface EmbedTokenInput {

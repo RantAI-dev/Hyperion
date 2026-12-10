@@ -62,13 +62,6 @@ impl ApiError {
         self
     }
 
-    /// Facts a client needs for one code, documented beside it in `docs/conventions.md`.
-    #[must_use]
-    pub fn details(mut self, details: serde_json::Value) -> Self {
-        self.details = Some(details);
-        self
-    }
-
     /// Every bad field, not only the first.
     #[must_use]
     pub fn invalid(errors: Vec<FieldError>) -> Self {
@@ -76,6 +69,13 @@ impl ApiError {
             errors,
             ..Self::new(ErrorCode::InvalidRequest)
         }
+    }
+
+    /// Facts a client needs for one code, such as the line numbers a bad import row is on.
+    #[must_use]
+    pub fn details(mut self, details: serde_json::Value) -> Self {
+        self.details = Some(details);
+        self
     }
 
     #[must_use]

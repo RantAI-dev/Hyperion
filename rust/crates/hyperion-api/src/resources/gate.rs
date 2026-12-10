@@ -59,8 +59,9 @@ async fn gate(
 ) -> ApiResult<Json<GateResponse>> {
     access.require(Need::Write)?;
     let wait_seconds = request.wait_seconds.unwrap_or(0);
-    if wait_seconds > 600 {
-        return Err(AppError::field("waitSeconds", "Use at most 600 seconds."));
+    // The server kills a request after 30 s; 25 leaves room to answer before that.
+    if wait_seconds > 25 {
+        return Err(AppError::field("waitSeconds", "Use at most 25 seconds."));
     }
     let named_run = request.run_id.is_some();
     let suite_form = request.suite_id.is_some() || request.target_id.is_some();

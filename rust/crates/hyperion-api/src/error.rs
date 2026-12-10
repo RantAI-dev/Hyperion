@@ -55,12 +55,6 @@ impl AppError {
     }
 
     #[must_use]
-    pub fn details(mut self, details: serde_json::Value) -> Self {
-        self.api = self.api.details(details);
-        self
-    }
-
-    #[must_use]
     pub fn retry_after(mut self, seconds: u64) -> Self {
         self.api = self.api.retry_after(seconds);
         self
@@ -84,6 +78,13 @@ impl AppError {
         Self {
             api: ApiError::invalid(errors),
         }
+    }
+
+    /// Facts a client needs beside the code, such as the lines a bad import row is on.
+    #[must_use]
+    pub fn details(mut self, details: serde_json::Value) -> Self {
+        self.api = self.api.details(details);
+        self
     }
 
     #[must_use]

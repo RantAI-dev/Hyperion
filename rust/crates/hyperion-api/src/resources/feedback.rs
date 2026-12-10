@@ -79,12 +79,23 @@ async fn create_feedback(
 
     if stored.value == -1 {
         let queue_id = annotation::default_queue(&mut tx, access.org_id, access.project_id).await?;
-        let origin = serde_json::json!({
-            "reason": "feedback",
-            "feedbackId": stored.id,
-        });
-        annotation::enqueue_trace(&mut tx, access.org_id, queue_id, &trace.trace_id, &origin)
+        if !annotation::has_open_for_trace(&mut tx, access.org_id, queue_id, &trace.trace_id)
+            .await?
+        {
+            let origin = serde_json::json!({
+                "reason": "feedback",
+                "feedbackId": stored.id,
+            });
+            annotation::create_item(
+                &mut tx,
+                access.org_id,
+                queue_id,
+                Some(&trace.trace_id),
+                None,
+                &origin,
+            )
             .await?;
+        }
     }
 
     queue_webhooks(&mut tx, access.org_id, access.project_id, &stored).await?;
@@ -112,8 +123,7 @@ async fn queue_webhooks(
     project_id: Uuid,
     stored: &hyperion_db::models::trace::Feedback,
 ) -> ApiResult<()> {
-    let subscribed =
-        webhooks::enabled_for_event(conn, org_id, project_id, "feedback.received").await?;
+    let subscribed = webhooks::subscribed(conn, org_id, project_id, "feedback.received").await?;
     if subscribed.is_empty() {
         return Ok(());
     }

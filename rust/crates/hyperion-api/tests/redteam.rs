@@ -87,11 +87,15 @@ async fn a_scan_needs_confirmation_a_known_catalog_and_queues_one_job() {
         .await;
     assert_eq!(bad.status, StatusCode::BAD_REQUEST, "{}", bad.body);
     assert_eq!(bad.code(), "invalid_request");
-    assert_eq!(
-        bad.json()["error"]["details"]["plugins"],
-        json!(["not_a_plugin"])
-    );
-    assert_eq!(bad.json()["error"]["details"]["languages"], json!(["xx"]));
+    let body = bad.json();
+    let fields: Vec<&str> = body["error"]["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|error| error["field"].as_str())
+        .collect();
+    assert!(fields.contains(&"plugins[1]"), "{fields:?}");
+    assert!(fields.contains(&"languages[1]"), "{fields:?}");
 
     let created = setup
         .app

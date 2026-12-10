@@ -32,7 +32,7 @@ pub fn routes() -> Router<AppState> {
         )
         .route(
             "/v1/projects/{projectId}/traces/{traceId}/cases",
-            post(case_from_trace).layer(Extension(EmbedRoute("case_editor"))),
+            post(case_from_trace).layer(Extension(EmbedRoute("trace"))),
         )
         .route("/v1/projects/{projectId}/sessions", get(list_sessions))
         .route(

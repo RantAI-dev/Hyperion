@@ -254,7 +254,9 @@ async fn check_judge(
     judge_id: Option<Uuid>,
 ) -> ApiResult<()> {
     if let Some(id) = judge_id
-        && !judges::exists_in_project(conn, access.org_id, access.project_id, id).await?
+        && judges::get(conn, access.org_id, id)
+            .await?
+            .is_none_or(|judge| judge.project_id != access.project_id)
     {
         check.push("judgeId", "No judge with that id in this project.");
     }

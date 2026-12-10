@@ -538,6 +538,8 @@ async fn the_html_report_escapes_trial_text_and_sets_a_csp() {
             .header(header::CONTENT_SECURITY_POLICY)
             .is_some_and(|csp| csp.contains("default-src 'none'"))
     );
+    assert!(reply.body.contains("base-uri 'none'"));
+    assert!(reply.body.contains("form-action 'none'"));
     assert!(!reply.body.contains("<script>alert(1)</script>"));
     assert!(reply.body.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
     assert!(reply.body.contains("smoke"));
@@ -662,6 +664,187 @@ async fn the_gate_needs_a_finished_run_and_honours_an_override() {
     assert_eq!(failed.status, StatusCode::OK);
     assert_eq!(failed.json()["isPassed"], false);
     assert!(!failed.json()["reasons"].as_array().unwrap().is_empty());
+
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_stored_baseline_never_crosses_a_project() {
+    let setup = setup().await;
+    let other_project = setup
+        .app
+        .create_project(&setup.cookie, &setup.org_id, "Elsewhere")
+        .await;
+    let other_target = setup
+        .app
+        .create_target(&setup.cookie, &other_project, "other-bot")
+        .await;
+    let other_suite = setup
+        .app
+        .create_suite(
+            &setup.cookie,
+            &other_project,
+            "other-smoke",
+            "agent",
+            Some(&other_target),
+            &["manual"],
+            None,
+        )
+        .await;
+
+    // A succeeded run in the other project, on the other project's suite and target.
+    let mut tx = setup.app.tenant(&setup.org_id).await;
+    let resolved = json!({"version": 1, "key": "other-smoke", "name": "Other", "cases": []});
+    let foreign = hyperion_db::repo::runs::create(
+        &mut tx,
+        &hyperion_db::repo::runs::NewRun {
+            org_id: Uuid::parse_str(&setup.org_id).unwrap(),
+            project_id: Uuid::parse_str(&other_project).unwrap(),
+            suite_id: Uuid::parse_str(&other_suite).unwrap(),
+            target_id: Uuid::parse_str(&other_target).unwrap(),
+            target_version_id: None,
+            trigger: "api",
+            resolved_suite: &resolved,
+            baseline_run_id: None,
+            estimated_cost_micro_usd: None,
+            budget_micro_usd: None,
+            is_redteam: false,
+            created_by: None,
+        },
+    )
+    .await
+    .unwrap();
+    hyperion_db::repo::runs::finish(
+        &mut tx,
+        Uuid::parse_str(&setup.org_id).unwrap(),
+        foreign.id,
+        hyperion_core::RunStatus::Succeeded,
+        Some(&summary(1.0, 0, 0)),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    // This project's run points at the other project's suite and target; the baseline lookup must
+    // not reach the other project's run with the same suite and target.
+    let local = hyperion_db::repo::runs::create(
+        &mut tx,
+        &hyperion_db::repo::runs::NewRun {
+            org_id: Uuid::parse_str(&setup.org_id).unwrap(),
+            project_id: Uuid::parse_str(&setup.project_id).unwrap(),
+            suite_id: Uuid::parse_str(&other_suite).unwrap(),
+            target_id: Uuid::parse_str(&other_target).unwrap(),
+            target_version_id: None,
+            trigger: "api",
+            resolved_suite: &resolved,
+            baseline_run_id: None,
+            estimated_cost_micro_usd: None,
+            budget_micro_usd: None,
+            is_redteam: false,
+            created_by: None,
+        },
+    )
+    .await
+    .unwrap();
+    let baseline = hyperion_db::repo::runs::baseline_for(
+        &mut tx,
+        Uuid::parse_str(&setup.org_id).unwrap(),
+        local.id,
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert!(
+        baseline.is_none(),
+        "a baseline must be in the run's own project"
+    );
+
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_gate_wait_longer_than_the_request_budget_is_invalid() {
+    let setup = setup().await;
+    let created = setup
+        .app
+        .post(
+            &format!("/v1/projects/{}/runs", setup.project_id),
+            run_body(&setup),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    let run_id = id_of(&created.json(), "/id");
+
+    let reply = setup
+        .app
+        .post(
+            &format!("/v1/projects/{}/gate", setup.project_id),
+            json!({"runId": run_id, "waitSeconds": 26}),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", reply.body);
+    assert_eq!(reply.code(), "invalid_request");
+    let body = reply.json();
+    let fields: Vec<&str> = body["error"]["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|error| error["field"].as_str())
+        .collect();
+    assert!(fields.contains(&"waitSeconds"), "{fields:?}");
+
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_gate_waits_for_a_run_that_finishes_while_it_polls() {
+    let setup = setup().await;
+    let created = setup
+        .app
+        .post(
+            &format!("/v1/projects/{}/runs", setup.project_id),
+            run_body(&setup),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    let run_id = id_of(&created.json(), "/id");
+
+    let db = setup.app.db.db.clone();
+    let org_id = Uuid::parse_str(&setup.org_id).unwrap();
+    let run_uuid = Uuid::parse_str(&run_id).unwrap();
+    let finished = summary(1.0, 1, 1);
+    let writer = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let mut tx = db.tenant(org_id).await.unwrap();
+        hyperion_db::repo::runs::finish(
+            &mut tx,
+            org_id,
+            run_uuid,
+            hyperion_core::RunStatus::Succeeded,
+            Some(&finished),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    });
+
+    let reply = setup
+        .app
+        .post(
+            &format!("/v1/projects/{}/gate", setup.project_id),
+            json!({"runId": run_id, "waitSeconds": 2, "gate": {"minPassRate": 0.5}}),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    writer.await.unwrap();
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(reply.json()["runId"], run_id);
+    assert_eq!(reply.json()["isPassed"], true);
 
     setup.app.shutdown().await;
 }

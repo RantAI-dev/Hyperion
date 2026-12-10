@@ -16,6 +16,24 @@ use crate::error::{ApiResult, AppError};
 use crate::extract::{JsonBody, List, PathParams};
 use crate::resources::common::{self, Validation};
 use crate::resources::suites::{own_suite, visible_suite};
+
+/// The suite a caller may write a case into. `POST …/suites/{id}/cases` and `to-suite` both use
+/// this function, so an org-level suite admits exactly the same callers through either door.
+///
+/// # Errors
+/// `404 not_found` for a suite another tenant or another project owns, and an embed token pinned to
+/// another target.
+pub(crate) async fn writable_case_suite(
+    conn: &mut PgConnection,
+    access: &ProjectAccess,
+    id: Uuid,
+) -> ApiResult<hyperion_db::models::suite::Suite> {
+    let suite = own_suite(conn, access, id).await?;
+    if let Some(target_id) = suite.target_id {
+        access.require_target(target_id)?;
+    }
+    Ok(suite)
+}
 use crate::state::AppState;
 use crate::views::suite::CaseView;
 
@@ -115,10 +133,7 @@ async fn create_case(
     check.finish()?;
 
     let mut tx = state.db().tenant(access.org_id).await?;
-    let suite = own_suite(&mut tx, &access, path.suite_id).await?;
-    if let Some(target_id) = suite.target_id {
-        access.require_target(target_id)?;
-    }
+    let suite = writable_case_suite(&mut tx, &access, path.suite_id).await?;
     let existing = cases::list(&mut tx, access.org_id, suite.id, true).await?;
     let position = existing
         .iter()
