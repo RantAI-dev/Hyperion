@@ -11,7 +11,7 @@ parallel. Status is updated by the lead when a slice merges to `main`.
 | **M3 Observe** | OTLP/HTTP ingest (protobuf + JSON), GenAI semconv normalisation, cost table, traces/sessions API, trace → case, feedback ingest, online evaluators, PII redaction | A thumbs-down posted for a trace becomes a case in under a minute |
 | **M4 Red team + Embed** | Attack plugins x strategies, EN + ID corpora, scan runs, findings; embed keys, JWT scope enforcement, `<hyperion-*>` components, provisioning API | A host page shows per-agent quality with one script tag and a token |
 | **M5 Depth** | Datasets (versioned, CSV/JSONL import/export), prompts + versions + labels, judge calibration + agreement, annotation queues, SLOs + alerts, playground + trace replay, audit log, encrypted secrets | Judge–human agreement shown per judge |
-| **M6 Later** | ClickHouse trace store, OIDC SSO | — |
+| **M6 Later** | ClickHouse trace store | — |
 
 ## Slices
 
@@ -43,6 +43,7 @@ reviewed, merged into `main` by the lead and pushed.
 | M6-d | Model prices: admin API, stored table everywhere, unknown cost shown as unknown, price editor | api, worker, `web/` | done |
 | M7-a | Python SDK: sync and async client, embed tokens, OpenTelemetry setup | `packages/python/` | in progress |
 | M7-b | API consistency: JSON Pointer field paths, unknown judge cost, gate with no gate, redaction kinds | api, worker, sdk | in progress |
+| M7-c | OIDC sign-in per organisation: discovery, PKCE, JIT members, require-SSO, sign-in screens | api, db, `web/` | in progress |
 
 ## Later work
 
