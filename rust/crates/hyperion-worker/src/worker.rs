@@ -7,9 +7,9 @@ use hyperion_db::models::ops::ClaimedJob;
 use hyperion_providers::{PriceTable, build_client};
 
 use crate::config::WorkerConfig;
-use crate::crypto::Cipher;
 use crate::error::{JobError, WorkerError};
 use crate::handlers;
+use hyperion_db::crypto::Cipher;
 
 /// Everything a handler may use.
 #[derive(Clone)]
@@ -47,9 +47,9 @@ impl Worker {
     /// The cipher for stored secrets.
     ///
     /// # Errors
-    /// `JobError::broken` when the worker has no key and the handler needs one.
+    /// `JobError::broken` when the configured key is not 32 bytes.
     pub fn cipher(&self) -> Result<Cipher, JobError> {
-        Cipher::from_config(self.config.encryption_key.as_deref())
+        Cipher::new(&self.config.encryption_key)
             .map_err(|_| JobError::broken("the worker has no usable encryption key"))
     }
 

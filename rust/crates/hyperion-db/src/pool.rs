@@ -18,8 +18,9 @@ impl Db {
     /// Connects twice: `admin` as the URL's user; `app` with a `SET ROLE hyperion_app` hook, so
     /// every query the application makes is filtered by the policies in the migration.
     ///
-    /// The role must exist; run [`Db::migrate`] first, or use the test harness, which migrates
-    /// before it opens the app pool.
+    /// The app pool opens lazily, so connecting needs no `hyperion_app` role yet: on a fresh
+    /// database `serve` and `migrate` connect, then [`Db::migrate`] creates the role before the
+    /// first app query. An eager app pool would fail its `SET ROLE` and never reach the migration.
     ///
     /// # Errors
     /// A connection failure, or a role the URL's user cannot assume.
@@ -38,16 +39,16 @@ impl Db {
                     Ok(())
                 })
             })
-            .connect(database_url)
-            .await?;
+            .connect_lazy(database_url)?;
         Ok(Self { app, admin })
     }
 
-    /// Applies the forward-only migrations in `migrations/` on the owner connection.
+    /// Applies the forward-only migrations in `migrations/` on the owner connection and answers
+    /// the highest version now applied, so `hyperion migrate` can say what it did.
     ///
     /// # Errors
     /// `DbError::Migrate` when a migration fails; the schema is left as the database has it.
-    pub async fn migrate(&self) -> Result<(), DbError> {
+    pub async fn migrate(&self) -> Result<i64, DbError> {
         run_migrations(&self.admin).await
     }
 
@@ -85,10 +86,15 @@ impl Db {
     }
 }
 
-/// Runs the embedded migrations on a given owner pool.
-pub(crate) async fn run_migrations(pool: &PgPool) -> Result<(), DbError> {
-    sqlx::migrate!("../../../migrations").run(pool).await?;
-    Ok(())
+/// Runs the embedded migrations on a given owner pool and answers the highest applied version.
+pub(crate) async fn run_migrations(pool: &PgPool) -> Result<i64, DbError> {
+    let migrator = sqlx::migrate!("../../../migrations");
+    migrator.run(pool).await?;
+    Ok(migrator
+        .iter()
+        .map(|migration| migration.version)
+        .max()
+        .unwrap_or(0))
 }
 
 /// Applies the embedded migrations up to and including `version`; the test harness uses it to
@@ -98,4 +104,44 @@ pub(crate) async fn run_migrations_to(pool: &PgPool, version: i64) -> Result<(),
         .run_to(version, pool)
         .await?;
     Ok(())
+}
+
+/// `url` with any password replaced by `***`, for logs and `Debug` output.
+/// `postgres://app:s3cret@db:5432/hyperion` becomes `postgres://app:***@db:5432/hyperion`.
+#[must_use]
+pub fn url_without_password(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_owned();
+    };
+    let authority_end = rest.find(['/', '?']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(authority_end);
+    let Some((userinfo, host)) = authority.rsplit_once('@') else {
+        return url.to_owned();
+    };
+    let user = userinfo.split_once(':').map_or(userinfo, |(user, _)| user);
+    let hidden = if userinfo.contains(':') { ":***" } else { "" };
+    format!("{scheme}://{user}{hidden}@{host}{tail}")
+}
+
+#[cfg(test)]
+mod url_tests {
+    use super::url_without_password;
+
+    #[test]
+    fn a_password_never_reaches_a_log() {
+        assert_eq!(
+            url_without_password("postgres://app:s3cret@db:5432/hyperion?sslmode=require"),
+            "postgres://app:***@db:5432/hyperion?sslmode=require"
+        );
+        assert_eq!(
+            url_without_password("postgres://p%40ss:x@y@db/h"),
+            "postgres://p%40ss:***@db/h"
+        );
+        assert_eq!(
+            url_without_password("postgres://app@db/h"),
+            "postgres://app@db/h"
+        );
+        assert_eq!(url_without_password("postgres://db/h"), "postgres://db/h");
+        assert_eq!(url_without_password("not a url"), "not a url");
+    }
 }

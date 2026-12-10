@@ -20,5 +20,5 @@ pub mod state;
 pub mod views;
 
 pub use config::{ApiConfig, ConfigError};
-pub use server::{ApiStartError, router, serve};
+pub use server::{ApiStartError, bind, router, serve, serve_until};
 pub use state::AppState;

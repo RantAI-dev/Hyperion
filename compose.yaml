@@ -1,14 +1,17 @@
-# Full Hyperion: `docker compose up`. Postgres only ("small mode"); the web app is served by the API.
+# Full Hyperion: `docker compose up`, then open http://localhost:8080.
+# The hyperion service runs the API, the web app and the worker in one process.
 name: hyperion
 services:
   postgres:
     image: postgres:17-alpine
     environment:
       POSTGRES_USER: hyperion
-      POSTGRES_PASSWORD: hyperion
+      # Set POSTGRES_PASSWORD before exposing this anywhere but your own machine.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-hyperion}
       POSTGRES_DB: hyperion
     ports:
-      - "${HYPERION_PG_PORT:-54329}:5432"
+      # Published on loopback only: tests and `scripts/dev-db.sh` reach it, the network does not.
+      - "127.0.0.1:${HYPERION_PG_PORT:-54329}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -21,17 +24,26 @@ services:
     build: .
     command: ["serve", "--with-worker"]
     environment:
-      DATABASE_URL: postgres://hyperion:hyperion@postgres:5432/hyperion
-      # Empty: a key is generated once into /data/encryption.key. Set it in production (openssl rand -hex 32).
+      HYPERION_DATABASE_URL: postgres://hyperion:${POSTGRES_PASSWORD:-hyperion}@postgres:5432/hyperion
+      # Empty means the first start generates /data/encryption.key. Set 64 hex characters in
+      # production (openssl rand -hex 32): losing the key makes stored secrets unreadable.
       HYPERION_ENCRYPTION_KEY: ${HYPERION_ENCRYPTION_KEY:-}
       HYPERION_DATA_DIR: /data
       HYPERION_PUBLIC_URL: ${HYPERION_PUBLIC_URL:-http://localhost:8080}
-      PORT: "8080"
-      LOG_LEVEL: info
+      # Plain HTTP on localhost, where a browser drops a Secure session cookie. Behind HTTPS set
+      # HYPERION_COOKIE_SECURE=true.
+      HYPERION_COOKIE_SECURE: ${HYPERION_COOKIE_SECURE:-false}
+      RUST_LOG: ${RUST_LOG:-info}
     volumes:
       - hyperiondata:/data
     ports:
-      - "8080:8080"
+      - "${HYPERION_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD", "hyperion", "healthcheck"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 15s
     depends_on:
       postgres:
         condition: service_healthy

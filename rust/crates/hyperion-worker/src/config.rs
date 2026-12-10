@@ -2,22 +2,35 @@
 //!
 //! Every variable is documented in `docs/configuration.md`. An invalid value stops the process
 //! with a message naming the variable, never echoing its value.
+use std::borrow::Cow;
 use std::fmt;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use hyperion_db::crypto::{KeyError, load_key};
 use hyperion_providers::EgressPolicy;
 
 /// Something the environment got wrong.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigError {
     pub variable: &'static str,
-    pub reason: &'static str,
+    pub reason: Cow<'static, str>,
 }
 
 impl ConfigError {
     const fn new(variable: &'static str, reason: &'static str) -> Self {
-        Self { variable, reason }
+        Self {
+            variable,
+            reason: Cow::Borrowed(reason),
+        }
+    }
+
+    /// A reason built at runtime, such as the path a key file was expected at.
+    fn with(variable: &'static str, reason: impl Into<Cow<'static, str>>) -> Self {
+        Self {
+            variable,
+            reason: reason.into(),
+        }
     }
 }
 
@@ -39,7 +52,7 @@ pub const ALL_KINDS: [&str; 5] = [
 ];
 
 /// Everything one worker needs.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct WorkerConfig {
     /// `HYPERION_DATABASE_URL`: the Postgres URL.
     pub database_url: String,
@@ -61,12 +74,35 @@ pub struct WorkerConfig {
     pub retention_days: u64,
     /// `HYPERION_STRICT_EGRESS`: block private networks for targets, judges and webhooks.
     pub egress: EgressPolicy,
-    /// `HYPERION_ENCRYPTION_KEY`, or `HYPERION_DATA_DIR/encryption.key`. `None` only works for a
-    /// project that stores no secret.
-    pub encryption_key: Option<Vec<u8>>,
+    /// `HYPERION_ENCRYPTION_KEY`, or `HYPERION_DATA_DIR/encryption.key`. A worker never creates a
+    /// key: it must read the one the server wrote, or it decrypts nothing.
+    pub encryption_key: Vec<u8>,
+}
+
+// Written by hand so neither the key nor the database password can reach a log through `{:?}`.
+impl std::fmt::Debug for WorkerConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WorkerConfig")
+            .field(
+                "database_url",
+                &hyperion_db::pool::url_without_password(&self.database_url),
+            )
+            .field("worker_id", &self.worker_id)
+            .field("concurrency", &self.concurrency)
+            .field("kinds", &self.kinds)
+            .field("poll_interval", &self.poll_interval)
+            .field("stale_seconds", &self.stale_seconds)
+            .field("heartbeat_seconds", &self.heartbeat_seconds)
+            .field("stop_timeout_seconds", &self.stop_timeout_seconds)
+            .field("retention_days", &self.retention_days)
+            .field("egress", &self.egress)
+            .field("encryption_key", &"[redacted]")
+            .finish()
+    }
 }
 
 const DEFAULT_CONCURRENCY: usize = 4;
+const DEFAULT_DATA_DIR: &str = "./.hyperion";
 const DEFAULT_POLL_MS: u64 = 1_000;
 const DEFAULT_STALE_SECONDS: i32 = 300;
 const DEFAULT_HEARTBEAT_SECONDS: u64 = 30;
@@ -122,7 +158,12 @@ impl WorkerConfig {
             }
             None => DEFAULT_MAX_BODY_BYTES,
         };
-        let encryption_key = encryption_key()?;
+        let encryption_key = load_key(
+            optional("HYPERION_ENCRYPTION_KEY")?.as_deref(),
+            &data_directory()?,
+            false,
+        )
+        .map_err(key_error)?;
         Ok(Self {
             database_url,
             worker_id,
@@ -155,7 +196,7 @@ impl WorkerConfig {
             stop_timeout_seconds: 1,
             retention_days: DEFAULT_RETENTION_DAYS,
             egress: EgressPolicy::default(),
-            encryption_key: Some(vec![7_u8; 32]),
+            encryption_key: vec![7_u8; 32],
         }
     }
 }
@@ -210,44 +251,15 @@ fn parse_kinds(value: &str) -> Result<Vec<String>, ConfigError> {
     Ok(kinds)
 }
 
-fn encryption_key() -> Result<Option<Vec<u8>>, ConfigError> {
-    if let Some(value) = optional("HYPERION_ENCRYPTION_KEY")? {
-        return parse_key(&value).map(Some);
-    }
-    let Some(dir) = optional("HYPERION_DATA_DIR")? else {
-        return Ok(None);
-    };
-    let path = PathBuf::from(dir).join("encryption.key");
-    let Ok(value) = std::fs::read_to_string(path) else {
-        return Ok(None);
-    };
-    parse_key(value.trim()).map(Some)
+fn data_directory() -> Result<PathBuf, ConfigError> {
+    Ok(match optional("HYPERION_DATA_DIR")? {
+        Some(value) => PathBuf::from(value),
+        None => PathBuf::from(DEFAULT_DATA_DIR),
+    })
 }
 
-/// 64 hex characters, or base64 of 32 bytes: the server writes either form in different versions.
-fn parse_key(value: &str) -> Result<Vec<u8>, ConfigError> {
-    if value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        let bytes = hex::decode(value)
-            .map_err(|_| ConfigError::new("HYPERION_ENCRYPTION_KEY", "is not valid hex"))?;
-        return Ok(bytes);
-    }
-    use base64::Engine;
-    for engine in [
-        &base64::engine::general_purpose::STANDARD,
-        &base64::engine::general_purpose::STANDARD_NO_PAD,
-        &base64::engine::general_purpose::URL_SAFE,
-        &base64::engine::general_purpose::URL_SAFE_NO_PAD,
-    ] {
-        if let Ok(bytes) = engine.decode(value)
-            && bytes.len() == 32
-        {
-            return Ok(bytes);
-        }
-    }
-    Err(ConfigError::new(
-        "HYPERION_ENCRYPTION_KEY",
-        "must be 64 hex characters or base64 of exactly 32 bytes",
-    ))
+fn key_error(error: KeyError) -> ConfigError {
+    ConfigError::with("HYPERION_ENCRYPTION_KEY", error.to_string())
 }
 
 fn required(name: &'static str) -> Result<String, ConfigError> {
@@ -293,12 +305,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn keys_are_hex_or_base64() {
-        assert_eq!(parse_key(&"ab".repeat(32)).unwrap().len(), 32);
-        use base64::Engine;
-        let encoded = base64::engine::general_purpose::STANDARD.encode([1_u8; 32]);
-        assert_eq!(parse_key(&encoded).unwrap(), vec![1_u8; 32]);
-        assert!(parse_key("short").is_err());
+    fn debug_output_hides_the_key_and_the_database_password() {
+        let mut config = WorkerConfig::for_test("postgres://app:s3cret@db:5432/hyperion");
+        config.encryption_key = b"0123456789abcdef0123456789abcdef".to_vec();
+        let text = format!("{config:?}");
+        assert!(!text.contains("s3cret"), "{text}");
+        assert!(!text.contains("0123456789abcdef"), "{text}");
+        assert!(!text.contains("48, 49, 50"), "{text}");
+        assert!(
+            text.contains("postgres://app:***@db:5432/hyperion"),
+            "{text}"
+        );
     }
 
     #[test]
