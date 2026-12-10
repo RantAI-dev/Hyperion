@@ -2,23 +2,34 @@
 //! `docs/configuration.md`; an invalid one stops the process with a message that names it and never
 //! echoes its value.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-use base64::Engine;
-use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
+use hyperion_db::crypto::{KeyError, load_key};
 
 /// Something the environment got wrong. The message names the variable, never its value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigError {
     pub variable: &'static str,
-    pub reason: &'static str,
+    pub reason: Cow<'static, str>,
 }
 
 impl ConfigError {
     const fn new(variable: &'static str, reason: &'static str) -> Self {
-        Self { variable, reason }
+        Self {
+            variable,
+            reason: Cow::Borrowed(reason),
+        }
+    }
+
+    /// A reason built at runtime, such as the path a key file was expected at.
+    fn with(variable: &'static str, reason: impl Into<Cow<'static, str>>) -> Self {
+        Self {
+            variable,
+            reason: reason.into(),
+        }
     }
 }
 
@@ -31,7 +42,7 @@ impl fmt::Display for ConfigError {
 impl std::error::Error for ConfigError {}
 
 /// Everything the server reads from the environment, resolved into typed values.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ApiConfig {
     /// `HYPERION_DATABASE_URL`: the Postgres URL.
     pub database_url: String,
@@ -39,7 +50,7 @@ pub struct ApiConfig {
     pub listen: SocketAddr,
     /// `HYPERION_PUBLIC_URL`: the URL people reach this instance at, used in links.
     pub public_url: Option<String>,
-    /// `HYPERION_ENCRYPTION_KEY`: 32 bytes, base64, for AES-256-GCM.
+    /// `HYPERION_ENCRYPTION_KEY`: 32 bytes for AES-256-GCM, from the variable or the key file.
     pub encryption_key: Vec<u8>,
     /// `HYPERION_OPEN_SIGNUP`: whether anyone may create an account.
     pub open_signup: bool,
@@ -54,8 +65,7 @@ pub struct ApiConfig {
     pub embed_dir: Option<PathBuf>,
     /// `HYPERION_MAX_BODY_BYTES`: the largest request body accepted.
     pub max_body_bytes: usize,
-    /// `HYPERION_MAX_PAYLOAD_BYTES`: the longest text the guard routes accept, and the cap ingest
-    /// applies to stored input and output.
+    /// `HYPERION_MAX_PAYLOAD_BYTES`: the longest text the guard routes accept.
     pub max_payload_bytes: usize,
     /// `HYPERION_ALLOW_INSECURE_WEBHOOKS`: whether a webhook may use `http://`.
     pub allow_insecure_webhooks: bool,
@@ -63,17 +73,47 @@ pub struct ApiConfig {
     pub allow_private_networks: bool,
 }
 
+// Written by hand so neither the key nor the database password can reach a log through `{:?}`.
+impl std::fmt::Debug for ApiConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ApiConfig")
+            .field(
+                "database_url",
+                &hyperion_db::pool::url_without_password(&self.database_url),
+            )
+            .field("listen", &self.listen)
+            .field("public_url", &self.public_url)
+            .field("encryption_key", &"[redacted]")
+            .field("open_signup", &self.open_signup)
+            .field("trust_proxy", &self.trust_proxy)
+            .field("cookie_secure", &self.cookie_secure)
+            .field("web_dir", &self.web_dir)
+            .field("embed_dir", &self.embed_dir)
+            .field("max_body_bytes", &self.max_body_bytes)
+            .field("allow_insecure_webhooks", &self.allow_insecure_webhooks)
+            .field("allow_private_networks", &self.allow_private_networks)
+            .finish()
+    }
+}
+
 const DEFAULT_LISTEN: &str = "0.0.0.0:8080";
+const DEFAULT_DATA_DIR: &str = "./.hyperion";
 const DEFAULT_MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
 const DEFAULT_MAX_PAYLOAD_BYTES: usize = 65_536;
 
 impl ApiConfig {
     /// Reads and validates every variable. See `docs/configuration.md`.
     ///
+    /// With no key configured, this creates `HYPERION_DATA_DIR/encryption.key`: the server is the
+    /// process that owns the key, and a separate worker only ever reads it.
+    ///
     /// # Errors
     /// [`ConfigError`] naming the first variable that is missing or invalid.
     pub fn from_env() -> Result<Self, ConfigError> {
-        let database_url = required("HYPERION_DATABASE_URL")?;
+        let database_url = match required("HYPERION_DATABASE_URL") {
+            Ok(url) => url,
+            Err(_) => required("DATABASE_URL")?,
+        };
         let listen = match optional("HYPERION_LISTEN")? {
             Some(value) => value.parse::<SocketAddr>().map_err(|_| {
                 ConfigError::new("HYPERION_LISTEN", "is not a `host:port` socket address")
@@ -91,7 +131,12 @@ impl ApiConfig {
                 "must start with http:// or https://",
             ));
         }
-        let encryption_key = decode_key(&required("HYPERION_ENCRYPTION_KEY")?)?;
+        let encryption_key = load_key(
+            optional("HYPERION_ENCRYPTION_KEY")?.as_deref(),
+            &data_directory()?,
+            true,
+        )
+        .map_err(key_error)?;
         let open_signup = boolean("HYPERION_OPEN_SIGNUP")?.unwrap_or(false);
         let trust_proxy = boolean("HYPERION_TRUST_PROXY")?.unwrap_or(false);
         let cookie_secure = boolean("HYPERION_COOKIE_SECURE")?.unwrap_or(true);
@@ -191,17 +236,14 @@ fn directory(name: &'static str) -> Result<Option<PathBuf>, ConfigError> {
     }
 }
 
-/// Base64, standard or URL-safe, padded or not; must decode to exactly 32 bytes.
-fn decode_key(value: &str) -> Result<Vec<u8>, ConfigError> {
-    for engine in [&STANDARD, &STANDARD_NO_PAD, &URL_SAFE, &URL_SAFE_NO_PAD] {
-        if let Ok(bytes) = engine.decode(value)
-            && bytes.len() == 32
-        {
-            return Ok(bytes);
-        }
-    }
-    Err(ConfigError::new(
-        "HYPERION_ENCRYPTION_KEY",
-        "must be base64 of exactly 32 bytes",
-    ))
+/// `HYPERION_DATA_DIR`, which may not exist yet: the key loader creates it when it writes a key.
+fn data_directory() -> Result<PathBuf, ConfigError> {
+    Ok(match optional("HYPERION_DATA_DIR")? {
+        Some(value) => PathBuf::from(value),
+        None => PathBuf::from(DEFAULT_DATA_DIR),
+    })
+}
+
+fn key_error(error: KeyError) -> ConfigError {
+    ConfigError::with("HYPERION_ENCRYPTION_KEY", error.to_string())
 }

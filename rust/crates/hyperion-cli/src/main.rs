@@ -1,14 +1,10 @@
-//! The `hyperion` binary. This slice covers the local commands; `serve`, `worker` and `migrate`
-//! arrive with the server milestone.
-mod commands;
-mod exit;
-mod filter;
-mod loader;
-mod progress;
-
+//! The `hyperion` binary. Local commands (`eval`, `gate`, `import`, `suite`) need no server;
+//! `migrate`, `serve`, `worker` and `healthcheck` run one. `serve --with-worker` is the whole
+//! product in one process.
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
+use hyperion_cli::commands;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -38,6 +34,14 @@ enum Command {
         #[command(subcommand)]
         command: SuiteCommand,
     },
+    /// Apply the database migrations and exit.
+    Migrate,
+    /// Serve the API, and the worker beside it with `--with-worker`.
+    Serve(commands::serve::ServeArgs),
+    /// Run only the background worker.
+    Worker,
+    /// Probe the local readiness route; the container's health check runs this.
+    Healthcheck(commands::healthcheck::HealthcheckArgs),
 }
 
 #[derive(Debug, Subcommand)]
@@ -63,6 +67,10 @@ async fn main() -> ExitCode {
         Command::Suite {
             command: SuiteCommand::Validate(args),
         } => commands::suite::validate(args),
+        Command::Migrate => commands::migrate::run().await,
+        Command::Serve(args) => commands::serve::run(args).await,
+        Command::Worker => commands::worker::run().await,
+        Command::Healthcheck(args) => commands::healthcheck::run(args).await,
     };
     ExitCode::from(code)
 }

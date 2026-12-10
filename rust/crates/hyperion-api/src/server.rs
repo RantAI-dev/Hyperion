@@ -1,5 +1,6 @@
 //! The router, its layers and the process entry point.
 
+use std::future::Future;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::time::Duration;
@@ -15,6 +16,8 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use hyperion_db::Db;
+use tokio::net::TcpListener;
 use tower_http::compression::CompressionLayer;
 use tower_http::trace::TraceLayer;
 use tracing::Span;
@@ -94,22 +97,41 @@ pub fn router(state: AppState) -> Router {
 /// [`ApiStartError`] naming what failed. The database must already have the `hyperion_app` role;
 /// run migrations first on a new database.
 pub async fn serve(config: ApiConfig) -> Result<(), ApiStartError> {
-    let listen: SocketAddr = config.listen;
     let db = hyperion_db::Db::connect(&config.database_url, 10)
         .await
         .map_err(ApiStartError::Database)?;
     db.migrate().await.map_err(ApiStartError::Database)?;
-    let state = AppState::new(db, config).map_err(ApiStartError::Config)?;
+    let listener = bind(config.listen).await?;
+    serve_until(db, config, listener, shutdown_signal()).await
+}
 
-    let listener = tokio::net::TcpListener::bind(listen)
-        .await
-        .map_err(ApiStartError::Bind)?;
+/// Binds the address the configuration names.
+///
+/// # Errors
+/// [`ApiStartError::Bind`] when the address is taken or not ours.
+pub async fn bind(listen: SocketAddr) -> Result<TcpListener, ApiStartError> {
+    TcpListener::bind(listen).await.map_err(ApiStartError::Bind)
+}
+
+/// Serves the router for `db` on an already-bound `listener` until `shutdown` resolves. The caller
+/// owns the signal, so one process can stop a server and a worker together.
+///
+/// # Errors
+/// [`ApiStartError`] when the state cannot be built or the server stops with an error.
+pub async fn serve_until(
+    db: Db,
+    config: ApiConfig,
+    listener: TcpListener,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> Result<(), ApiStartError> {
+    let listen = listener.local_addr().map_err(ApiStartError::Bind)?;
+    let state = AppState::new(db, config).map_err(ApiStartError::Config)?;
     tracing::info!(%listen, "listening");
     axum::serve(
         listener,
         router(state).into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown_signal())
+    .with_graceful_shutdown(shutdown)
     .await
     .map_err(ApiStartError::Serve)
 }

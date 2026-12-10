@@ -2,27 +2,36 @@
 
 Every setting is read from the environment once at startup into one typed value. A missing or
 invalid variable stops the process with a message that names the variable; a value is never echoed.
-The server is `hyperion-api`; the worker and the CLI read their own settings.
+`hyperion serve --with-worker` is one process reading both the server and the worker settings, so
+the two tables below are read together.
 
 Names are `SCREAMING_SNAKE_CASE`, the unit is in a name that has one, and booleans are exactly
 `true` or `false`.
+
+## Shared
+
+Read by the server, the worker or both.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `HYPERION_DATABASE_URL` | — (required) | Postgres URL. Read through `DATABASE_URL` when unset, so a host that already injects one works unchanged. The URL's user is the owner: the process opens an owner pool for migrations and an app pool that `SET ROLE hyperion_app`, so row-level security applies to every request. The role exists once the migrations have run. |
+| `HYPERION_ENCRYPTION_KEY` | — (unset) | The AES-256-GCM key for project secrets, embed key secrets and webhook secrets. 64 hex characters (`openssl rand -hex 32`), or base64 of exactly 32 bytes (`openssl rand -base64 32`), standard or URL-safe alphabet, padding optional. When unset or empty, the key is read from `HYPERION_DATA_DIR/encryption.key`. |
+| `HYPERION_DATA_DIR` | `./.hyperion` | Where generated local state lives: the encryption key and the response cache. `hyperion serve` and `hyperion migrate` create `encryption.key` here when no key is configured anywhere: 32 random bytes, base64, mode `0600`, written atomically so two processes starting together agree on one key. `hyperion worker` never creates one. Losing the file makes every stored secret unreadable. |
+| `HYPERION_MAX_BODY_BYTES` | `10485760` (10 MiB) | The server's largest accepted request body, in bytes: a larger body is `413 payload_too_large` (accepts `1` to `1073741824`). The worker uses the same number as the largest upstream response it reads. |
+| `RUST_LOG` | `info` | `tracing` filter for the server, the worker and `migrate`. One JSON object per line on stdout. |
 
 ## Server
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `HYPERION_DATABASE_URL` | — (required) | Postgres URL the server connects with. It opens an owner pool for migrations and an app pool that `SET ROLE hyperion_app`, so row-level security applies to every request. The role exists once the migrations have run. |
-| `HYPERION_LISTEN` | `0.0.0.0:8080` | The `host:port` to bind. `127.0.0.1:8080` keeps the server on the loopback interface; `0.0.0.0:8080` accepts traffic on every interface. |
+| `HYPERION_LISTEN` | `0.0.0.0:8080` | The `host:port` to bind. `127.0.0.1:8080` keeps the server on the loopback interface; `0.0.0.0:8080` accepts traffic on every interface. `hyperion healthcheck` probes the port named here. |
 | `HYPERION_PUBLIC_URL` | — (unset) | The URL people reach this instance at, such as `https://hyperion.example.com`. Must start with `http://` or `https://`. Reserved for absolute links in responses and emails; the current routes do not yet build any. |
-| `HYPERION_ENCRYPTION_KEY` | — (required) | Base64 of exactly 32 bytes (standard or URL-safe alphabet, padding optional), for example `openssl rand -base64 32`. AES-256-GCM encrypts project secrets, embed key secrets and webhook secrets with it. The server refuses to start without it and never prints it. The worker reads the same key, or `HYPERION_DATA_DIR/encryption.key`. |
-| `HYPERION_DATA_DIR` | `./.hyperion` | Where generated local state (the encryption key, the response cache) lives. |
 | `HYPERION_OPEN_SIGNUP` | `false` | `true` lets anyone create an account. `false` allows only the first account on an empty instance; everyone else needs an invitation (`POST /v1/orgs/{orgId}/members`) or the closed-instance error. |
 | `HYPERION_COOKIE_SECURE` | `true` | Adds `Secure` to the `hyperion_session` cookie. Keep it `true` behind HTTPS; set `false` only for local development over plain HTTP, where the browser would otherwise drop the cookie. |
 | `HYPERION_TRUST_PROXY` | `false` | `true` makes the login throttle read the client address from the first `X-Forwarded-For` entry. Set it only behind a proxy that overwrites that header; otherwise a caller chooses its own address. `false` uses the socket address. |
 | `HYPERION_WEB_DIR` | — (unset) | Directory holding the built web app (`web/dist`). Served at `/`, with `index.html` as the fallback for client-side routes that are not under `/v1` or `/otlp`. Unset means the server serves no web app and unknown paths answer the JSON `404`. |
 | `HYPERION_EMBED_DIR` | — (unset) | Directory holding the built embed bundle (`packages/embed/dist`). `GET /embed/hyperion.js` serves `hyperion.js` from it with `Cache-Control: public, max-age=300` and an ETag. Unset means that route is a JSON `404`. |
-| `HYPERION_MAX_BODY_BYTES` | `10485760` (10 MiB) | Largest accepted request body, in bytes, across every route. A larger body is `413 payload_too_large`. Accepts `1` to `1073741824`. |
-| `HYPERION_MAX_PAYLOAD_BYTES` | `65536` | Longest stored input or output text per trace or span, and the longest `text` the guard routes accept (a longer one is `400 invalid_request` at `/text`). Accepts `1` to `104857600`. |
+| `HYPERION_MAX_PAYLOAD_BYTES` | `65536` | The longest `text` the guard routes accept, in bytes; a longer one is `400 invalid_request` at `/text`. Accepts `1` to `104857600`. |
 | `HYPERION_ALLOW_INSECURE_WEBHOOKS` | `false` | `true` lets a webhook use `http://` as well as `https://`. Keep it `false` on an instance reachable from the internet: a signing secret would travel in clear text. |
 | `HYPERION_ALLOW_PRIVATE_NETWORKS` | `false` | `true` lets a target, judge or playground call, and a webhook or judge base URL, resolve to a private, loopback or link-local address, including the names `localhost`, `*.localhost`, `*.local` and `*.internal`. Keep it `false` for hosted instances; a self-hosted instance whose agents live on its own network sets it. Metadata and link-local addresses stay blocked either way. |
 
@@ -30,8 +39,7 @@ Names are `SCREAMING_SNAKE_CASE`, the unit is in a name that has one, and boolea
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `HYPERION_DATABASE_URL` | — (required) | The same Postgres URL, read through `DATABASE_URL` when unset. |
-| `HYPERION_WORKER_ID` | `<hostname>-<pid>` | The lease name stored on a claimed job. Two processes must not share one. |
+| `HYPERION_WORKER_ID` | `<hostname>-<pid>` | The lease name stored on a claimed job. Two processes must not share one. The hostname comes from `HOSTNAME`, then `/etc/hostname`, then the word `worker`. |
 | `HYPERION_WORKER_CONCURRENCY` | `4` | Handlers in flight at once (1–64). |
 | `HYPERION_WORKER_KINDS` | all kinds | Comma-separated subset of `eval_run`, `redteam_scan`, `online_eval`, `webhook`, `judge_calibrate`. Empty or unset means every kind. |
 | `HYPERION_WORKER_POLL_MS` | `1000` | How long to wait before claiming again when the queue is empty (10–60000). |
@@ -40,6 +48,9 @@ Names are `SCREAMING_SNAKE_CASE`, the unit is in a name that has one, and boolea
 | `HYPERION_WORKER_STOP_TIMEOUT_SECONDS` | `30` | On SIGINT or SIGTERM, how long running handlers may finish before they are aborted and their jobs returned to `queued` (1–600). |
 | `HYPERION_WORKER_RETENTION_DAYS` | `30` | Traces and spans older than this are deleted hourly. `0` keeps everything. A project's `settings.retentionDays` overrides it. |
 | `HYPERION_STRICT_EGRESS` | `false` | When `true`, target, judge and webhook calls may not reach loopback, private, CGNAT, unique-local or multicast addresses. Link-local and cloud-metadata addresses are always refused. |
+
+`hyperion worker` refuses to start without a key: it reads `HYPERION_ENCRYPTION_KEY` or the file the
+server wrote, and never invents one, because a key of its own would decrypt nothing.
 
 How many attempts a retryable job gets is not a worker setting: it is the job row's `max_attempts`
 (default 5), so a queue written by another process keeps the limit it was given.
@@ -50,6 +61,8 @@ How many attempts a retryable job gets is not a worker setting: it is the job ro
 |---|---|
 | `OPENAI_API_KEY` | Default key for an OpenAI-compatible judge or target that references `{{ secrets.OPENAI_API_KEY }}`. |
 | `ANTHROPIC_API_KEY` | Same for an Anthropic judge or target. |
+| `NO_COLOR` | Set to anything to turn off colour in the local commands' progress output. |
+| `HYPERION_TEST_DATABASE_URL` | `cargo test` only: a superuser Postgres URL the test harness creates throwaway databases on. `scripts/dev-db.sh` prints one. The binary never reads it. |
 
 A project secret of the same name takes precedence over the process environment inside the worker.
 
@@ -69,14 +82,49 @@ A project secret of the same name takes precedence over the process environment 
   prefix. `last_used_at` is written at most once a minute.
 - **Embed tokens** are HS256 JWTs signed with an embed key secret, valid for at most one hour, with
   30 seconds of clock leeway.
+- **Health** is `GET /healthz` (`200 {"status":"ok"}`, checks nothing) and `GET /readyz` (`200`
+  ready, `503 unavailable` while Postgres is unreachable). Both are unversioned and need no
+  credentials.
+- **Exit codes** are `0` success, `1` a failed gate or health check, `2` a configuration problem,
+  `3` a run, database or server failure.
 - **Telemetry** is off, and there is no setting to turn it on: Hyperion sends nothing anywhere.
 
 ## Starting a new instance
 
-1. Apply the migrations with the owner URL. The `hyperion migrate` subcommand belongs to the CLI
-   slice; until it lands, apply `migrations/*.sql` in order with `psql`. This also creates the
-   `hyperion_app` role the server switches to.
-2. Set `HYPERION_DATABASE_URL` and `HYPERION_ENCRYPTION_KEY`, then start the server (`hyperion
-   serve --with-worker` once the CLI slice lands; `hyperion_api::serve` is the entry point).
-3. Open the instance and create the first account. The first user is the instance admin and owns
-   the first organisation.
+With Docker, which is the whole product in one container:
+
+```bash
+docker compose up
+```
+
+That migrates the database, generates `/data/encryption.key` on first start, and serves the API,
+the web app and the worker. Open <http://localhost:8080> and create the first account: the first
+user is the instance admin and owns the first organisation.
+
+The compose defaults suit one machine over plain HTTP. Before anyone else can reach the
+instance, set these in a `.env` file next to `compose.yaml`:
+
+| Variable | Why |
+|---|---|
+| `POSTGRES_PASSWORD` | The default is `hyperion`. Postgres is published on `127.0.0.1` only, but the password is also the server's. |
+| `HYPERION_ENCRYPTION_KEY` | 64 hex characters (`openssl rand -hex 32`), kept somewhere other than the `/data` volume. |
+| `HYPERION_COOKIE_SECURE=true` | Behind HTTPS. The compose default is `false` so a local browser keeps the session cookie. |
+| `HYPERION_PUBLIC_URL` | The address people use, for links in reports and webhooks. |
+| `HYPERION_PORT` | The host port, if `8080` is taken. |
+
+The key file is refused if it is a symbolic link, and narrowed to mode `0600` with a warning if
+other users can read it.
+
+Without Docker, with a Postgres you already run:
+
+```bash
+export HYPERION_DATABASE_URL=postgres://hyperion:hyperion@localhost:5432/hyperion
+export HYPERION_ENCRYPTION_KEY="$(openssl rand -hex 32)"   # or let migrate create the key file
+hyperion migrate
+hyperion serve --with-worker
+```
+
+`hyperion migrate` applies `migrations/*.sql` in order and prints the schema version it reached;
+it also creates the `hyperion_app` role the server switches to. Set `HYPERION_ENCRYPTION_KEY`
+yourself in production: the generated file is only as durable as `HYPERION_DATA_DIR`, and losing it
+makes every stored secret unreadable.

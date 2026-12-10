@@ -1,8 +1,51 @@
 # Command-line tools
 
-The `hyperion` binary runs suites and gates locally, without a server. Exit codes are the same for
-every command: `0` passed, `1` the gate failed, `2` wrong usage or configuration, `3` the run could
-not finish or errored. Results go to stdout, everything else (progress and warnings) to stderr.
+The `hyperion` binary runs suites and gates locally, without a server, and runs the server itself.
+Exit codes are the same for every command: `0` passed, `1` the gate failed or the health check
+failed, `2` wrong usage or configuration, `3` the run could not finish or errored. Results go to
+stdout, everything else (progress and warnings) to stderr.
+
+## Server commands
+
+`hyperion migrate`, `hyperion serve`, `hyperion worker` and `hyperion healthcheck` read
+`docs/configuration.md`. They log one JSON object per line on stdout, filtered by `RUST_LOG`.
+
+### `hyperion migrate`
+
+Connects with `HYPERION_DATABASE_URL` (or `DATABASE_URL`), applies the migrations in `migrations/`
+in order, prints the schema version it reached and exits `0`. It creates `encryption.key` in
+`HYPERION_DATA_DIR` when no key is configured, so a deployment can migrate before it starts the
+server.
+
+```bash
+HYPERION_DATABASE_URL=postgres://hyperion:hyperion@localhost:5432/hyperion hyperion migrate
+# schema version 6
+```
+
+### `hyperion serve [--with-worker]`
+
+Migrates, binds `HYPERION_LISTEN` and serves the API. `--with-worker` also runs the job worker in
+the same process: both halves share one SIGINT/SIGTERM, and if either fails the other stops
+gracefully and the process exits non-zero. This is what the container runs.
+
+```bash
+HYPERION_DATABASE_URL=… hyperion serve --with-worker
+```
+
+### `hyperion worker`
+
+Runs only the job loop, for a deployment that keeps the worker beside the server. It reads the
+server's encryption key and refuses to start without one.
+
+### `hyperion healthcheck`
+
+`GET http://127.0.0.1:<port>/readyz` and exits `0` when it answers `200`, `1` when it does not. The
+port is `--port`, or the port of `HYPERION_LISTEN`. The container's `HEALTHCHECK` runs it, so the
+runtime image needs no curl.
+
+```bash
+hyperion healthcheck --port 8080
+```
 
 ## `hyperion eval run <SUITE>...`
 

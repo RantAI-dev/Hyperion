@@ -32,6 +32,21 @@ async fn health_and_ready_answer_without_credentials() {
 }
 
 #[tokio::test]
+async fn healthz_and_readyz_are_what_a_container_probes() {
+    let app = TestApp::new().await;
+
+    let health = app.get("/healthz", Auth::None).await;
+    assert_eq!(health.status, StatusCode::OK);
+    assert_eq!(health.json(), json!({"status": "ok"}));
+
+    let ready = app.get("/readyz", Auth::None).await;
+    assert_eq!(ready.status, StatusCode::OK);
+    assert_eq!(ready.json(), json!({"status": "ok"}));
+
+    app.shutdown().await;
+}
+
+#[tokio::test]
 async fn every_error_uses_one_body_and_echoes_the_request_id() {
     let app = TestApp::new().await;
 
