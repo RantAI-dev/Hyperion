@@ -25,6 +25,10 @@ pub enum Begin {
 /// Inserting first and re-reading makes the decision atomic: two concurrent callers cannot both
 /// be told `Reserved`, and neither can overwrite the other's row.
 ///
+/// A handler that crashed leaves its reservation behind. Once it is older than 10 minutes another
+/// request with the same body takes the row over; the conditional update holds the row lock, so a
+/// second caller re-checks `created_at` against the value the winner just wrote and waits instead.
+///
 /// # Errors
 /// A driver error.
 pub async fn begin(
@@ -47,6 +51,25 @@ pub async fn begin(
     .await?
     .is_some();
 
+    // Moving `created_at` to now starts a fresh window for the taker; without it two later
+    // callers would both find the same stale time and both take over. A different body is never a
+    // takeover: the hash condition leaves it a conflict, as it is for a live reservation.
+    let taken_over = !inserted
+        && sqlx::query(
+            "update idempotency_keys
+             set created_at = now()
+             where org_id = $1 and key = $2 and request_hash = $3
+               and response_status is null
+               and created_at < now() - interval '10 minutes'",
+        )
+        .bind(org_id)
+        .bind(key)
+        .bind(request_hash)
+        .execute(&mut *conn)
+        .await?
+        .rows_affected()
+            > 0;
+
     let stored = sqlx::query_as::<_, IdempotencyKey>(
         "select * from idempotency_keys where org_id = $1 and key = $2",
     )
@@ -61,7 +84,7 @@ pub async fn begin(
     }
     match (stored.response_status, stored.response_body) {
         (Some(status), Some(body)) => Ok(Begin::Replay { status, body }),
-        _ if inserted => Ok(Begin::Reserved),
+        _ if inserted || taken_over => Ok(Begin::Reserved),
         _ => Ok(Begin::InProgress),
     }
 }

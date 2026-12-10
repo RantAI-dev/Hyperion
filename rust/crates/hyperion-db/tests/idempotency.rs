@@ -141,3 +141,74 @@ async fn another_body_conflicts_and_an_abandoned_key_can_be_retried() {
 
     test.drop_db().await;
 }
+
+#[tokio::test]
+async fn a_crashed_reservation_is_taken_over_after_ten_minutes() {
+    let test = TestDb::new().await;
+    let (org_id, _) = seed_org(&test.db, "org").await;
+
+    // Two reservations from handlers that never finished: one is already abandoned, one is not.
+    for (key, age) in [("key-stale", "11 minutes"), ("key-fresh", "9 minutes")] {
+        let mut tx = test.db.tenant(org_id).await.unwrap();
+        sqlx::query(
+            "insert into idempotency_keys (id, org_id, key, request_hash, created_at)
+             values ($1, $2, $3, $4, now() - $5::interval)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(org_id)
+        .bind(key)
+        .bind("hash-1")
+        .bind(age)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    // The abandoned row admits exactly one new owner even when two requests arrive together.
+    let (first, second) = tokio::join!(
+        reserve(&test, org_id, "key-stale", "hash-1"),
+        reserve(&test, org_id, "key-stale", "hash-1")
+    );
+    let owned = [&first, &second]
+        .into_iter()
+        .filter(|begin| matches!(begin, Begin::Reserved))
+        .count();
+    assert_eq!(owned, 1, "two callers both took over the stale reservation");
+    assert!(
+        [&first, &second]
+            .into_iter()
+            .any(|begin| matches!(begin, Begin::InProgress)),
+        "the loser must wait on the new owner"
+    );
+
+    // The fresh reservation, and a different body on the stale key, still belong to their owner.
+    assert!(matches!(
+        reserve(&test, org_id, "key-fresh", "hash-1").await,
+        Begin::InProgress
+    ));
+    assert!(matches!(
+        reserve(&test, org_id, "key-stale", "hash-2").await,
+        Begin::Conflict
+    ));
+
+    // The new owner can finish and store its response.
+    {
+        let mut tx = test.db.tenant(org_id).await.unwrap();
+        assert!(
+            idempotency::complete(&mut tx, org_id, "key-stale", 200, &json!({ "id": "taken" }))
+                .await
+                .unwrap()
+        );
+        tx.commit().await.unwrap();
+    }
+    match reserve(&test, org_id, "key-stale", "hash-1").await {
+        Begin::Replay { status, body } => {
+            assert_eq!(status, 200);
+            assert_eq!(body, json!({ "id": "taken" }));
+        }
+        other => panic!("expected the takeover's response, got {other:?}"),
+    }
+
+    test.drop_db().await;
+}

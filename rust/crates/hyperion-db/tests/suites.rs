@@ -276,12 +276,8 @@ async fn list_includes_inherited_platform_suites() {
 
     let platform = suites::create_platform(
         db,
-        &suites::NewSuite {
-            org_id: None,
-            project_id: None,
-            target_id: None,
+        &suites::NewPlatformSuite {
             parent_suite_id: None,
-            level: "platform",
             key: "platform",
             name: "Platform",
             description: "",
@@ -294,6 +290,10 @@ async fn list_includes_inherited_platform_suites() {
     )
     .await
     .unwrap();
+    assert_eq!(platform.org_id, None);
+    assert_eq!(platform.project_id, None);
+    assert_eq!(platform.target_id, None);
+    assert_eq!(platform.level, "platform");
 
     let own = {
         let mut tx = db.tenant(org_id).await.unwrap();
@@ -339,6 +339,47 @@ async fn list_includes_inherited_platform_suites() {
         ids.contains(&platform.id),
         "the inherited platform suite is missing"
     );
+
+    test.drop_db().await;
+}
+
+#[tokio::test]
+async fn a_platform_suite_with_tenant_scope_is_refused_before_it_is_written() {
+    let test = TestDb::new().await;
+    let db = &test.db;
+    let (org_id, project_id) = seed_org(db, "org").await;
+    let defaults = SuiteDefaults::default();
+
+    let mut tx = db.tenant(org_id).await.unwrap();
+    let refused = suites::create(
+        &mut tx,
+        &suites::NewSuite {
+            org_id: Some(org_id),
+            project_id: Some(project_id),
+            target_id: None,
+            parent_suite_id: None,
+            level: "platform",
+            key: "smuggled",
+            name: "Smuggled",
+            description: "",
+            defaults: &defaults,
+            triggers: &[],
+            gate: &json!({}),
+            is_auto_attached: true,
+            source: "code",
+        },
+    )
+    .await;
+    assert!(
+        matches!(refused, Err(DbError::Invalid(_))),
+        "a platform suite carrying a tenant was accepted"
+    );
+    let stored: i64 = sqlx::query_scalar("select count(*) from suites")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(stored, 0, "the refused suite left a row behind");
+    tx.commit().await.unwrap();
 
     test.drop_db().await;
 }

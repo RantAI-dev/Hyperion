@@ -36,6 +36,40 @@ pub struct NewSuite<'a> {
     pub source: &'a str,
 }
 
+/// What a new platform suite needs. It has no org, project or target field on purpose: the owner
+/// connection bypasses RLS, so a tenant id here would write a row in another org's name.
+pub struct NewPlatformSuite<'a> {
+    pub parent_suite_id: Option<Uuid>,
+    pub key: &'a str,
+    pub name: &'a str,
+    pub description: &'a str,
+    pub defaults: &'a SuiteDefaults,
+    pub triggers: &'a [String],
+    pub gate: &'a Value,
+    pub is_auto_attached: bool,
+    pub source: &'a str,
+}
+
+impl NewPlatformSuite<'_> {
+    fn to_new_suite(&self) -> NewSuite<'_> {
+        NewSuite {
+            org_id: None,
+            project_id: None,
+            target_id: None,
+            parent_suite_id: self.parent_suite_id,
+            level: "platform",
+            key: self.key,
+            name: self.name,
+            description: self.description,
+            defaults: self.defaults,
+            triggers: self.triggers,
+            gate: self.gate,
+            is_auto_attached: self.is_auto_attached,
+            source: self.source,
+        }
+    }
+}
+
 /// Filters a suite list accepts.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SuiteFilter<'a> {
@@ -58,8 +92,9 @@ pub struct SuiteUpdate<'a> {
 ///
 /// # Errors
 /// `DbError::Conflict` when the key is taken in this scope; `NotFound` when the project or target
-/// belongs to another tenant.
+/// belongs to another tenant; `DbError::Invalid` when the level and the scope disagree.
 pub async fn create(conn: &mut PgConnection, new: &NewSuite<'_>) -> Result<Suite, DbError> {
+    check_scope(new)?;
     let suite = sqlx::query_as::<_, Suite>(
         "insert into suites
            (id, org_id, project_id, target_id, parent_suite_id, level, key, name, description,
@@ -83,6 +118,19 @@ pub async fn create(conn: &mut PgConnection, new: &NewSuite<'_>) -> Result<Suite
     .fetch_one(&mut *conn)
     .await?;
     Ok(suite)
+}
+
+/// The level and the scope must agree. Only a platform suite omits the org, and a platform suite
+/// names no tenant: the owner connection would otherwise write a row in someone else's name.
+fn check_scope(new: &NewSuite<'_>) -> Result<(), DbError> {
+    let names_a_tenant =
+        new.org_id.is_some() || new.project_id.is_some() || new.target_id.is_some();
+    match (new.level, names_a_tenant) {
+        ("platform", false) => Ok(()),
+        ("platform", true) => Err(DbError::Invalid("a platform suite names a tenant")),
+        (_, true) => Ok(()),
+        (_, false) => Err(DbError::Invalid("only a platform suite omits org_id")),
+    }
 }
 
 /// Finds a suite the tenant may read: its own, or a platform suite.
@@ -300,9 +348,9 @@ pub async fn upsert_from_spec(
 ///
 /// # Errors
 /// `DbError::Conflict` when the key is taken.
-pub async fn create_platform(db: &Db, new: &NewSuite<'_>) -> Result<Suite, DbError> {
+pub async fn create_platform(db: &Db, new: &NewPlatformSuite<'_>) -> Result<Suite, DbError> {
     let mut conn = db.admin_pool().acquire().await?;
-    create(&mut conn, new).await
+    create(&mut conn, &new.to_new_suite()).await
 }
 
 /// Creates or updates a platform suite (`org_id NULL`) from a spec through the owner connection.

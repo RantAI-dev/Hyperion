@@ -214,7 +214,7 @@ alter table jobs add constraint fk_jobs_org_project
 -- raises a foreign key violation just as a missing id does.
 
 create or replace function hyperion_check_suite_parent() returns trigger
-language plpgsql as $$
+language plpgsql set search_path = public as $$
 declare
   parent_id uuid := (to_jsonb(new) ->> TG_ARGV[0])::uuid;
   parent_org uuid;
@@ -236,7 +236,7 @@ end
 $$;
 
 create or replace function hyperion_check_case_parent() returns trigger
-language plpgsql as $$
+language plpgsql set search_path = public as $$
 declare
   parent_id uuid := (to_jsonb(new) ->> TG_ARGV[0])::uuid;
   parent_org uuid;
@@ -254,6 +254,55 @@ begin
       using errcode = 'foreign_key_violation';
   end if;
   return new;
+end
+$$;
+
+-- ---- Legacy rows the triggers would reject --------------------------------------------------
+--
+-- The composite foreign keys above fail on their own, but these references are only checked by
+-- the triggers below. A database that already holds such a row must fail here, naming the table
+-- and column, instead of coming up with a tenant able to read another tenant's parent. A platform
+-- parent (`org_id IS NULL`) stays legal wherever the triggers allow it.
+
+do $$
+declare
+  bad record;
+begin
+  select * into bad from (
+    select 'suites' as tbl, 'parent_suite_id' as col, s.id as row_id
+    from suites s join suites p on p.id = s.parent_suite_id
+    where p.org_id is not null and (s.org_id is null or s.org_id <> p.org_id)
+    union all
+    select 'cases', 'suite_id', c.id
+    from cases c join suites p on p.id = c.suite_id
+    where p.org_id is not null and (c.org_id is null or c.org_id <> p.org_id)
+    union all
+    select 'case_opt_outs', 'suite_id', o.id
+    from case_opt_outs o join suites p on p.id = o.suite_id
+    where p.org_id is not null and p.org_id <> o.org_id
+    union all
+    select 'case_opt_outs', 'case_id', o.id
+    from case_opt_outs o join cases p on p.id = o.case_id
+    where p.org_id is not null and p.org_id <> o.org_id
+    union all
+    select 'runs', 'suite_id', r.id
+    from runs r join suites p on p.id = r.suite_id
+    where p.org_id is not null and p.org_id <> r.org_id
+    union all
+    select 'feedback', 'case_id', f.id
+    from feedback f join cases p on p.id = f.case_id
+    where p.org_id is not null and p.org_id <> f.org_id
+    union all
+    select 'redteam_scans', 'suite_id', sc.id
+    from redteam_scans sc join suites p on p.id = sc.suite_id
+    where p.org_id is not null and p.org_id <> sc.org_id
+  ) bad_rows
+  limit 1;
+  if found then
+    raise exception 'row % in %.% references a parent in another org',
+      bad.row_id, bad.tbl, bad.col
+      using errcode = 'integrity_constraint_violation';
+  end if;
 end
 $$;
 

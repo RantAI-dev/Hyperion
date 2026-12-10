@@ -329,12 +329,8 @@ async fn a_tenant_still_extends_a_platform_suite() {
 
     let platform = suites::create_platform(
         db,
-        &suites::NewSuite {
-            org_id: None,
-            project_id: None,
-            target_id: None,
+        &suites::NewPlatformSuite {
             parent_suite_id: None,
-            level: "platform",
             key: "platform-smoke",
             name: "Platform smoke",
             description: "",
@@ -347,6 +343,10 @@ async fn a_tenant_still_extends_a_platform_suite() {
     )
     .await
     .unwrap();
+    assert_eq!(platform.org_id, None);
+    assert_eq!(platform.project_id, None);
+    assert_eq!(platform.target_id, None);
+    assert_eq!(platform.level, "platform");
 
     let mut tx = db.tenant(org_id).await.unwrap();
     let extended = suites::create(

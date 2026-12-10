@@ -13,6 +13,9 @@ pub enum DbError {
     /// A list cursor was not one this crate produced.
     #[error("invalid cursor")]
     InvalidCursor,
+    /// The caller asked for a row that cannot exist. The payload says which rule it broke.
+    #[error("invalid input: {0}")]
+    Invalid(&'static str),
     /// Anything the driver reported; the cause stays in the source for the log.
     #[error("database error")]
     Sqlx(#[source] sqlx::Error),

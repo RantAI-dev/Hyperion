@@ -90,3 +90,12 @@ pub(crate) async fn run_migrations(pool: &PgPool) -> Result<(), DbError> {
     sqlx::migrate!("../../../migrations").run(pool).await?;
     Ok(())
 }
+
+/// Applies the embedded migrations up to and including `version`; the test harness uses it to
+/// stop between two migrations and plant a row the next one must reject.
+pub(crate) async fn run_migrations_to(pool: &PgPool, version: i64) -> Result<(), DbError> {
+    sqlx::migrate!("../../../migrations")
+        .run_to(version, pool)
+        .await?;
+    Ok(())
+}
