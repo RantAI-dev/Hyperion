@@ -9,7 +9,7 @@ import { Mark } from "../../components/Mark";
 import { PageHead } from "../../components/Page";
 import { useToast } from "../../components/Toast";
 import { ApiError, api } from "../../lib/api";
-import { ago, pct } from "../../lib/format";
+import { ago, pct, slug } from "../../lib/format";
 import { useProjectId } from "../../lib/hooks";
 import type { Judge } from "../../lib/types";
 
@@ -155,10 +155,7 @@ function JudgeDialog({
   const [secret, setSecret] = useState(cfg.apiKeySecret ?? "OPENAI_API_KEY");
   const [baseUrl, setBaseUrl] = useState(cfg.baseUrl ?? "");
   const [isDefault, setDefault] = useState(existing?.isDefault ?? true);
-  const key = (existing?.key ?? name)
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-|-$/g, "");
+  const key = slug(existing?.key ?? name);
   const path = `/v1/projects/${projectId}/judges`;
   const save = useMutation({
     mutationFn: () => {

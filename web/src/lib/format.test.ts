@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ago, direction, ms, pct, pp, span, usd } from "./format";
+import { ago, direction, ms, pct, pp, slug, span, usd } from "./format";
 
 describe("format", () => {
   test("percentages and point deltas", () => {
@@ -44,5 +44,12 @@ describe("format", () => {
     expect(span(1440)).toBe("1 day");
     expect(span(10080)).toBe("7 days");
     expect(span(0)).toBe("0 minutes");
+  });
+
+  test("keys are lower kebab-case ASCII with accents folded", () => {
+    expect(slug("Support Bot (prod)")).toBe("support-bot-prod");
+    expect(slug("  Café — Pesanan  ")).toBe("cafe-pesanan");
+    expect(slug("!!!")).toBe("");
+    expect(slug("a".repeat(80))).toHaveLength(64);
   });
 });

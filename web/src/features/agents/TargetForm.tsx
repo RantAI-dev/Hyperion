@@ -3,6 +3,7 @@ import { Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { Field } from "../../components/Field";
 import { api } from "../../lib/api";
+import { slug } from "../../lib/format";
 import type { SecretName, Target, TargetKind } from "../../lib/types";
 
 export interface TargetDraft {
@@ -91,15 +92,6 @@ export function configFromDraft(d: TargetDraft): {
   return { config };
 }
 
-export function slugify(text: string): string {
-  return text
-    .toLowerCase()
-    .normalize("NFKD")
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 64);
-}
-
 export function TargetFields({
   draft,
   onChange,
@@ -134,7 +126,7 @@ export function TargetFields({
                 onChange({
                   ...draft,
                   name: e.target.value,
-                  key: keyTouched ? draft.key : slugify(e.target.value),
+                  key: keyTouched ? draft.key : slug(e.target.value),
                 })
               }
             />

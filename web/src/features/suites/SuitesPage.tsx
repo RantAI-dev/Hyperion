@@ -6,7 +6,7 @@ import { Empty, ErrorCallout, SkeletonRows } from "../../components/Feedback";
 import { Field } from "../../components/Field";
 import { PageHead } from "../../components/Page";
 import { ApiError, api } from "../../lib/api";
-import { ago } from "../../lib/format";
+import { ago, slug } from "../../lib/format";
 import { useProjectId } from "../../lib/hooks";
 import type { Suite, SuiteLevel, Target } from "../../lib/types";
 
@@ -189,10 +189,7 @@ export function NewSuitePage() {
                   setForm((f) => ({
                     ...f,
                     name: e.target.value,
-                    key: e.target.value
-                      .toLowerCase()
-                      .replace(/[^a-z0-9]+/g, "-")
-                      .replace(/^-|-$/g, ""),
+                    key: slug(e.target.value),
                   }))
                 }
               />

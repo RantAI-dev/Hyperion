@@ -79,3 +79,13 @@ export function truncate(text: string | null | undefined, max = 120): string {
   if (!text) return "";
   return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
 }
+
+/** A resource key from a display name: lower kebab-case ASCII, accents folded, at most 64 characters. */
+export function slug(text: string): string {
+  return text
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 64);
+}

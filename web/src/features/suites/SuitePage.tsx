@@ -10,7 +10,7 @@ import { api } from "../../lib/api";
 import { ago, truncate } from "../../lib/format";
 import { useProjectId } from "../../lib/hooks";
 import type { Case, CaseOrigin, ResolvedSuite, SuiteDetail } from "../../lib/types";
-import { describeAssertion } from "./AssertionEditor";
+import { describeAssertion } from "./assertionKinds";
 import { CaseDialog } from "./CaseDialog";
 import { RunSuiteDialog } from "./RunSuiteDialog";
 import { SuiteSettings } from "./SuiteSettings";
