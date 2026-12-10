@@ -1,0 +1,242 @@
+/* Suite and case editing: the assertion list, inline fields, disclosures. */
+
+.assertions {
+  display: grid;
+  gap: var(--s-2);
+}
+
+.assertion-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  border-top: 1px solid var(--grid-faint);
+}
+
+.assertion-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--s-3);
+  align-items: start;
+  padding: var(--s-2) 0;
+  border-bottom: 1px solid var(--grid-faint);
+}
+
+.assertion-main {
+  display: grid;
+  gap: var(--s-1);
+  min-width: 0;
+}
+
+.assertion-kind {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+.assertion-opts {
+  display: flex;
+  gap: var(--s-2);
+  align-items: center;
+  padding-top: 1.35rem;
+}
+
+.assertion-add .select {
+  max-width: 20rem;
+}
+
+.inline-field {
+  display: inline-flex;
+  gap: var(--s-1);
+  align-items: center;
+  font-size: var(--text-sm);
+  color: var(--ink-2);
+}
+
+.input.input-sm {
+  height: 1.875rem;
+  padding: 0 var(--s-2);
+  width: 5rem;
+}
+
+.inline-form .input.input-sm {
+  width: 14rem;
+}
+
+.inline-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--s-2);
+  max-width: 16rem;
+}
+
+.inline-stack {
+  display: grid;
+  gap: var(--s-2);
+}
+
+.inline-form {
+  display: inline-flex;
+  gap: var(--s-1);
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.field-label-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--s-3);
+}
+
+.disclosure > summary {
+  cursor: pointer;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--ink-2);
+  padding: var(--s-1) 0;
+}
+
+.disclosure > summary:hover {
+  color: var(--ink);
+}
+
+.disclosure[open] > summary {
+  margin-bottom: var(--s-3);
+}
+
+.fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--s-2);
+}
+
+.form-narrow {
+  max-width: 40rem;
+  margin-bottom: var(--s-6);
+}
+
+.plain-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 2px;
+  font-size: var(--text-sm);
+}
+
+.estimate {
+  font-size: var(--text-md);
+  margin: 0;
+  padding: var(--s-3);
+  background: var(--paper-sunken);
+  border-left: 2px solid var(--blue);
+  font-variant-numeric: tabular-nums;
+}
+
+.table button.row-link {
+  all: unset;
+  cursor: pointer;
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.table button.row-link:hover {
+  text-decoration: underline;
+}
+
+.table button.row-link:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.table tr[data-muted] td {
+  color: var(--ink-3);
+}
+
+@media (max-width: 40rem) {
+  .assertion-row {
+    grid-template-columns: 1fr;
+  }
+
+  .assertion-opts {
+    padding-top: 0;
+  }
+}
+
+/* Grouped checkbox lists: red-team attack kinds, delivery strategies. */
+
+.check-group {
+  display: grid;
+  gap: var(--s-2);
+  margin-bottom: var(--s-3);
+}
+
+.check-group > .tag {
+  justify-self: start;
+}
+
+.check-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr));
+  gap: var(--s-1) var(--s-4);
+}
+
+.check-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2) var(--s-4);
+}
+
+.checkbox.checkbox-block {
+  align-items: flex-start;
+  padding: var(--s-1) 0;
+}
+
+.checkbox.checkbox-block > span {
+  display: grid;
+  gap: 1px;
+  font-size: var(--text-sm);
+}
+
+.checkbox.checkbox-block input {
+  margin-top: 0.2rem;
+}
+
+.text-fail {
+  color: var(--red);
+  font-weight: 600;
+}
+
+.num-cell {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Settings: create forms under each list. */
+
+.form-title {
+  font-size: var(--text-lg);
+  font-weight: 600;
+}
+
+.select.select-sm {
+  height: 1.875rem;
+  padding-block: 0;
+  width: auto;
+}
+
+.inline-form.inline-form-start {
+  justify-content: flex-start;
+  align-items: flex-end;
+  gap: var(--s-2);
+}
+
+.inline-form-start .field {
+  min-width: 16rem;
+}
+
+pre.code.code-full {
+  max-height: none;
+}

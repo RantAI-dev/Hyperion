@@ -1,0 +1,38 @@
+import { describe, expect, test } from "bun:test";
+import { ago, direction, ms, pct, pp, usd } from "./format";
+
+describe("format", () => {
+  test("percentages and point deltas", () => {
+    expect(pct(0.9)).toBe("90%");
+    expect(pct(null)).toBe("—");
+    expect(pp(0.042)).toBe("+4.2 pp");
+    expect(pp(-0.1)).toBe("−10.0 pp");
+    expect(pp(0.0001)).toBe("±0 pp");
+  });
+
+  test("direction ignores noise", () => {
+    expect(direction(0.0001)).toBe("flat");
+    expect(direction(-0.2)).toBe("down");
+    expect(direction(0.2)).toBe("up");
+    expect(direction(null)).toBe("flat");
+  });
+
+  test("money keeps fractions of a cent", () => {
+    expect(usd(0)).toBe("$0");
+    expect(usd(1234)).toBe("$0.0012");
+    expect(usd(1_250_000)).toBe("$1.25");
+    expect(usd(250_000_000)).toBe("$250");
+  });
+
+  test("durations", () => {
+    expect(ms(840)).toBe("840 ms");
+    expect(ms(2345)).toBe("2.35 s");
+    expect(ms(125_000)).toBe("2 m 5 s");
+  });
+
+  test("relative time", () => {
+    const now = Date.parse("2026-12-10T12:00:00.000Z");
+    expect(ago("2026-12-10T11:59:50.000Z", now)).toBe("just now");
+    expect(ago("2026-12-10T11:00:00.000Z", now)).toBe("1 hour ago");
+  });
+});

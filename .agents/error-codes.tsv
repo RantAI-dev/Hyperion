@@ -12,6 +12,7 @@
 #   @emit ts src/contracts/error-codes.ts
 #   @emit rust rust/crates/api/src/error_codes.rs
 @emit rust rust/crates/hyperion-api/src/error_codes.rs
+@emit ts web/src/lib/error-codes.ts
 # A published API that already returns a status outside the standard table names it here:
 #   @allow-status 422
 invalid_request	400	The request is not valid.

@@ -1,0 +1,98 @@
+import type { Id, Instant } from "./identity";
+
+// ---- Suites ---------------------------------------------------------------------------------------
+
+export type Assertion = {
+  type: string;
+  metric?: string;
+  threshold?: number;
+  negate?: boolean;
+} & Record<string, unknown>;
+
+export interface ChatMessage {
+  role: "system" | "user" | "assistant" | "tool";
+  content: string;
+}
+
+export interface CaseSpec {
+  key: string;
+  description?: string | null;
+  input: string | ChatMessage[];
+  vars?: Record<string, unknown>;
+  expected?: string | null;
+  context?: string[];
+  assert?: Assertion[];
+  tags?: string[];
+  policy?: "default" | "required";
+  trials?: number | null;
+  sourceTraceId?: string | null;
+}
+
+export interface GateSpec {
+  minPassRate?: number | null;
+  maxRegressions?: number | null;
+  requireRequiredCases?: boolean;
+  maxCostMicroUsd?: number | null;
+  maxLatencyP95Ms?: number | null;
+  minMetrics?: Record<string, number>;
+}
+
+export type SuiteLevel = "platform" | "org" | "agent";
+
+export interface Suite {
+  id: Id;
+  orgId: Id | null;
+  projectId: Id | null;
+  targetId: Id | null;
+  parentSuiteId: Id | null;
+  level: SuiteLevel;
+  key: string;
+  name: string;
+  description: string;
+  defaults: Record<string, unknown>;
+  triggers: string[];
+  gate: GateSpec;
+  isAutoAttached: boolean;
+  source: "ui" | "code";
+  revision: number;
+  isArchived: boolean;
+  caseCount: number;
+  createdAt: Instant;
+  updatedAt: Instant;
+}
+
+export interface Case {
+  id: Id;
+  suiteId: Id;
+  key: string;
+  spec: CaseSpec;
+  policy: "default" | "required";
+  position: number;
+  sourceTraceId: string | null;
+  isArchived: boolean;
+  createdAt: Instant;
+  updatedAt: Instant;
+}
+
+/** Where a case in the resolved suite comes from; returned by `GET …/suites/{id}/resolved`. */
+export interface CaseOrigin {
+  caseId: Id;
+  caseKey: string;
+  suiteId: Id;
+  suiteKey: string;
+  suiteName: string;
+  level: SuiteLevel;
+  policy: "default" | "required";
+  isOptedOut: boolean;
+  optOutReason: string | null;
+}
+
+export interface ResolvedSuite {
+  spec: { cases: CaseSpec[] } & Record<string, unknown>;
+  origins: CaseOrigin[];
+}
+
+export interface SuiteDetail extends Suite {
+  cases: Case[];
+  parentChain: { id: Id; key: string; name: string; level: SuiteLevel }[];
+}

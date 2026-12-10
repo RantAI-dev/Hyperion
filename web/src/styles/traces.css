@@ -1,0 +1,225 @@
+/* Traces: the span waterfall, the step detail, and a conversation read as a transcript. */
+
+.facts.facts-inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--s-1) var(--s-2);
+  margin-bottom: var(--s-5);
+  padding-bottom: var(--s-4);
+  border-bottom: 1px solid var(--grid-faint);
+}
+
+.facts-inline dd {
+  margin-right: var(--s-4);
+}
+
+.split-trace {
+  grid-template-columns: minmax(0, 1.25fr) minmax(20rem, 1fr);
+  margin-bottom: var(--s-6);
+}
+
+.waterfall {
+  display: grid;
+  border: 1px solid var(--grid);
+  border-radius: var(--radius);
+  background: var(--paper-raised);
+  overflow: hidden;
+}
+
+.waterfall-axis {
+  display: flex;
+  justify-content: space-between;
+  margin-left: 42%;
+  margin-right: 4.5rem;
+  padding: var(--s-1) 0;
+  font-family: var(--font-data);
+  font-size: var(--text-xs);
+  color: var(--ink-3);
+  border-bottom: 1px solid var(--grid-faint);
+}
+
+.waterfall-row {
+  all: unset;
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: 42% minmax(0, 1fr) 4.5rem;
+  align-items: center;
+  min-height: 2rem;
+  padding: 0 var(--s-2);
+  border-bottom: 1px solid var(--grid-faint);
+  cursor: pointer;
+  font-size: var(--text-sm);
+}
+
+.waterfall-row:last-child {
+  border-bottom: 0;
+}
+
+.waterfall-row:hover {
+  background: var(--paper-sunken);
+}
+
+.waterfall-row[aria-pressed="true"] {
+  background: var(--blue-tint);
+  box-shadow: inset 2px 0 0 var(--blue);
+}
+
+.waterfall-row:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.waterfall-name {
+  display: flex;
+  gap: var(--s-2);
+  align-items: baseline;
+  min-width: 0;
+}
+
+.waterfall-kind {
+  flex: none;
+  font-size: var(--text-xs);
+  color: var(--ink-3);
+  width: 4.5rem;
+}
+
+.waterfall-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.waterfall-track {
+  position: relative;
+  height: 0.625rem;
+  margin: 0 var(--s-2);
+  background-image: linear-gradient(to right, var(--grid-faint) 1px, transparent 1px);
+  background-size: 25% 100%;
+}
+
+.waterfall-bar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: var(--blue);
+  border-radius: 1px;
+}
+
+.waterfall-row[data-status="error"] .waterfall-bar {
+  background: var(--red);
+}
+
+.waterfall-row[data-status="error"] .waterfall-label {
+  color: var(--red);
+}
+
+.waterfall-ms {
+  text-align: right;
+  font-family: var(--font-data);
+  font-size: var(--text-xs);
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.span-detail {
+  display: grid;
+  gap: var(--s-4);
+  position: sticky;
+  top: var(--s-4);
+}
+
+.span-head h2 {
+  font-size: var(--text-lg);
+  overflow-wrap: anywhere;
+}
+
+.span-head p {
+  font-size: var(--text-sm);
+  margin-top: var(--s-1);
+}
+
+.io {
+  display: grid;
+  gap: var(--s-1);
+}
+
+.io h3 {
+  font-size: var(--text-sm);
+  color: var(--ink-2);
+  font-weight: 600;
+}
+
+.feedback-list li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: var(--s-2);
+  align-items: baseline;
+  padding: var(--s-1) 0;
+}
+
+.transcript {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--s-4);
+  max-width: 48rem;
+}
+
+.turn {
+  display: grid;
+  gap: var(--s-2);
+}
+
+.turn-msg {
+  display: grid;
+  gap: var(--s-1);
+  padding: var(--s-3) var(--s-4);
+  border-left: 2px solid var(--grid);
+}
+
+.turn-msg[data-role="assistant"] {
+  border-left-color: var(--blue);
+  background: var(--paper-raised);
+}
+
+.turn-msg p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.turn-role {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+.turn-meta {
+  display: flex;
+  gap: var(--s-3);
+  align-items: baseline;
+  font-size: var(--text-xs);
+  color: var(--ink-3);
+}
+
+@media (max-width: 64rem) {
+  .split-trace {
+    grid-template-columns: 1fr;
+  }
+
+  .span-detail {
+    position: static;
+  }
+}
+
+@media (max-width: 40rem) {
+  .waterfall-row {
+    grid-template-columns: minmax(0, 1fr) 4rem;
+  }
+
+  .waterfall-track,
+  .waterfall-axis {
+    display: none;
+  }
+}

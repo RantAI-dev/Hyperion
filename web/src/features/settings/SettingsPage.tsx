@@ -1,0 +1,70 @@
+import { useState } from "react";
+import { useTopbar } from "../../app/Shell";
+import { ErrorCallout, SkeletonRows } from "../../components/Feedback";
+import { PageHead } from "../../components/Page";
+import { useProjectId } from "../../lib/hooks";
+import { useMe, useProject } from "../../lib/session";
+import { ApiKeys } from "./ApiKeys";
+import { Embedding } from "./Embedding";
+import { Members } from "./Members";
+import { ProjectForm } from "./ProjectForm";
+import { Secrets } from "./Secrets";
+
+type Tab = "project" | "keys" | "secrets" | "members" | "embed";
+
+const TABS: [Tab, string][] = [
+  ["project", "Project"],
+  ["keys", "API keys"],
+  ["secrets", "Secrets"],
+  ["members", "Members"],
+  ["embed", "Embedding"],
+];
+
+export function SettingsPage() {
+  const projectId = useProjectId();
+  const [tab, setTab] = useState<Tab>("project");
+  const me = useMe();
+  const project = useProject(projectId);
+  useTopbar([{ label: "Settings" }]);
+  if (project.isPending || me.isPending) return <SkeletonRows rows={8} />;
+  if (project.isError)
+    return <ErrorCallout error={project.error} retry={() => project.refetch()} />;
+  if (me.isError || !me.data) return <ErrorCallout error={me.error} retry={() => me.refetch()} />;
+  const p = project.data;
+  const role = me.data.orgs.find((o) => o.org.id === p.orgId)?.role;
+  const isAdmin = role === "owner" || role === "admin";
+  return (
+    <>
+      <PageHead
+        title="Settings"
+        description={`${p.name}, in ${me.data.orgs.find((o) => o.org.id === p.orgId)?.org.name ?? "your organisation"}.`}
+      />
+      <div className="tabs" role="tablist">
+        {TABS.map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            className="tab"
+            aria-selected={tab === id}
+            onClick={() => setTab(id)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      {!isAdmin && tab !== "members" ? (
+        <p className="muted">
+          Only owners and admins can change these settings. You can still read them.
+        </p>
+      ) : null}
+      {tab === "project" ? <ProjectForm project={p} /> : null}
+      {tab === "keys" ? <ApiKeys projectId={p.id} /> : null}
+      {tab === "secrets" ? <Secrets projectId={p.id} /> : null}
+      {tab === "members" ? (
+        <Members orgId={p.orgId} myUserId={me.data.user.id} canManage={isAdmin} />
+      ) : null}
+      {tab === "embed" ? <Embedding orgId={p.orgId} projectId={p.id} /> : null}
+    </>
+  );
+}

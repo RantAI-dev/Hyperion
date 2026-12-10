@@ -1,0 +1,138 @@
+/* Library and review: prompt history and diff, the review workspace. */
+
+pre.code.diff {
+  padding-inline: 0;
+}
+
+.diff-line {
+  display: block;
+  padding-inline: var(--s-4);
+}
+
+.diff-line[data-kind="added"] {
+  background: var(--green-tint);
+  color: var(--green);
+}
+
+.diff-line[data-kind="removed"] {
+  background: var(--red-tint);
+  color: var(--red);
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in oklch, var(--red) 40%, transparent);
+}
+
+.version-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  border-top: 1px solid var(--grid-faint);
+}
+
+.version-list li {
+  display: grid;
+  gap: var(--s-1);
+  padding: var(--s-3) 0;
+  border-bottom: 1px solid var(--grid-faint);
+  font-size: var(--text-sm);
+}
+
+.version-line {
+  display: flex;
+  gap: var(--s-2);
+  align-items: baseline;
+  flex-wrap: wrap;
+}
+
+.version-actions {
+  display: flex;
+  gap: var(--s-1);
+}
+
+.review {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(18rem, 1fr);
+  gap: var(--s-6);
+  align-items: start;
+}
+
+.review-exchange {
+  display: grid;
+  gap: var(--s-3);
+}
+
+.review-form {
+  position: sticky;
+  top: var(--s-4);
+}
+
+.review-note {
+  margin-top: var(--s-5);
+}
+
+.segmented {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-1);
+}
+
+.segment {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.25rem;
+  padding: 0 var(--s-3);
+  border: 1px solid var(--grid);
+  border-radius: var(--radius);
+  background: var(--paper-raised);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.segment:hover {
+  border-color: var(--ink-3);
+}
+
+.segment[data-checked="true"] {
+  border-color: var(--blue);
+  background: var(--blue-tint);
+  color: var(--blue-strong);
+  font-weight: 600;
+}
+
+.segment input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+}
+
+.segment:has(input:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.question-row {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(8rem, 1fr) auto;
+  gap: var(--s-2);
+  align-items: center;
+}
+
+.question-row:has(> :nth-child(4)) {
+  grid-template-columns: minmax(0, 2fr) minmax(8rem, 1fr) minmax(0, 1.5fr) auto;
+}
+
+@media (max-width: 56rem) {
+  .review {
+    grid-template-columns: 1fr;
+  }
+
+  .review-form {
+    position: static;
+  }
+
+  .question-row,
+  .question-row:has(> :nth-child(4)) {
+    grid-template-columns: 1fr auto;
+  }
+}

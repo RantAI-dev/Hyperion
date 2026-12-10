@@ -1,0 +1,211 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import { useTopbar } from "../../app/Shell";
+import { Empty, ErrorCallout, SkeletonRows } from "../../components/Feedback";
+import { Mark } from "../../components/Mark";
+import { PageHead, Section } from "../../components/Page";
+import { useToast } from "../../components/Toast";
+import { api } from "../../lib/api";
+import { ago, when } from "../../lib/format";
+import { usePaged, useProjectId } from "../../lib/hooks";
+import type { Alert, Slo } from "../../lib/types";
+import { indicatorOf } from "./indicators";
+import { SloDialog } from "./SloDialog";
+import { Webhooks } from "./Webhooks";
+
+type Tab = "slos" | "alerts" | "webhooks";
+
+export function MonitorsPage() {
+  const projectId = useProjectId();
+  const [tab, setTab] = useState<Tab>("slos");
+  useTopbar([{ label: "Monitors" }]);
+  return (
+    <>
+      <PageHead
+        title="Monitors"
+        description="Objectives on production traffic. When one is missed for its window, an alert fires and every webhook subscribed to it is called."
+      />
+      <div className="tabs" role="tablist">
+        {(
+          [
+            ["slos", "Objectives"],
+            ["alerts", "Alerts"],
+            ["webhooks", "Webhooks"],
+          ] as const
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            className="tab"
+            aria-selected={tab === id}
+            onClick={() => setTab(id)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      {tab === "slos" ? <Slos projectId={projectId} /> : null}
+      {tab === "alerts" ? <Alerts projectId={projectId} /> : null}
+      {tab === "webhooks" ? <Webhooks projectId={projectId} /> : null}
+    </>
+  );
+}
+
+const STATE: Record<Slo["state"], { tone: "pass" | "fail" | "idle"; label: string }> = {
+  ok: { tone: "pass", label: "Met" },
+  breached: { tone: "fail", label: "Missed" },
+  no_data: { tone: "idle", label: "No data" },
+};
+
+function Slos({ projectId }: { projectId: string }) {
+  const client = useQueryClient();
+  const toast = useToast();
+  const [editing, setEditing] = useState<Slo | "new" | null>(null);
+  const path = `/v1/projects/${projectId}/slos`;
+  const slos = useQuery({
+    queryKey: ["slos", projectId],
+    queryFn: () => api.get<{ data: Slo[] }>(path),
+    refetchInterval: 60_000,
+  });
+  const toggle = useMutation({
+    mutationFn: (s: Slo) => api.patch(`${path}/${s.id}`, { isEnabled: !s.isEnabled }),
+    onSuccess: (_, s) => {
+      client.invalidateQueries({ queryKey: ["slos", projectId] });
+      toast(s.isEnabled ? "Objective paused" : "Objective resumed");
+    },
+  });
+  const newButton = (
+    <button type="button" className="btn btn-primary" onClick={() => setEditing("new")}>
+      New objective
+    </button>
+  );
+  return (
+    <>
+      {slos.isPending ? (
+        <SkeletonRows rows={4} />
+      ) : slos.isError ? (
+        <ErrorCallout error={slos.error} retry={() => slos.refetch()} />
+      ) : slos.data.data.length === 0 ? (
+        <Empty title="No objectives yet" action={newButton}>
+          For example: p95 latency under 4 seconds over the last hour, or fewer than 10% thumbs-down
+          answers over a day.
+        </Empty>
+      ) : (
+        <Section title="Objectives" actions={newButton}>
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Objective</th>
+                  <th>Target</th>
+                  <th className="num">Now</th>
+                  <th>State</th>
+                  <th>Checked</th>
+                  <th>
+                    <span className="visually-hidden">Actions</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {slos.data.data.map((s) => {
+                  const ind = indicatorOf(s.indicator);
+                  const state = STATE[s.state];
+                  return (
+                    <tr key={s.id} data-muted={s.isEnabled ? undefined : true}>
+                      <td>
+                        <button type="button" className="row-link" onClick={() => setEditing(s)}>
+                          {s.name}
+                        </button>
+                        <div className="faint">
+                          {ind.label}, over {s.windowMinutes} minutes
+                        </div>
+                      </td>
+                      <td className="num-cell">
+                        {s.comparator === "lte" ? "at most" : "at least"} {ind.format(s.objective)}
+                      </td>
+                      <td className="num">{ind.format(s.lastValue)}</td>
+                      <td>
+                        {s.isEnabled ? (
+                          <Mark tone={state.tone}>{state.label}</Mark>
+                        ) : (
+                          <span className="faint">Paused</span>
+                        )}
+                      </td>
+                      <td className="faint">
+                        {s.lastEvaluatedAt ? ago(s.lastEvaluatedAt) : "Not yet"}
+                      </td>
+                      <td className="num">
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-ghost"
+                          disabled={toggle.isPending}
+                          onClick={() => toggle.mutate(s)}
+                        >
+                          {s.isEnabled ? "Pause" : "Resume"}
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          {toggle.error ? <ErrorCallout error={toggle.error} /> : null}
+        </Section>
+      )}
+      {editing ? (
+        <SloDialog
+          projectId={projectId}
+          existing={editing === "new" ? null : editing}
+          onClose={() => setEditing(null)}
+        />
+      ) : null}
+    </>
+  );
+}
+
+function Alerts({ projectId }: { projectId: string }) {
+  const alerts = usePaged<Alert>(["alerts", projectId], `/v1/projects/${projectId}/alerts`);
+  if (alerts.isPending) return <SkeletonRows rows={6} />;
+  if (alerts.isError) return <ErrorCallout error={alerts.error} retry={() => alerts.refetch()} />;
+  if (alerts.rows.length === 0) {
+    return (
+      <Empty title="No alerts">
+        Nothing has missed its objective. Alerts appear here when one does.
+      </Empty>
+    );
+  }
+  return (
+    <div className="table-wrap">
+      <table className="table">
+        <thead>
+          <tr>
+            <th>Objective</th>
+            <th>State</th>
+            <th className="num">Value</th>
+            <th>Fired</th>
+            <th>Resolved</th>
+          </tr>
+        </thead>
+        <tbody>
+          {alerts.rows.map((a) => (
+            <tr key={a.id}>
+              <td>{a.slo.name}</td>
+              <td>
+                {a.state === "firing" ? (
+                  <Mark tone="fail">Firing</Mark>
+                ) : (
+                  <Mark tone="pass">Resolved</Mark>
+                )}
+              </td>
+              <td className="num">{a.value === null ? "–" : a.value.toLocaleString()}</td>
+              <td>{when(a.firedAt)}</td>
+              <td className="faint">{a.resolvedAt ? when(a.resolvedAt) : "Still firing"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}

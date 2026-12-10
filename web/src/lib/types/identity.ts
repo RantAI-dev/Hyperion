@@ -1,0 +1,87 @@
+// Wire types of the REST API (docs/api.md). Field names match the server exactly.
+import type { RunStatus } from "./runs";
+
+export type Id = string;
+export type Instant = string;
+
+export interface Page<T> {
+  data: T[];
+  nextCursor: string | null;
+}
+
+export interface User {
+  id: Id;
+  email: string;
+  name: string;
+  isInstanceAdmin: boolean;
+  createdAt: Instant;
+}
+
+export type Role = "owner" | "admin" | "member" | "viewer";
+
+export interface Org {
+  id: Id;
+  slug: string;
+  name: string;
+  externalId: string | null;
+  createdAt: Instant;
+  updatedAt: Instant;
+}
+
+export interface Me {
+  user: User;
+  orgs: { org: Org; role: Role }[];
+}
+
+export interface ProjectSettings {
+  retentionDays: number | null;
+  redaction: { kinds: string[] };
+  budgetMicroUsdPerMonth: number | null;
+}
+
+export interface Project {
+  id: Id;
+  orgId: Id;
+  slug: string;
+  name: string;
+  externalId: string | null;
+  settings: Partial<ProjectSettings>;
+  createdAt: Instant;
+  updatedAt: Instant;
+}
+
+export interface Member {
+  userId: Id;
+  email: string;
+  name: string;
+  role: Role;
+  createdAt: Instant;
+}
+
+export type Scope = "ingest" | "read" | "write" | "admin";
+
+export interface ApiKey {
+  id: Id;
+  orgId: Id;
+  projectId: Id | null;
+  name: string;
+  prefix: string;
+  scopes: Scope[];
+  lastUsedAt: Instant | null;
+  revokedAt: Instant | null;
+  createdAt: Instant;
+}
+
+export interface EmbedKey {
+  id: Id;
+  orgId: Id;
+  name: string;
+  revokedAt: Instant | null;
+  createdAt: Instant;
+}
+
+export interface SecretName {
+  name: string;
+  createdAt: Instant;
+  updatedAt: Instant;
+}

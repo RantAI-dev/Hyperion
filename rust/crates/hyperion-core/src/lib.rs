@@ -1,16 +1,33 @@
 //! Pure domain of Hyperion: the suite format, assertions, scores, run summaries, comparison and
 //! gate rules. No I/O lives here; every other crate depends on this one.
 
+pub mod aggregate;
 pub mod assertion;
+pub mod compare;
+pub mod gate;
+pub mod inherit;
 pub mod money;
 pub mod output;
+pub mod redteam;
+pub mod render;
+pub mod rules;
 pub mod run;
 pub mod score;
+pub mod stats;
 pub mod suite;
 
+pub use aggregate::{case_outcome, summarize, trial_passed};
 pub use assertion::{Assertion, AssertionKind, MetricFamily};
+pub use compare::{CaseChange, CaseComparison, ComparisonReport, compare};
+pub use gate::{GateReason, GateReasonCode, GateResult, GateSpec, evaluate_gate};
+pub use inherit::{CaseOrigin, InheritError, ResolvedSuite, resolve};
 pub use money::MicroUsd;
 pub use output::{Message, Role, TargetOutput, TokenUsage, ToolCall};
+pub use render::{RenderError, render_case};
+pub use rules::{
+    PiiMatch, RuleContext, detect_language, detect_pii, evaluate_rule, extract_json, redact_pii,
+};
 pub use run::{CaseOutcome, RunStatus, RunSummary, TrialResult};
 pub use score::{Score, ScoreSource};
+pub use stats::{mean, percentile, wilson_interval};
 pub use suite::{CaseInput, CasePolicy, CaseSpec, SuiteDefaults, SuiteSpec, TriggerKind};

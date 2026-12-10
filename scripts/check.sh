@@ -36,7 +36,12 @@ rust_full() {
   (cd rust && cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace); }
 rust_fast() { (cd rust && cargo fmt --check); }
 
-PARTS=(rust)
+# TypeScript: the web app and the packages share one bun workspace, one lint config, one type check.
+ts_paths='^web/|^packages/|^package\.json$|^bun\.lock$|^biome\.json$|^scripts/[^/]+\.ts$'
+ts_full() { bun install --frozen-lockfile --silent && bun run typecheck && bun run lint && bun run boundaries && bun run test; }
+ts_fast() { bunx biome check --staged --no-errors-on-unmatched; }
+
+PARTS=(rust ts)
 
 # A changed file here can affect every part, so --changed runs all of them.
 ALL_PATHS='^scripts/|^\.github/|^\.agents/|^\.githooks/|^\.env\.example$|(^|/)Dockerfile|^compose|^migrations/'

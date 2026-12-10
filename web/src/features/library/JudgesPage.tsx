@@ -1,0 +1,293 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
+import { useState } from "react";
+import { useTopbar } from "../../app/Shell";
+import { Dialog } from "../../components/Dialog";
+import { Empty, ErrorCallout, SkeletonRows } from "../../components/Feedback";
+import { Field } from "../../components/Field";
+import { Mark } from "../../components/Mark";
+import { PageHead } from "../../components/Page";
+import { useToast } from "../../components/Toast";
+import { ApiError, api } from "../../lib/api";
+import { ago, pct } from "../../lib/format";
+import { useProjectId } from "../../lib/hooks";
+import type { Judge } from "../../lib/types";
+
+/** Cohen's kappa bands (Landis and Koch): below 0.6 a judge disagrees with people too often to gate on. */
+function agreementTone(kappa: number | null): "pass" | "warn" | "fail" | "idle" {
+  if (kappa === null) return "idle";
+  if (kappa >= 0.8) return "pass";
+  if (kappa >= 0.6) return "warn";
+  return "fail";
+}
+
+export function JudgesPage() {
+  const projectId = useProjectId();
+  const client = useQueryClient();
+  const toast = useToast();
+  const [editing, setEditing] = useState<Judge | "new" | null>(null);
+  useTopbar([{ label: "Judges" }]);
+  const path = `/v1/projects/${projectId}/judges`;
+  const judges = useQuery({
+    queryKey: ["judges", projectId],
+    queryFn: () => api.get<{ data: Judge[] }>(path),
+  });
+  const calibrate = useMutation({
+    mutationFn: (id: string) => api.post(`${path}/${id}/calibrate`),
+    onSuccess: () => {
+      toast("Calibration started. Agreement updates when it finishes.");
+      client.invalidateQueries({ queryKey: ["judges", projectId] });
+    },
+  });
+  const newButton = (
+    <button type="button" className="btn btn-primary" onClick={() => setEditing("new")}>
+      New judge
+    </button>
+  );
+  return (
+    <>
+      <PageHead
+        title="Judges"
+        description="The models that score rubric, faithfulness and other judged checks. Calibrate a judge against answers people labelled in Review before you trust it to block a release."
+        actions={newButton}
+      />
+      {judges.isPending ? (
+        <SkeletonRows rows={4} />
+      ) : judges.isError ? (
+        <ErrorCallout error={judges.error} retry={() => judges.refetch()} />
+      ) : judges.data.data.length === 0 ? (
+        <Empty title="No judges yet" action={newButton}>
+          Judged checks need one. Add the model API key under{" "}
+          <Link to={`/p/${projectId}/settings`}>Settings, Secrets</Link> first.
+        </Empty>
+      ) : (
+        <div className="table-wrap">
+          <table className="table">
+            <thead>
+              <tr>
+                <th>Judge</th>
+                <th>Model</th>
+                <th className="num">Agreement</th>
+                <th className="num">Kappa</th>
+                <th>Calibrated</th>
+                <th>
+                  <span className="visually-hidden">Actions</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {judges.data.data.map((j) => (
+                <tr key={j.id}>
+                  <td>
+                    <button type="button" className="row-link" onClick={() => setEditing(j)}>
+                      {j.name}
+                    </button>
+                    {j.isDefault ? <span className="faint"> (default)</span> : null}
+                  </td>
+                  <td className="data">
+                    {j.provider}/{j.model}
+                  </td>
+                  <td className="num">{j.agreement ? pct(j.agreement.accuracy) : "–"}</td>
+                  <td className="num">
+                    {j.agreement ? (
+                      <Mark tone={agreementTone(j.agreement.cohenKappa)}>
+                        {j.agreement.cohenKappa === null
+                          ? "n/a"
+                          : j.agreement.cohenKappa.toFixed(2)}
+                      </Mark>
+                    ) : (
+                      "–"
+                    )}
+                  </td>
+                  <td className="faint">
+                    {j.agreement
+                      ? `${ago(j.agreement.computedAt)}, ${j.agreement.n} items`
+                      : "Never"}
+                  </td>
+                  <td className="num">
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost"
+                      disabled={calibrate.isPending}
+                      onClick={() => calibrate.mutate(j.id)}
+                    >
+                      Calibrate
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {calibrate.error ? <ErrorCallout error={calibrate.error} /> : null}
+      {editing ? (
+        <JudgeDialog
+          projectId={projectId}
+          existing={editing === "new" ? null : editing}
+          onClose={() => setEditing(null)}
+        />
+      ) : null}
+    </>
+  );
+}
+
+const MODELS: Record<Judge["provider"], string> = {
+  openai: "gpt-5-mini",
+  anthropic: "claude-haiku-5-5",
+};
+
+function JudgeDialog({
+  projectId,
+  existing,
+  onClose,
+}: {
+  projectId: string;
+  existing: Judge | null;
+  onClose: () => void;
+}) {
+  const client = useQueryClient();
+  const toast = useToast();
+  const cfg = (existing?.config ?? {}) as { apiKeySecret?: string; baseUrl?: string };
+  const [name, setName] = useState(existing?.name ?? "");
+  const [provider, setProvider] = useState<Judge["provider"]>(existing?.provider ?? "openai");
+  const [model, setModel] = useState(existing?.model ?? MODELS.openai);
+  const [secret, setSecret] = useState(cfg.apiKeySecret ?? "OPENAI_API_KEY");
+  const [baseUrl, setBaseUrl] = useState(cfg.baseUrl ?? "");
+  const [isDefault, setDefault] = useState(existing?.isDefault ?? true);
+  const key = (existing?.key ?? name)
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "");
+  const path = `/v1/projects/${projectId}/judges`;
+  const save = useMutation({
+    mutationFn: () => {
+      const body = {
+        key,
+        name,
+        provider,
+        model,
+        isDefault,
+        config: { apiKeySecret: secret, ...(baseUrl ? { baseUrl } : {}) },
+      };
+      return existing
+        ? api.patch<Judge>(`${path}/${existing.id}`, body)
+        : api.post<Judge>(path, body);
+    },
+    onSuccess: () => {
+      client.invalidateQueries({ queryKey: ["judges", projectId] });
+      toast(existing ? "Judge saved" : "Judge added");
+      onClose();
+    },
+  });
+  const err = save.error instanceof ApiError ? save.error : null;
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      title={existing ? existing.name : "New judge"}
+      footer={
+        <>
+          <button type="button" className="btn btn-ghost" onClick={onClose}>
+            Cancel
+          </button>
+          <button
+            type="submit"
+            form="judge-form"
+            className="btn btn-primary"
+            disabled={!key || !model || save.isPending}
+            data-loading={save.isPending}
+          >
+            {existing ? "Save judge" : "Add judge"}
+          </button>
+        </>
+      }
+    >
+      <form
+        id="judge-form"
+        className="form-grid"
+        onSubmit={(e) => {
+          e.preventDefault();
+          save.mutate();
+        }}
+      >
+        {save.error && !(err && err.fieldErrors.length > 0) ? (
+          <ErrorCallout error={save.error} />
+        ) : null}
+        <Field label="Name" error={err?.fieldError("name") ?? err?.fieldError("key")}>
+          {(p) => (
+            <input
+              {...p}
+              className="input"
+              placeholder="Default judge"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+            />
+          )}
+        </Field>
+        <div className="form-row">
+          <Field label="Provider">
+            {(p) => (
+              <select
+                {...p}
+                className="select"
+                value={provider}
+                onChange={(e) => {
+                  const next = e.target.value as Judge["provider"];
+                  setProvider(next);
+                  setModel(MODELS[next]);
+                  setSecret(next === "openai" ? "OPENAI_API_KEY" : "ANTHROPIC_API_KEY");
+                }}
+              >
+                <option value="openai">OpenAI or compatible</option>
+                <option value="anthropic">Anthropic</option>
+              </select>
+            )}
+          </Field>
+          <Field label="Model" error={err?.fieldError("model")}>
+            {(p) => (
+              <input
+                {...p}
+                className="input data"
+                value={model}
+                onChange={(e) => setModel(e.target.value)}
+              />
+            )}
+          </Field>
+        </div>
+        <div className="form-row">
+          <Field label="API key secret" hint="The name of a secret in Settings.">
+            {(p) => (
+              <input
+                {...p}
+                className="input data"
+                value={secret}
+                onChange={(e) => setSecret(e.target.value.toUpperCase())}
+              />
+            )}
+          </Field>
+          <Field label="Base URL" hint="Only for OpenAI-compatible servers, such as a local model.">
+            {(p) => (
+              <input
+                {...p}
+                className="input data"
+                type="url"
+                placeholder="https://api.openai.com/v1"
+                value={baseUrl}
+                onChange={(e) => setBaseUrl(e.target.value)}
+              />
+            )}
+          </Field>
+        </div>
+        <label className="checkbox">
+          <input
+            type="checkbox"
+            checked={isDefault}
+            onChange={(e) => setDefault(e.target.checked)}
+          />
+          Use for every suite that does not name a judge
+        </label>
+      </form>
+    </Dialog>
+  );
+}
