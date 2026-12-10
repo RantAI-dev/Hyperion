@@ -1,0 +1,187 @@
+/* Playground and replay: a request on the left, the agent's answer on the right. */
+
+.playground {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+  gap: var(--s-6);
+  align-items: start;
+}
+
+@media (max-width: 64rem) {
+  .playground {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.turns {
+  display: grid;
+  gap: var(--s-2);
+}
+
+.turn-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--s-2);
+}
+
+.turn {
+  display: grid;
+  grid-template-columns: 6.5rem minmax(0, 1fr) auto;
+  gap: var(--s-2);
+  align-items: start;
+}
+
+.turn .textarea {
+  resize: vertical;
+}
+
+.turn-actions,
+.run-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+}
+
+.var-rows {
+  display: grid;
+  gap: var(--s-2);
+  margin-block: var(--s-2);
+}
+
+.var-row {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: var(--s-2);
+}
+
+.playground-answer {
+  display: grid;
+  gap: var(--s-4);
+  min-width: 0;
+}
+
+.answer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-3);
+}
+
+.answer-head h2 {
+  font-size: var(--text-lg);
+  margin: 0;
+}
+
+.answer {
+  display: grid;
+  align-content: start;
+  gap: var(--s-3);
+  min-width: 0;
+}
+
+.answer-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-1) var(--s-4);
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.answer-meta strong {
+  color: var(--ink);
+}
+
+/* The answer is prose a customer would read, so it keeps the reading face and a readable measure. */
+.answer-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-width: 72ch;
+  padding: var(--s-4);
+  background: var(--paper-raised);
+  border: 1px solid var(--grid-faint);
+  border-radius: var(--radius);
+  line-height: 1.6;
+}
+
+.answer-waiting {
+  margin: 0;
+  padding: var(--s-5) var(--s-4);
+  background: var(--paper-sunken);
+  border-radius: var(--radius);
+  color: var(--ink-2);
+}
+
+.tool-calls {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--s-3);
+}
+
+.tool-calls li {
+  display: grid;
+  gap: var(--s-1);
+}
+
+.context-list li {
+  padding-block: var(--s-2);
+  border-bottom: 1px solid var(--grid-faint);
+  line-height: 1.5;
+}
+
+.earlier h3 {
+  font-size: var(--text-sm);
+  color: var(--ink-2);
+  margin: 0 0 var(--s-2);
+}
+
+.earlier-item {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  padding: var(--s-2) var(--s-3);
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.earlier-item:hover {
+  background: var(--paper-sunken);
+}
+
+.earlier-item:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.earlier-item[aria-current="true"] {
+  background: var(--blue-tint);
+}
+
+/* Replay: the recorded answer and the replayed one, side by side. */
+.replay-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: var(--s-4);
+}
+
+@media (max-width: 52rem) {
+  .replay-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+dialog.dialog[data-size="wide"] {
+  width: min(64rem, calc(100vw - 2rem));
+}

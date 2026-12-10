@@ -10,6 +10,7 @@ import "./styles/components.css";
 import "./styles/editors.css";
 import "./styles/traces.css";
 import "./styles/library.css";
+import "./styles/playground.css";
 
 try {
   const theme = localStorage.getItem("hyperion.theme");
