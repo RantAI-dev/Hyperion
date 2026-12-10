@@ -14,15 +14,44 @@ Names are `SCREAMING_SNAKE_CASE`, the unit is in a name that has one, and boolea
 | `HYPERION_DATABASE_URL` | — (required) | Postgres URL the server connects with. It opens an owner pool for migrations and an app pool that `SET ROLE hyperion_app`, so row-level security applies to every request. The role exists once the migrations have run. |
 | `HYPERION_LISTEN` | `0.0.0.0:8080` | The `host:port` to bind. `127.0.0.1:8080` keeps the server on the loopback interface; `0.0.0.0:8080` accepts traffic on every interface. |
 | `HYPERION_PUBLIC_URL` | — (unset) | The URL people reach this instance at, such as `https://hyperion.example.com`. Must start with `http://` or `https://`. Reserved for absolute links in responses and emails; the current routes do not yet build any. |
-| `HYPERION_ENCRYPTION_KEY` | — (required) | Base64 of exactly 32 bytes (standard or URL-safe alphabet, padding optional), for example `openssl rand -base64 32`. AES-256-GCM encrypts project secrets and embed key secrets with it. The server refuses to start without it and never prints it. |
+| `HYPERION_ENCRYPTION_KEY` | — (required) | Base64 of exactly 32 bytes (standard or URL-safe alphabet, padding optional), for example `openssl rand -base64 32`. AES-256-GCM encrypts project secrets, embed key secrets and webhook secrets with it. The server refuses to start without it and never prints it. The worker reads the same key, or `HYPERION_DATA_DIR/encryption.key`. |
+| `HYPERION_DATA_DIR` | `./.hyperion` | Where generated local state (the encryption key, the response cache) lives. |
 | `HYPERION_OPEN_SIGNUP` | `false` | `true` lets anyone create an account. `false` allows only the first account on an empty instance; everyone else needs an invitation (`POST /v1/orgs/{orgId}/members`) or the closed-instance error. |
 | `HYPERION_COOKIE_SECURE` | `true` | Adds `Secure` to the `hyperion_session` cookie. Keep it `true` behind HTTPS; set `false` only for local development over plain HTTP, where the browser would otherwise drop the cookie. |
 | `HYPERION_TRUST_PROXY` | `false` | `true` makes the login throttle read the client address from the first `X-Forwarded-For` entry. Set it only behind a proxy that overwrites that header; otherwise a caller chooses its own address. `false` uses the socket address. |
 | `HYPERION_WEB_DIR` | — (unset) | Directory holding the built web app (`web/dist`). Served at `/`, with `index.html` as the fallback for client-side routes that are not under `/v1` or `/otlp`. Unset means the server serves no web app and unknown paths answer the JSON `404`. |
 | `HYPERION_EMBED_DIR` | — (unset) | Directory holding the built embed bundle (`packages/embed/dist`). `GET /embed/hyperion.js` serves `hyperion.js` from it with `Cache-Control: public, max-age=300` and an ETag. Unset means that route is a JSON `404`. |
 | `HYPERION_MAX_BODY_BYTES` | `10485760` (10 MiB) | Largest accepted request body, in bytes, across every route. A larger body is `413 payload_too_large`. Accepts `1` to `1073741824`. |
+| `HYPERION_MAX_PAYLOAD_BYTES` | `65536` | Longest stored input or output text per trace or span. |
 | `HYPERION_ALLOW_INSECURE_WEBHOOKS` | `false` | `true` lets a webhook use `http://` as well as `https://`. Keep it `false` on an instance reachable from the internet: a signing secret would travel in clear text. |
 | `HYPERION_ALLOW_PRIVATE_NETWORKS` | `false` | `true` lets a target, judge or playground call, and a webhook or judge base URL, resolve to a private, loopback or link-local address, including the names `localhost`, `*.localhost`, `*.local` and `*.internal`. Keep it `false` for hosted instances; a self-hosted instance whose agents live on its own network sets it. Metadata and link-local addresses stay blocked either way. |
+
+## Worker
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `HYPERION_DATABASE_URL` | — (required) | The same Postgres URL, read through `DATABASE_URL` when unset. |
+| `HYPERION_WORKER_ID` | `<hostname>-<pid>` | The lease name stored on a claimed job. Two processes must not share one. |
+| `HYPERION_WORKER_CONCURRENCY` | `4` | Handlers in flight at once (1–64). |
+| `HYPERION_WORKER_KINDS` | all kinds | Comma-separated subset of `eval_run`, `redteam_scan`, `online_eval`, `webhook`, `judge_calibrate`. Empty or unset means every kind. |
+| `HYPERION_WORKER_POLL_MS` | `1000` | How long to wait before claiming again when the queue is empty (10–60000). |
+| `HYPERION_WORKER_STALE_SECONDS` | `300` | A running job whose lease is older than this is requeued (30–86400). It must be more than twice `HYPERION_WORKER_HEARTBEAT_SECONDS`, or a live job is requeued while it runs. |
+| `HYPERION_WORKER_HEARTBEAT_SECONDS` | `30` | How often a running job extends its lease (5–3600). |
+| `HYPERION_WORKER_STOP_TIMEOUT_SECONDS` | `30` | On SIGINT or SIGTERM, how long running handlers may finish before they are aborted and their jobs returned to `queued` (1–600). |
+| `HYPERION_WORKER_RETENTION_DAYS` | `30` | Traces and spans older than this are deleted hourly. `0` keeps everything. A project's `settings.retentionDays` overrides it. |
+| `HYPERION_STRICT_EGRESS` | `false` | When `true`, target, judge and webhook calls may not reach loopback, private, CGNAT, unique-local or multicast addresses. Link-local and cloud-metadata addresses are always refused. |
+
+How many attempts a retryable job gets is not a worker setting: it is the job row's `max_attempts`
+(default 5), so a queue written by another process keeps the limit it was given.
+
+## Judges and local CLI runs
+
+| Variable | Meaning |
+|---|---|
+| `OPENAI_API_KEY` | Default key for an OpenAI-compatible judge or target that references `{{ secrets.OPENAI_API_KEY }}`. |
+| `ANTHROPIC_API_KEY` | Same for an Anthropic judge or target. |
+
+A project secret of the same name takes precedence over the process environment inside the worker.
 
 ## Behaviour that does not have a variable
 
@@ -40,6 +69,7 @@ Names are `SCREAMING_SNAKE_CASE`, the unit is in a name that has one, and boolea
   prefix. `last_used_at` is written at most once a minute.
 - **Embed tokens** are HS256 JWTs signed with an embed key secret, valid for at most one hour, with
   30 seconds of clock leeway.
+- **Telemetry** is off, and there is no setting to turn it on: Hyperion sends nothing anywhere.
 
 ## Starting a new instance
 

@@ -1567,7 +1567,9 @@ dependencies = [
 name = "hyperion-worker"
 version = "0.1.0"
 dependencies = [
+ "aes-gcm",
  "async-trait",
+ "base64 0.22.1",
  "chrono",
  "futures",
  "hex",
@@ -1579,10 +1581,13 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "sqlx",
+ "tempfile",
  "thiserror",
  "tokio",
  "tracing",
  "uuid",
+ "wiremock",
 ]
 
 [[package]]

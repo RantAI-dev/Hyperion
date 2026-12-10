@@ -6,6 +6,8 @@ pub mod library;
 pub mod monitor;
 pub mod ops;
 pub mod project;
+pub mod redteam;
 pub mod run;
 pub mod suite;
 pub mod target;
+pub mod trace;

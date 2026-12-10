@@ -303,3 +303,49 @@ async fn a_platform_parent_is_still_legal() {
 
     test.drop_db().await;
 }
+
+/// 0006 creates a unique index on online scores. A database that already wrote the same metric
+/// twice for one evaluator and trace must not make the migration fail: it keeps the earliest row,
+/// then the index exists and the duplicates are gone.
+#[tokio::test]
+async fn migration_0006_deduplicates_online_scores_before_the_unique_index() {
+    let test = UnmigratedDb::new().await;
+    test.migrate_to(2).await.unwrap();
+    let fixture = seed(&test.pool).await;
+    let evaluator = Uuid::now_v7();
+    let earliest = Uuid::now_v7();
+    let latest = Uuid::now_v7();
+    for (id, created_at) in [(earliest, "now() - interval '1 hour'"), (latest, "now()")] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "insert into scores
+               (id, org_id, project_id, trace_id, metric, value, is_passed, source,
+                online_evaluator_id, created_at)
+             values ($1, $2, $3, 'trace-one', 'quality', 0.5, true, 'rule', $4, {created_at})"
+        )))
+        .bind(id)
+        .bind(fixture.org_b)
+        .bind(fixture.project_b)
+        .bind(evaluator)
+        .execute(&test.pool)
+        .await
+        .unwrap();
+    }
+
+    test.migrate_to(6).await.unwrap();
+
+    let kept: Vec<Uuid> = sqlx::query_scalar("select id from scores where trace_id = 'trace-one'")
+        .fetch_all(&test.pool)
+        .await
+        .unwrap();
+    assert_eq!(kept, vec![earliest], "the earliest row survives the dedupe");
+    let index: i64 = sqlx::query_scalar(
+        "select count(*) from pg_indexes
+         where indexname = 'uq_scores_online_evaluator_trace_metric'",
+    )
+    .fetch_one(&test.pool)
+    .await
+    .unwrap();
+    assert_eq!(index, 1, "0006 created its unique index");
+
+    test.drop_db().await;
+}

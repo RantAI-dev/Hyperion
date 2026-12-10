@@ -81,6 +81,8 @@ pub struct ScoreRecord {
     pub judge_id: Option<Uuid>,
     pub user_id: Option<Uuid>,
     pub online_evaluator_id: Option<Uuid>,
+    /// What the judge call cost, in micro-USD; 0 for a rule or a human.
+    pub cost_micro_usd: i64,
     #[serde(serialize_with = "crate::time::serialize")]
     pub created_at: DateTime<Utc>,
     #[serde(serialize_with = "crate::time::serialize")]

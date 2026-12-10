@@ -171,6 +171,7 @@ Embed token claims: `{ "iss": "<embedKeyId>", "org": "<orgId>", "project": "<pro
   `online_pass_rate` (share of online-evaluator scores that passed), `online_metric:<metric>` (mean of one score, where
   `<metric>` matches `^[a-z0-9][a-z0-9_.:-]{0,63}$`). `PATCH …/slos/{id}` keeps the target when `targetId` is absent and
   clears it with `"targetId": null`.
+  A window with no data sets the SLO's state to `no_data` and does not resolve a firing alert; only `ok` resolves one.
   `GET …/alerts` (`state`) paged, newest first, each with `slo: {id, name}`. Webhook body `{url, eventTypes, isEnabled}`;
   `POST …/webhooks` returns `201 {webhook, secret}` (signing secret shown once).
   A webhook `url` must be https (`http://` only with `HYPERION_ALLOW_INSECURE_WEBHOOKS=true`) and public: loopback,
@@ -246,3 +247,5 @@ Server rules for embed-token requests:
 
 `run.completed`, `run.regressed`, `slo.breached`, `slo.recovered`, `redteam.finding_found`, `feedback.received`,
 body `{id, type, occurredAt, tenantId, data}` with `X-Hyperion-Signature: t=<unix>,v1=<hex HMAC-SHA256 of "t.body">`.
+`run.completed` is sent for every terminal run — `succeeded`, `failed` or `cancelled` — with `data.status`.
+One delivery attempt per retry carries the event's original `occurredAt`; it is fixed when the event is emitted.

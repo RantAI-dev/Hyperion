@@ -1,4 +1,5 @@
-//! Rows of the monitoring tables: service-level objectives, their alerts, and webhooks.
+//! Rows of the monitoring tables: service-level objectives, their alerts, webhooks, and the online
+//! evaluator configuration the worker reads. Judges and calibration items are library rows.
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::Value;
@@ -12,6 +13,8 @@ pub struct Slo {
     pub project_id: Uuid,
     pub target_id: Option<Uuid>,
     pub name: String,
+    /// `error_rate`, `negative_feedback_rate`, `latency_p95_ms`, `cost_per_trace_micro_usd`,
+    /// `online_pass_rate`, or `online_metric:<metric>`.
     pub indicator: String,
     pub comparator: String,
     pub objective: f64,
@@ -63,7 +66,8 @@ pub struct Webhook {
     pub org_id: Uuid,
     pub project_id: Uuid,
     pub url: String,
-    /// AES-256-GCM `nonce || ciphertext`; never leaves the server.
+    /// AES-256-GCM `nonce || ciphertext`; never leaves the server, so it is never serialized.
+    #[serde(skip_serializing)]
     pub secret_ciphertext: Vec<u8>,
     pub event_types: Vec<String>,
     pub is_enabled: bool,
@@ -84,6 +88,26 @@ pub struct WebhookDelivery {
     pub attempts: i32,
     pub response_status: Option<i32>,
     pub next_attempt_at: Option<DateTime<Utc>>,
+    /// How long the last attempt took, in milliseconds.
+    pub latency_ms: Option<i32>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OnlineEvaluator {
+    pub id: Uuid,
+    pub org_id: Uuid,
+    pub project_id: Uuid,
+    pub name: String,
+    pub assertion: Value,
+    /// Share of matching traces to score, `0.0..=1.0`.
+    pub sample_rate: f64,
+    /// `{ targetKey?, environment?, tags? }`.
+    pub filter: Value,
+    pub judge_id: Option<Uuid>,
+    pub is_enabled: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
