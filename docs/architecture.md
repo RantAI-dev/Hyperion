@@ -15,7 +15,7 @@ This file records the decisions. `docs/roadmap.md` records the order of work and
 | Metadata store | Postgres 16+, row-level security on every tenant table | Isolation enforced in the database, not only in handlers. |
 | Trace store | Postgres behind a `TraceStore` trait first ("small mode" is the default); ClickHouse adapter later | Ship the loop first; the trait keeps the ClickHouse path open without a second code path in handlers. |
 | Queue | Postgres `jobs` table with `FOR UPDATE SKIP LOCKED` | No Kafka or Redis dependency. |
-| Object store | Not in v0. Large payloads are capped and truncated at ingest (`HYPERION_MAX_PAYLOAD_BYTES`). S3 later. | Fewer moving parts. |
+| Object store | Not in v0. Large payloads are truncated at ingest: 64 KiB per message text and 8 KiB per attribute (`hyperion-ingest` `Limits`). S3 later. | Fewer moving parts. |
 | Web | React 19 + Vite + TanStack Router + TanStack Query, plain CSS with design tokens | Fast, typed routing; tokens are shared with the embed components. |
 | Embed | Framework-agnostic custom elements (Lit), themed with CSS custom properties, fed by the same REST API | Works inside any host design system. |
 | Judges | Any OpenAI-compatible or Anthropic endpoint, configured per project; responses cached by content hash | No lock-in; self-hosters can point at a local model. |
