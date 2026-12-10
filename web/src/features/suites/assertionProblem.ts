@@ -1,0 +1,25 @@
+import type { Assertion } from "../../lib/types";
+import { kindOf } from "./AssertionEditor";
+
+/**
+ * What a person must fix before the server will accept this assertion, or null.
+ * Mirrors `validate_kind_shape` in hyperion-core, so the dialog says it before a 422 does.
+ */
+export function assertionProblem(a: Assertion): string | null {
+  const kind = kindOf(a.type);
+  if (!kind) return null;
+  const blankList = (v: unknown) => !Array.isArray(v) || v.length === 0;
+  switch (kind.param) {
+    case "values":
+      return blankList(a.values) ? `${kind.label}: add at least one value.` : null;
+    case "names":
+      return blankList(a.names) ? `${kind.label}: add at least one tool name.` : null;
+    case "tool":
+    case "toolArgs":
+      return typeof a.name === "string" && a.name.trim() ? null : `${kind.label}: name the tool.`;
+    case "max":
+      return typeof a.max === "number" && a.max >= 0 ? null : `${kind.label}: enter a limit.`;
+    default:
+      return null;
+  }
+}

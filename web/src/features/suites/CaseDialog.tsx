@@ -7,6 +7,7 @@ import { useToast } from "../../components/Toast";
 import { ApiError, api } from "../../lib/api";
 import type { Case, CaseSpec, ChatMessage } from "../../lib/types";
 import { AssertionEditor } from "./AssertionEditor";
+import { assertionProblem } from "./assertionProblem";
 
 interface Draft {
   key: string;
@@ -53,6 +54,10 @@ function specOf(d: Draft): { spec: CaseSpec; error: string | null } {
         error: "The conversation is not valid JSON.",
       };
     }
+  }
+  for (const a of d.assert ?? []) {
+    const problem = assertionProblem(a);
+    if (problem) return { spec: { key: d.key, input }, error: problem };
   }
   const spec: CaseSpec = {
     key: d.key,
