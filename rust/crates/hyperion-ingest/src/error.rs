@@ -10,6 +10,13 @@ pub enum IngestError {
     Protobuf(#[source] prost::DecodeError),
     #[error("the body is not a valid OTLP JSON trace export")]
     Json(#[source] serde_json::Error),
+    /// The body is bigger than [`Limits::max_body_bytes`](crate::Limits::max_body_bytes), measured
+    /// after decompression.
+    #[error("the body is larger than the ingest limit")]
+    BodyTooLarge,
+    /// The body parsed but contained no resource spans, so there is nothing to store.
+    #[error("the body contains no resource spans")]
+    Empty,
 }
 
 /// Why one span was dropped while the rest of the request was kept. Wire value is lower
@@ -23,8 +30,12 @@ pub enum RejectReason {
     InvalidSpanId,
     /// The span ended before it started.
     EndBeforeStart,
+    /// The start or end unix-nanosecond timestamp was zero, which OTLP uses for "unset".
+    MissingTimestamp,
     /// A unix-nanosecond timestamp outside the range a date can represent.
     InvalidTime,
     /// The request carried more spans than [`Limits::max_spans`](crate::Limits::max_spans).
     TooManySpans,
+    /// Another span in the same request already used this `(traceId, spanId)`; the first is kept.
+    Duplicate,
 }

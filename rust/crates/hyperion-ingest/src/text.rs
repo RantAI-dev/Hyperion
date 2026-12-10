@@ -8,7 +8,7 @@
 use opentelemetry_proto::tonic::trace::v1::span::Event;
 use serde_json::Value;
 
-use crate::value::{attributes_map, text_of};
+use crate::value::{DEPTH_MARKER, MAX_DEPTH, attributes_map, text_of};
 
 /// The text of the last message a role wrote, from a value that is a messages array, a
 /// `{ "messages": [...] }` document, one message object, a JSON string of any of those, or plain
@@ -26,7 +26,7 @@ pub(crate) fn message_text(raw: &Value, role: &str) -> Option<String> {
         },
         other => other,
     };
-    messages_text(value, role)
+    messages_text(value, role, 0)
 }
 
 /// The text of the last event named `gen_ai.user.message` (OpenTelemetry's older events), or of
@@ -58,17 +58,20 @@ pub(crate) fn choice_event_text(events: &[Event]) -> Option<String> {
         .or_else(|| attributes.get("content").and_then(text_of))
 }
 
-fn messages_text(value: &Value, role: &str) -> Option<String> {
+fn messages_text(value: &Value, role: &str, depth: usize) -> Option<String> {
+    if depth >= MAX_DEPTH {
+        return Some(DEPTH_MARKER.to_owned());
+    }
     if let Value::Array(messages) = value {
-        return best_message(messages, role);
+        return best_message(messages, role, depth + 1);
     }
     if let Value::Object(map) = value {
         if !has_message_shape(map)
             && let Some(messages) = map.get("messages").and_then(Value::as_array)
         {
-            return best_message(messages, role);
+            return best_message(messages, role, depth + 1);
         }
-        return message_content(value);
+        return message_content(value, depth + 1);
     }
     text_of(value)
 }
@@ -77,13 +80,13 @@ fn has_message_shape(map: &serde_json::Map<String, Value>) -> bool {
     map.contains_key("role") || map.contains_key("content") || map.contains_key("parts")
 }
 
-fn best_message(messages: &[Value], role: &str) -> Option<String> {
+fn best_message(messages: &[Value], role: &str, depth: usize) -> Option<String> {
     messages
         .iter()
         .rev()
         .find(|message| role_matches(message, role))
         .or_else(|| messages.last())
-        .and_then(message_content)
+        .and_then(|message| message_content(message, depth))
 }
 
 fn role_matches(message: &Value, role: &str) -> bool {
@@ -96,7 +99,10 @@ fn role_matches(message: &Value, role: &str) -> bool {
         || (role == "user" && written == "human")
 }
 
-fn message_content(message: &Value) -> Option<String> {
+fn message_content(message: &Value, depth: usize) -> Option<String> {
+    if depth >= MAX_DEPTH {
+        return Some(DEPTH_MARKER.to_owned());
+    }
     if let Value::String(text) = message {
         return Some(text.clone());
     }
@@ -104,12 +110,12 @@ fn message_content(message: &Value) -> Option<String> {
         return text_of(message);
     }
     if let Some(parts) = message.get("parts").and_then(Value::as_array) {
-        return join_parts(parts);
+        return join_parts(parts, depth + 1);
     }
     match message.get("content") {
         Some(Value::String(text)) => Some(text.clone()),
-        Some(Value::Array(parts)) => join_parts(parts),
-        Some(other) => message_content(other),
+        Some(Value::Array(parts)) => join_parts(parts, depth + 1),
+        Some(other) => message_content(other, depth + 1),
         None => message
             .get("text")
             .and_then(Value::as_str)
@@ -117,8 +123,11 @@ fn message_content(message: &Value) -> Option<String> {
     }
 }
 
-fn join_parts(parts: &[Value]) -> Option<String> {
-    let texts: Vec<String> = parts.iter().filter_map(part_text).collect();
+fn join_parts(parts: &[Value], depth: usize) -> Option<String> {
+    let texts: Vec<String> = parts
+        .iter()
+        .filter_map(|part| part_text(part, depth))
+        .collect();
     if texts.is_empty() {
         None
     } else {
@@ -126,7 +135,7 @@ fn join_parts(parts: &[Value]) -> Option<String> {
     }
 }
 
-fn part_text(part: &Value) -> Option<String> {
+fn part_text(part: &Value, depth: usize) -> Option<String> {
     match part {
         Value::String(text) => Some(text.clone()),
         Value::Object(map) => {
@@ -135,7 +144,7 @@ fn part_text(part: &Value) -> Option<String> {
             }
             match map.get("content") {
                 Some(Value::String(text)) => Some(text.clone()),
-                Some(other) => message_content(other),
+                Some(other) => message_content(other, depth + 1),
                 None => None,
             }
         }

@@ -15,8 +15,12 @@ use crate::limits::Limits;
 use crate::mapping;
 use crate::model::{Batch, Rejection, SpanKind, SpanRow, SpanStatus, TraceDelta};
 use crate::time::{format, from_unix_nanos};
+use crate::totals::{Totals, totals_for};
 use crate::truncate::truncate;
 use crate::value::{attributes_map, truncate_strings};
+
+/// The attribute key that reports how many span attributes a limit dropped.
+const DROPPED_ATTRIBUTES: &str = "hyperion.dropped_attributes";
 
 /// One accepted span, with the parts of it only a [`TraceDelta`] needs.
 struct ParsedSpan {
@@ -31,7 +35,7 @@ struct ParsedSpan {
     has_error: bool,
 }
 
-/// Validates every span in `request`, maps the accepted ones, and sums them into one delta per
+/// Validates every span in `request`, maps the accepted ones, and folds them into one delta per
 /// trace. A span that fails validation is dropped and reported in `rejected`; the rest of the
 /// request is kept, because one broken span in a batch must not lose the others.
 #[must_use]
@@ -39,14 +43,22 @@ pub fn normalise(request: &ExportTraceServiceRequest, limits: &Limits, cost: &dy
     let mut accepted: Vec<ParsedSpan> = Vec::new();
     let mut rejected: Vec<Rejection> = Vec::new();
     let mut seen = 0usize;
+    let mut seen_ids: BTreeSet<(String, String)> = BTreeSet::new();
 
     for resource_spans in &request.resource_spans {
-        let resource = resource_attributes(resource_spans);
+        let resource = resource_attributes(resource_spans, limits.max_key_bytes);
         for scope_spans in &resource_spans.scope_spans {
             for span in &scope_spans.spans {
                 seen += 1;
                 if seen > limits.max_spans {
                     rejected.push(rejection(span, RejectReason::TooManySpans));
+                    continue;
+                }
+                if let (Some(trace_id), Some(span_id)) =
+                    (hex_id(&span.trace_id), hex_id(&span.span_id))
+                    && !seen_ids.insert((trace_id, span_id))
+                {
+                    rejected.push(rejection(span, RejectReason::Duplicate));
                     continue;
                 }
                 match parsed_span(span, &resource, limits, cost) {
@@ -66,12 +78,17 @@ pub fn normalise(request: &ExportTraceServiceRequest, limits: &Limits, cost: &dy
     }
 }
 
-fn resource_attributes(resource_spans: &ResourceSpans) -> BTreeMap<String, Value> {
-    resource_spans
+fn resource_attributes(
+    resource_spans: &ResourceSpans,
+    max_key_bytes: usize,
+) -> BTreeMap<String, Value> {
+    let mut attributes = resource_spans
         .resource
         .as_ref()
         .map(|resource| attributes_map(&resource.attributes))
-        .unwrap_or_default()
+        .unwrap_or_default();
+    attributes.retain(|key, _| key.len() <= max_key_bytes);
+    attributes
 }
 
 fn rejection(span: &Span, reason: RejectReason) -> Rejection {
@@ -104,13 +121,34 @@ fn parsed_span(
     if !valid_id(&span.span_id, 8) {
         return Err(RejectReason::InvalidSpanId);
     }
+    // OTLP says zero means "unset", so a zero is not 1970 and has no place in a time column.
+    if span.start_time_unix_nano == 0 || span.end_time_unix_nano == 0 {
+        return Err(RejectReason::MissingTimestamp);
+    }
     let started_at = from_unix_nanos(span.start_time_unix_nano).ok_or(RejectReason::InvalidTime)?;
     let ended_at = from_unix_nanos(span.end_time_unix_nano).ok_or(RejectReason::InvalidTime)?;
     if ended_at < started_at {
         return Err(RejectReason::EndBeforeStart);
     }
 
-    let span_attributes = attributes_map(&span.attributes);
+    let mut span_attributes = attributes_map(&span.attributes);
+    let mut dropped_attributes = 0usize;
+    span_attributes.retain(|key, _| {
+        let keep = key.len() <= limits.max_key_bytes;
+        if !keep {
+            dropped_attributes += 1;
+        }
+        keep
+    });
+    if span_attributes.len() > limits.max_attributes_per_span {
+        let excess = span_attributes.len() - limits.max_attributes_per_span;
+        dropped_attributes += excess;
+        // The map is sorted, so the surviving keys do not depend on the order the producer sent.
+        span_attributes = span_attributes
+            .into_iter()
+            .take(limits.max_attributes_per_span)
+            .collect();
+    }
     let mapper = Mapper::new(&span_attributes, resource);
 
     // Attribute-derived column values are capped like any other attribute; prompt and completion
@@ -127,16 +165,20 @@ fn parsed_span(
     let output =
         mapping::output(&mapper, &span.events).map(|text| truncate(&text, limits.max_text_bytes));
 
-    // Pricing sees the model string as the producer sent it, not the stored, capped copy.
-    let cost_micro_usd = mapping::cost_micro_usd(&mapper).unwrap_or_else(|| {
-        priced(
-            cost,
-            provider.as_deref(),
-            model.as_deref(),
-            tokens_input,
-            tokens_output,
-        )
-    });
+    // Pricing sees the model string as the producer sent it, not the stored, capped copy. A
+    // negative price is not a credit; it is treated as no price at all.
+    let cost_micro_usd = mapping::cost_micro_usd(&mapper)
+        .or_else(|| {
+            priced(
+                cost,
+                provider.as_deref(),
+                model.as_deref(),
+                tokens_input,
+                tokens_output,
+            )
+        })
+        .filter(|cost| *cost >= 0)
+        .unwrap_or(0);
     let stored_model = model.map(capped);
     let stored_provider = provider.map(capped);
 
@@ -176,7 +218,12 @@ fn parsed_span(
         tokens_input: tokens_input.unwrap_or(0),
         tokens_output: tokens_output.unwrap_or(0),
         cost_micro_usd,
-        attributes: remaining_attributes(&span_attributes, resource, limits.max_attribute_bytes),
+        attributes: remaining_attributes(
+            &span_attributes,
+            resource,
+            limits.max_attribute_bytes,
+            dropped_attributes,
+        ),
         events: event_rows(&span.events, limits),
         started_at,
         ended_at: Some(ended_at),
@@ -202,9 +249,9 @@ fn priced(
     model: Option<&str>,
     tokens_input: Option<i64>,
     tokens_output: Option<i64>,
-) -> i64 {
+) -> Option<i64> {
     let (Some(model), Some(_)) = (model, tokens_input.or(tokens_output)) else {
-        return 0;
+        return None;
     };
     cost.cost_micro_usd(
         provider,
@@ -212,7 +259,6 @@ fn priced(
         tokens_input.unwrap_or(0),
         tokens_output.unwrap_or(0),
     )
-    .unwrap_or(0)
 }
 
 fn kind_of(kind: i32) -> SpanKind {
@@ -246,6 +292,7 @@ fn remaining_attributes(
     span: &BTreeMap<String, Value>,
     resource: &BTreeMap<String, Value>,
     max_bytes: usize,
+    dropped: usize,
 ) -> Value {
     let mut map = Map::new();
     for (key, value) in span {
@@ -259,11 +306,19 @@ fn remaining_attributes(
     if !resource.is_empty() {
         let mut nested = Map::new();
         for (key, value) in resource {
+            // A resource key that fills a column is not repeated in the JSON either; otherwise
+            // the column and the attribute would disagree after the API rewrites one of them.
+            if mapping::is_mapped_key(key) {
+                continue;
+            }
             let mut value = value.clone();
             truncate_strings(&mut value, max_bytes);
             nested.insert(key.clone(), value);
         }
         map.insert("resource".to_owned(), Value::Object(nested));
+    }
+    if dropped > 0 {
+        map.insert(DROPPED_ATTRIBUTES.to_owned(), Value::from(dropped));
     }
     Value::Object(map)
 }
@@ -271,9 +326,13 @@ fn remaining_attributes(
 fn event_rows(events: &[span::Event], limits: &Limits) -> Value {
     let rows = events
         .iter()
+        .take(limits.max_events_per_span)
         .map(|event| {
             let mut attributes = Map::new();
             for (key, mut value) in attributes_map(&event.attributes) {
+                if key.len() > limits.max_key_bytes {
+                    continue;
+                }
                 truncate_strings(&mut value, limits.max_attribute_bytes);
                 attributes.insert(key, value);
             }
@@ -294,10 +353,6 @@ fn event_rows(events: &[span::Event], limits: &Limits) -> Value {
 }
 
 fn trace_deltas(accepted: &[ParsedSpan]) -> Vec<TraceDelta> {
-    let span_ids: BTreeSet<&str> = accepted
-        .iter()
-        .map(|parsed| parsed.row.span_id.as_str())
-        .collect();
     let mut by_trace: BTreeMap<&str, Vec<&ParsedSpan>> = BTreeMap::new();
     for parsed in accepted {
         by_trace
@@ -307,15 +362,32 @@ fn trace_deltas(accepted: &[ParsedSpan]) -> Vec<TraceDelta> {
     }
     by_trace
         .into_iter()
-        .map(|(trace_id, spans)| delta(trace_id, &spans, &span_ids))
+        .map(|(trace_id, spans)| {
+            // The parent set is per trace: a span id in another trace must not hide this trace's
+            // topmost span.
+            let trace_span_ids: BTreeSet<&str> = spans
+                .iter()
+                .map(|parsed| parsed.row.span_id.as_str())
+                .collect();
+            let rows: Vec<&SpanRow> = spans.iter().map(|parsed| &parsed.row).collect();
+            delta(trace_id, &spans, &trace_span_ids, totals_for(&rows))
+        })
         .collect()
 }
 
-fn delta(trace_id: &str, spans: &[&ParsedSpan], span_ids: &BTreeSet<&str>) -> TraceDelta {
+fn delta(
+    trace_id: &str,
+    spans: &[&ParsedSpan],
+    span_ids: &BTreeSet<&str>,
+    totals: Totals,
+) -> TraceDelta {
     let Some(first) = spans.first() else {
         return empty_delta(trace_id);
     };
-    let root = root_span(spans, span_ids);
+    // Root fields come only from a span with an empty parent id. The context root may fall back
+    // to the topmost span so a child-only request still carries its session and environment.
+    let root = root_fields(spans);
+    let context = root.or_else(|| root_span(spans, span_ids));
 
     let mut tags: Vec<String> = Vec::new();
     for parsed in spans {
@@ -333,36 +405,26 @@ fn delta(trace_id: &str, spans: &[&ParsedSpan], span_ids: &BTreeSet<&str>) -> Tr
         .unwrap_or(first.row.started_at);
     let ended_at = spans.iter().filter_map(|parsed| parsed.row.ended_at).max();
 
-    let tokens_input = spans.iter().fold(0i64, |sum, parsed| {
-        sum.saturating_add(parsed.row.tokens_input)
-    });
-    let tokens_output = spans.iter().fold(0i64, |sum, parsed| {
-        sum.saturating_add(parsed.row.tokens_output)
-    });
-    let cost_micro_usd = spans.iter().fold(0i64, |sum, parsed| {
-        sum.saturating_add(parsed.row.cost_micro_usd)
-    });
-
     TraceDelta {
         trace_id: trace_id.to_owned(),
-        is_root: root.is_some(),
+        has_root_span: root.is_some(),
         name: root
             .map(|parsed| parsed.row.name.clone())
             .filter(|name| !name.is_empty()),
         input: root.and_then(|parsed| parsed.row.input.clone()),
         output: root.and_then(|parsed| parsed.row.output.clone()),
         model: root.and_then(|parsed| parsed.row.model.clone()),
-        session_id: pick(root, spans, |parsed| parsed.session_id.clone()),
-        external_user_id: pick(root, spans, |parsed| parsed.external_user_id.clone()),
-        target_key: pick(root, spans, |parsed| parsed.target_key.clone()),
-        target_version: pick(root, spans, |parsed| parsed.target_version),
-        environment: pick(root, spans, |parsed| parsed.environment.clone()),
+        session_id: pick(context, spans, |parsed| parsed.session_id.clone()),
+        external_user_id: pick(context, spans, |parsed| parsed.external_user_id.clone()),
+        target_key: pick(context, spans, |parsed| parsed.target_key.clone()),
+        target_version: pick(context, spans, |parsed| parsed.target_version),
+        environment: pick(context, spans, |parsed| parsed.environment.clone()),
         tags,
-        run_id: pick(root, spans, |parsed| parsed.run_id),
+        run_id: pick(context, spans, |parsed| parsed.run_id),
         has_error: spans.iter().any(|parsed| parsed.has_error),
-        tokens_input,
-        tokens_output,
-        cost_micro_usd,
+        tokens_input: totals.tokens_input,
+        tokens_output: totals.tokens_output,
+        cost_micro_usd: totals.cost_micro_usd,
         span_count: u32::try_from(spans.len()).unwrap_or(u32::MAX),
         started_at,
         ended_at,
@@ -372,7 +434,7 @@ fn delta(trace_id: &str, spans: &[&ParsedSpan], span_ids: &BTreeSet<&str>) -> Tr
 fn empty_delta(trace_id: &str) -> TraceDelta {
     TraceDelta {
         trace_id: trace_id.to_owned(),
-        is_root: false,
+        has_root_span: false,
         name: None,
         input: None,
         output: None,
@@ -394,34 +456,42 @@ fn empty_delta(trace_id: &str) -> TraceDelta {
     }
 }
 
-/// A root is a span with no parent, or one whose parent is not in this request: a trace may be
-/// split across requests, and the parent can arrive in another one. When several qualify, the
+/// The root that may set root text: only a span with an empty parent id. When several qualify, the
 /// earliest started wins, then the smallest span id, so the choice is stable.
+fn root_fields<'a>(spans: &[&'a ParsedSpan]) -> Option<&'a ParsedSpan> {
+    choose(spans, |parsed| parsed.row.parent_span_id.is_none())
+}
+
+/// The topmost span of this request, used for trace context (session, environment and the like).
+/// Prefer a span with no parent, then one whose parent is not in this trace: a trace may be split
+/// across requests, and the parent can arrive in another one. When several qualify, the earliest
+/// started wins, then the smallest span id, so the choice is stable.
 fn root_span<'a>(spans: &[&'a ParsedSpan], span_ids: &BTreeSet<&str>) -> Option<&'a ParsedSpan> {
-    let mut candidates: Vec<&ParsedSpan> = spans
+    root_fields(spans).or_else(|| {
+        choose(spans, |parsed| {
+            parsed
+                .row
+                .parent_span_id
+                .as_deref()
+                .is_some_and(|parent| !span_ids.contains(parent))
+        })
+    })
+}
+
+fn choose<'a>(
+    spans: &[&'a ParsedSpan],
+    predicate: impl Fn(&ParsedSpan) -> bool,
+) -> Option<&'a ParsedSpan> {
+    spans
         .iter()
         .copied()
-        .filter(|parsed| parsed.row.parent_span_id.is_none())
-        .collect();
-    if candidates.is_empty() {
-        candidates = spans
-            .iter()
-            .copied()
-            .filter(|parsed| {
-                parsed
-                    .row
-                    .parent_span_id
-                    .as_deref()
-                    .is_some_and(|parent| !span_ids.contains(parent))
-            })
-            .collect();
-    }
-    candidates.into_iter().min_by(|left, right| {
-        left.row
-            .started_at
-            .cmp(&right.row.started_at)
-            .then_with(|| left.row.span_id.cmp(&right.row.span_id))
-    })
+        .filter(|parsed| predicate(parsed))
+        .min_by(|left, right| {
+            left.row
+                .started_at
+                .cmp(&right.row.started_at)
+                .then_with(|| left.row.span_id.cmp(&right.row.span_id))
+        })
 }
 
 /// A trace-level field from the root span, or from the first span that has it when the root does
@@ -672,14 +742,23 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_end_time_is_an_end_before_start() {
-        let mut span = span();
-        span.end_time_unix_nano = 0;
-        let batch = one(span);
-        assert_eq!(
-            batch.rejected.first().map(|item| item.reason),
-            Some(RejectReason::EndBeforeStart)
-        );
+    fn a_zero_timestamp_is_missing_not_1970() {
+        for (start, end) in [
+            (0, 1_544_712_661_000_000_000),
+            (1_544_712_660_000_000_000, 0),
+            (0, 0),
+        ] {
+            let mut span = span();
+            span.start_time_unix_nano = start;
+            span.end_time_unix_nano = end;
+            let batch = one(span);
+            assert!(batch.spans.is_empty());
+            assert_eq!(
+                batch.rejected.first().map(|item| item.reason),
+                Some(RejectReason::MissingTimestamp),
+                "{start}..{end}"
+            );
+        }
     }
 
     #[test]
@@ -715,6 +794,25 @@ mod tests {
         span.parent_span_id = vec![9; 4];
         let batch = one(span);
         assert_eq!(batch.spans.first().unwrap().parent_span_id, None);
+    }
+
+    #[test]
+    fn a_repeated_span_id_keeps_the_first_and_rejects_the_rest() {
+        let first = span();
+        let mut repeated = span();
+        repeated.name = "second".to_owned();
+        let batch = normalise(
+            &request(vec![first, repeated]),
+            &Limits::default(),
+            &NoPrice,
+        );
+        assert_eq!(batch.spans.len(), 1);
+        assert_eq!(batch.spans.first().unwrap().name, "chat gpt-4o-mini");
+        assert_eq!(batch.rejected.len(), 1);
+        assert_eq!(
+            batch.rejected.first().unwrap().reason,
+            RejectReason::Duplicate
+        );
     }
 
     #[test]
@@ -790,6 +888,99 @@ mod tests {
                 .get("resource")
                 .and_then(|r| r.get("service.name")),
             Some(&json!("support-bot"))
+        );
+    }
+
+    #[test]
+    fn attributes_beyond_the_cap_are_dropped_and_counted() {
+        let limits = Limits {
+            max_attributes_per_span: 2,
+            ..Limits::default()
+        };
+        let mut span = span();
+        span.attributes = vec![
+            attribute("d", string("4")),
+            attribute("a", string("1")),
+            attribute("c", string("3")),
+            attribute("b", string("2")),
+        ];
+        let batch = normalise(&request(vec![span]), &limits, &NoPrice);
+        let attributes = &batch.spans.first().unwrap().attributes;
+        assert_eq!(attributes.get("a"), Some(&json!("1")));
+        assert_eq!(attributes.get("b"), Some(&json!("2")));
+        assert_eq!(attributes.get("c"), None);
+        assert_eq!(attributes.get("d"), None);
+        assert_eq!(
+            attributes.get("hyperion.dropped_attributes"),
+            Some(&json!(2))
+        );
+    }
+
+    #[test]
+    fn a_key_longer_than_the_limit_is_dropped() {
+        let limits = Limits {
+            max_key_bytes: 5,
+            ..Limits::default()
+        };
+        let mut span = span();
+        span.attributes = vec![
+            attribute("short", string("kept")),
+            attribute("much-too-long", string("dropped")),
+        ];
+        let batch = normalise(&request(vec![span]), &limits, &NoPrice);
+        let attributes = &batch.spans.first().unwrap().attributes;
+        assert_eq!(attributes.get("short"), Some(&json!("kept")));
+        assert_eq!(attributes.get("much-too-long"), None);
+        assert_eq!(
+            attributes.get("hyperion.dropped_attributes"),
+            Some(&json!(1))
+        );
+    }
+
+    #[test]
+    fn events_beyond_the_cap_are_dropped() {
+        let limits = Limits {
+            max_events_per_span: 2,
+            ..Limits::default()
+        };
+        let mut span = span();
+        span.events = (0..4u64)
+            .map(|index| span::Event {
+                time_unix_nano: index + 1,
+                name: format!("event-{index}"),
+                attributes: Vec::new(),
+                dropped_attributes_count: 0,
+            })
+            .collect();
+        let batch = normalise(&request(vec![span]), &limits, &NoPrice);
+        let events = batch.spans.first().unwrap().events.as_array().unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events.first().unwrap().get("name"), Some(&json!("event-0")));
+        assert_eq!(events.get(1).unwrap().get("name"), Some(&json!("event-1")));
+    }
+
+    #[test]
+    fn a_resource_key_that_fills_a_column_is_not_repeated_in_attributes() {
+        let mut span = span();
+        span.trace_id = vec![1; 16];
+        let mut request = request(vec![span]);
+        if let Some(resource) = request
+            .resource_spans
+            .first_mut()
+            .and_then(|spans| spans.resource.as_mut())
+        {
+            resource
+                .attributes
+                .push(attribute("deployment.environment", string("production")));
+        }
+        let batch = normalise(&request, &Limits::default(), &NoPrice);
+        let row = batch.spans.first().unwrap();
+        let resource = row.attributes.get("resource").unwrap();
+        assert_eq!(resource.get("deployment.environment"), None);
+        assert_eq!(resource.get("service.name"), Some(&json!("support-bot")));
+        assert_eq!(
+            batch.traces.first().unwrap().environment.as_deref(),
+            Some("production")
         );
     }
 
@@ -901,6 +1092,35 @@ mod tests {
         assert_eq!(batch.spans.first().unwrap().cost_micro_usd, 0);
     }
 
+    #[test]
+    fn a_negative_price_from_the_table_is_not_a_credit() {
+        let mut span = span();
+        span.attributes = vec![
+            attribute("gen_ai.request.model", string("gpt-4o-mini")),
+            attribute("gen_ai.usage.input_tokens", integer(10)),
+        ];
+        let batch = normalise(&request(vec![span]), &Limits::default(), &Price(-250));
+        assert_eq!(batch.spans.first().unwrap().cost_micro_usd, 0);
+        assert_eq!(batch.traces.first().unwrap().cost_micro_usd, 0);
+    }
+
+    #[test]
+    fn a_child_only_request_counts_its_own_usage() {
+        let mut child = span();
+        child.parent_span_id = vec![9; 8];
+        child.attributes = vec![
+            attribute("gen_ai.usage.input_tokens", integer(40)),
+            attribute("gen_ai.usage.output_tokens", integer(8)),
+            attribute("hyperion.cost_micro_usd", integer(12)),
+        ];
+        let batch = one(child);
+        let trace = batch.traces.first().unwrap();
+        assert!(!trace.has_root_span);
+        assert_eq!(trace.tokens_input, 40);
+        assert_eq!(trace.tokens_output, 8);
+        assert_eq!(trace.cost_micro_usd, 12);
+    }
+
     fn root_with_child() -> Vec<Span> {
         let mut root = span();
         root.attributes = vec![
@@ -935,12 +1155,12 @@ mod tests {
     }
 
     #[test]
-    fn one_delta_per_trace_sums_its_spans() {
+    fn one_delta_per_trace_counts_only_leaf_usage() {
         let batch = normalise(&request(root_with_child()), &Limits::default(), &NoPrice);
         assert_eq!(batch.spans.len(), 2);
         let trace = batch.traces.first().unwrap();
         assert_eq!(trace.trace_id, TRACE_HEX);
-        assert!(trace.is_root);
+        assert!(trace.has_root_span);
         assert_eq!(trace.name.as_deref(), Some("chat gpt-4o-mini"));
         assert_eq!(trace.input.as_deref(), Some("prompt"));
         assert_eq!(trace.session_id.as_deref(), Some("sess_1"));
@@ -948,7 +1168,8 @@ mod tests {
         assert_eq!(trace.environment.as_deref(), Some("production"));
         assert_eq!(trace.tags, vec!["support", "vip"]);
         assert_eq!(trace.span_count, 2);
-        assert_eq!(trace.tokens_input, 10);
+        // The root's usage is skipped because the child also carries usage; only the leaf counts.
+        assert_eq!(trace.tokens_input, 0);
         assert_eq!(trace.tokens_output, 5);
         assert_eq!(trace.cost_micro_usd, 70);
         assert_eq!(
@@ -962,23 +1183,63 @@ mod tests {
     }
 
     #[test]
-    fn only_the_root_supplies_the_root_fields() {
+    fn a_child_only_delta_has_no_root_span_and_sets_no_root_text() {
         let mut child_only = span();
         child_only.parent_span_id = vec![9; 8];
         child_only.name = "retriever".to_owned();
+        child_only.attributes = vec![
+            attribute("hyperion.input", string("child prompt")),
+            attribute("gen_ai.request.model", string("gpt-4o")),
+        ];
         let batch = one(child_only);
         let trace = batch.traces.first().unwrap();
-        // The parent is not in this request, so this span is treated as the root of the delta.
-        assert!(trace.is_root);
-        assert_eq!(trace.name.as_deref(), Some("retriever"));
+        // Its parent is not in this request. That makes it the topmost span, but not a root: the
+        // real root may arrive later, and this delta must not overwrite the root's fields.
+        assert!(!trace.has_root_span);
+        assert_eq!(trace.name, None);
+        assert_eq!(trace.input, None);
+        assert_eq!(trace.model, None);
 
         let mut child = span();
         child.parent_span_id = vec![2; 8];
         let batch = normalise(&request(vec![child]), &Limits::default(), &NoPrice);
         let trace = batch.traces.first().unwrap();
-        // The parent is this span itself and it is in the request, so no root was found.
-        assert!(!trace.is_root);
+        assert!(!trace.has_root_span);
         assert_eq!(trace.name, None);
+    }
+
+    #[test]
+    fn the_context_root_is_chosen_inside_its_own_trace() {
+        // Trace A's earliest span parents a span that lives in trace B. Before the parent set was
+        // per trace, that foreign span hid A's topmost span; A then fell back to its later span.
+        let mut trace_a_early = span();
+        trace_a_early.span_id = vec![0x21; 8];
+        trace_a_early.parent_span_id = vec![0x99; 8];
+        trace_a_early.attributes = vec![attribute("hyperion.session.id", string("from-a-early"))];
+
+        let mut trace_a_late = span();
+        trace_a_late.span_id = vec![0x22; 8];
+        trace_a_late.parent_span_id = vec![0x77; 8];
+        trace_a_late.start_time_unix_nano = 1_544_712_660_100_000_000;
+        trace_a_late.attributes = vec![attribute("hyperion.session.id", string("from-a-late"))];
+
+        let mut trace_b_parent = span();
+        trace_b_parent.trace_id = vec![3; 16];
+        trace_b_parent.span_id = vec![0x99; 8];
+        trace_b_parent.attributes = vec![attribute("hyperion.session.id", string("from-b"))];
+
+        let batch = normalise(
+            &request(vec![trace_a_early, trace_a_late, trace_b_parent]),
+            &Limits::default(),
+            &NoPrice,
+        );
+        let trace_a = batch
+            .traces
+            .iter()
+            .find(|trace| trace.trace_id == TRACE_HEX)
+            .unwrap();
+        assert!(!trace_a.has_root_span);
+        assert_eq!(trace_a.session_id.as_deref(), Some("from-a-early"));
     }
 
     #[test]

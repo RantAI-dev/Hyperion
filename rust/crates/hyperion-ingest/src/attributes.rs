@@ -34,18 +34,32 @@ impl<'a> Mapper<'a> {
         self.value(keys).and_then(text_of)
     }
 
-    /// The first listed key, as an integer. Producers send token counts as numbers, but old
-    /// exporters sent them as strings, and a double still means the same count, so all parse.
+    /// The first listed key, as a non-negative integer. Producers send token counts as numbers,
+    /// and old exporters sent them as strings; both parse. A double must be a finite whole number,
+    /// and a boolean is never a count: a flag that looks like `true` once reached the database as
+    /// one token.
     pub(crate) fn integer(&self, keys: &[&str]) -> Option<i64> {
-        match self.value(keys)? {
-            Value::Number(number) => number
-                .as_i64()
-                .or_else(|| number.as_u64().and_then(|n| i64::try_from(n).ok()))
-                .or_else(|| number.as_f64().map(|n| n as i64)),
-            Value::String(text) => text.trim().parse().ok(),
-            Value::Bool(flag) => Some(i64::from(*flag)),
-            _ => None,
-        }
+        let number = match self.value(keys)? {
+            Value::Number(number) => {
+                if let Some(value) = number.as_i64() {
+                    value
+                } else if let Some(value) = number.as_u64() {
+                    i64::try_from(value).ok()?
+                } else {
+                    let value = number.as_f64()?;
+                    if !value.is_finite() || value.fract() != 0.0 {
+                        return None;
+                    }
+                    if !(i64::MIN as f64..=i64::MAX as f64).contains(&value) {
+                        return None;
+                    }
+                    value as i64
+                }
+            }
+            Value::String(text) => text.trim().parse().ok()?,
+            _ => return None,
+        };
+        (number >= 0).then_some(number)
     }
 
     /// The first listed key, as text.
@@ -141,10 +155,32 @@ mod tests {
     }
 
     #[test]
-    fn an_integer_sent_as_a_double_keeps_its_value() {
+    fn an_integer_sent_as_a_whole_double_keeps_its_value() {
         let span = map(&[("d", json!(37.0))]);
         let resource = BTreeMap::new();
         let mapper = Mapper::new(&span, &resource);
         assert_eq!(mapper.integer(&["d"]), Some(37));
+    }
+
+    #[test]
+    fn a_negative_or_fractional_value_is_absent() {
+        let span = map(&[
+            ("negative", json!(-5)),
+            ("fraction", json!(7.5)),
+            ("negative-string", json!("-2")),
+        ]);
+        let resource = BTreeMap::new();
+        let mapper = Mapper::new(&span, &resource);
+        assert_eq!(mapper.integer(&["negative"]), None);
+        assert_eq!(mapper.integer(&["fraction"]), None);
+        assert_eq!(mapper.integer(&["negative-string"]), None);
+    }
+
+    #[test]
+    fn a_boolean_is_not_a_count() {
+        let span = map(&[("flag", json!(true))]);
+        let resource = BTreeMap::new();
+        let mapper = Mapper::new(&span, &resource);
+        assert_eq!(mapper.integer(&["flag"]), None);
     }
 }

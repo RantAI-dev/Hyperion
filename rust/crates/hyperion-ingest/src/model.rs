@@ -110,24 +110,38 @@ pub struct SpanRow {
 /// The change one request makes to a `traces` row.
 ///
 /// The spans of one trace arrive across several requests, so a delta is never the whole trace.
-/// The API merges it into the stored row by:
+/// Deltas are **not idempotent**: a retried request would store its spans twice. The API must
+/// upsert every span by `(traceId, spanId)`, then recompute the trace's totals from the stored
+/// spans with [`trace_totals`](crate::trace_totals), never by adding deltas together.
 ///
-/// - **adding** `tokensInput`, `tokensOutput`, `costMicroUsd` and `spanCount`;
+/// A delta merges into the stored row by:
+///
 /// - keeping the **earliest** `startedAt` and the **latest** `endedAt`;
 /// - **OR-ing** `hasError`;
-/// - overwriting the root fields (`name`, `input`, `output`, `model`, `sessionId`,
-///   `externalUserId`, `targetKey`, `targetVersion`, `environment`, `tags`, `runId`) **only from a
-///   delta with `isRoot`**. A non-root delta never clears a field it could not see.
+/// - setting the **root fields** (`name`, `input`, `output`, `model`) **only from a delta with
+///   `hasRootSpan`**. A delta without one carries `None` for them and never overwrites the stored
+///   root's fields.
 ///
-/// `isRoot` is true when this request contained a span with no parent, or with a parent that is
-/// not in this request; a parent that has not arrived yet is treated as absent, because the trace
-/// may be split over requests.
+/// `hasRootSpan` is true only when the request contains a span whose `parentSpanId` is empty. A
+/// span whose parent is merely absent from this request is not a root: the parent may arrive in a
+/// later request, and treating the child as the root would overwrite the real root's text.
+///
+/// `sessionId`, `externalUserId`, `targetKey`, `targetVersion`, `environment`, `tags` and `runId`
+/// are trace context, not root text. They are taken from the delta's topmost span and then from
+/// any span that has them, so a child-only request can still contribute them. They are also never
+/// cleared by a delta that could not see them.
+///
+/// `tokensInput`, `tokensOutput` and `costMicroUsd` use the **leaf-most usage** rule: a span that
+/// carries usage is counted only when no descendant in the same request also carries usage. That
+/// stops a parent span that mirrors its children from being counted twice. Across requests the
+/// same rule must be applied to all stored spans, which is what
+/// [`trace_totals`](crate::trace_totals) does; the delta's totals are only a view of this request.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TraceDelta {
     pub trace_id: String,
-    /// Whether the root fields below came from a root span of this request.
-    pub is_root: bool,
+    /// True only when this request contained a span with an empty `parentSpanId`.
+    pub has_root_span: bool,
     #[serde(default)]
     pub name: Option<String>,
     #[serde(default)]
@@ -226,7 +240,7 @@ mod tests {
     fn a_delta_serialises_camel_case_and_millisecond_instants() {
         let delta = TraceDelta {
             trace_id: "4bf92f3577b34da6a3ce929d0e0e4736".to_owned(),
-            is_root: true,
+            has_root_span: true,
             name: Some("chat".to_owned()),
             input: None,
             output: None,
@@ -248,7 +262,7 @@ mod tests {
         };
         let json = serde_json::to_value(&delta).unwrap();
         assert_eq!(json["traceId"], json!("4bf92f3577b34da6a3ce929d0e0e4736"));
-        assert_eq!(json["isRoot"], json!(true));
+        assert_eq!(json["hasRootSpan"], json!(true));
         assert_eq!(json["tokensInput"], json!(1));
         assert_eq!(json["spanCount"], json!(4));
         assert_eq!(json["startedAt"], json!("1970-01-01T00:00:00.000Z"));

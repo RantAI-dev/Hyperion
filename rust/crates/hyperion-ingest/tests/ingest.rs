@@ -8,7 +8,7 @@
 
 use hyperion_ingest::{
     Encoding, ExportTraceServiceRequest, Limits, RejectReason, SpanKind, SpanStatus, decode,
-    normalise,
+    normalise, trace_totals,
 };
 use opentelemetry_proto::tonic::common::v1::{AnyValue, KeyValue, any_value};
 use opentelemetry_proto::tonic::resource::v1::Resource;
@@ -117,7 +117,7 @@ fn an_openai_chat_span_with_a_tool_call_becomes_rows_and_a_delta() {
     assert_eq!(tool.model, None);
 
     let trace = &batch.traces[0];
-    assert!(trace.is_root);
+    assert!(trace.has_root_span);
     assert_eq!(trace.name.as_deref(), Some("chat gpt-4o-mini"));
     assert_eq!(
         trace.input.as_deref(),
@@ -162,7 +162,7 @@ fn an_openinference_rag_trace_maps_agent_retriever_and_llm() {
     assert_eq!(llm.parent_span_id.as_deref(), Some("b2b2b2b2b2b2b2b2"));
 
     let trace = &batch.traces[0];
-    assert!(trace.is_root);
+    assert!(trace.has_root_span);
     assert_eq!(trace.name.as_deref(), Some("agent"));
     assert_eq!(trace.input.as_deref(), Some("How do I get a refund?"));
     assert_eq!(trace.output.as_deref(), Some("A refund takes 30 days."));
@@ -190,7 +190,7 @@ fn a_vercel_ai_sdk_span_maps_its_operation_model_and_tokens() {
     assert_eq!(row.output.as_deref(), Some("A short summary."));
 
     let trace = &batch.traces[0];
-    assert!(trace.is_root);
+    assert!(trace.has_root_span);
     assert_eq!(trace.name.as_deref(), Some("ai.generateText"));
     assert_eq!(trace.tokens_input, 10);
     assert_eq!(trace.tokens_output, 5);
@@ -308,10 +308,34 @@ fn a_protobuf_body_built_with_prost_decodes_and_normalises() {
     assert_eq!(row.status, SpanStatus::Ok);
 
     let trace = &batch.traces[0];
-    assert!(trace.is_root);
+    assert!(trace.has_root_span);
     assert_eq!(trace.model.as_deref(), Some("claude-sonnet-4"));
     assert_eq!(trace.cost_micro_usd, 500);
     assert_eq!(trace.span_count, 1);
+}
+
+#[test]
+fn trace_totals_applies_the_leaf_usage_rule_to_stored_rows() {
+    let body = r#"{"resourceSpans":[{"scopeSpans":[{"spans":[
+        {"traceId":"4bf92f3577b34da6a3ce929d0e0e4736","spanId":"0000000000000001",
+         "name":"root","startTimeUnixNano":"1733833926000000000",
+         "endTimeUnixNano":"1733833927000000000","attributes":[
+            {"key":"gen_ai.usage.input_tokens","value":{"intValue":"100"}},
+            {"key":"gen_ai.usage.output_tokens","value":{"intValue":"100"}}]},
+        {"traceId":"4bf92f3577b34da6a3ce929d0e0e4736","spanId":"0000000000000002",
+         "parentSpanId":"0000000000000001","name":"child",
+         "startTimeUnixNano":"1733833926100000000",
+         "endTimeUnixNano":"1733833926200000000","attributes":[
+            {"key":"gen_ai.usage.input_tokens","value":{"intValue":"50"}},
+            {"key":"gen_ai.usage.output_tokens","value":{"intValue":"60"}}]}
+    ]}]}]}"#;
+    let request = decode(body.as_bytes(), Encoding::Json).expect("valid OTLP/JSON");
+    let batch = normalise(&request, &Limits::default(), &NoCost);
+    let totals = trace_totals(&batch.spans);
+    assert_eq!(totals.tokens_input, 50);
+    assert_eq!(totals.tokens_output, 60);
+    assert_eq!(totals.cost_micro_usd, 0);
+    assert_eq!(batch.traces[0].tokens_input, 50);
 }
 
 #[test]
@@ -340,14 +364,32 @@ impl Rng {
 }
 
 #[test]
-fn random_bytes_are_never_valid_otlp_json() {
+fn mutating_a_valid_body_never_panics_decode_or_normalise() {
+    let valid = OPENAI.as_bytes();
     let mut rng = Rng(0x5eed_1234_abcd_0001);
-    for round in 0..2000 {
-        let body = rng.bytes(256);
-        assert!(
-            decode(&body, Encoding::Json).is_err(),
-            "round {round}: {body:?} decoded as JSON"
-        );
+    for _ in 0..2000 {
+        // A one-byte mutation keeps most bodies close enough to the fixture that they reach the
+        // normaliser, which is where a bad index or a broken assumption would panic.
+        let mut body = valid.to_vec();
+        let index = usize::try_from(rng.next() % body.len() as u64).unwrap_or(0);
+        match rng.next() % 3 {
+            0 => {
+                let bit = 1u8 << (rng.next() % 8);
+                if let Some(byte) = body.get_mut(index) {
+                    *byte ^= bit;
+                }
+            }
+            1 => {
+                body.remove(index);
+            }
+            _ => {
+                let byte = body[index];
+                body.insert(index, byte);
+            }
+        }
+        if let Ok(request) = decode(&body, Encoding::Json) {
+            let _ = normalise(&request, &Limits::default(), &NoCost);
+        }
     }
 }
 

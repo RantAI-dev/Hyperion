@@ -7,22 +7,41 @@ use serde_json::{Map, Number, Value};
 
 use crate::truncate::truncate;
 
+/// The deepest nesting this crate renders. A hostile body can build a linked list of arrays far
+/// deeper than the stack allows, so anything at this depth becomes [`DEPTH_MARKER`] instead.
+pub(crate) const MAX_DEPTH: usize = 64;
+
+/// What replaces a value below [`MAX_DEPTH`].
+pub(crate) const DEPTH_MARKER: &str = "[truncated: depth]";
+
 /// Flattens OTLP attributes into one map. A duplicated key keeps the last value, since the
 /// protocol leaves duplicates undefined and the last is the most recently written.
 #[must_use]
 pub(crate) fn attributes_map(attributes: &[KeyValue]) -> BTreeMap<String, Value> {
+    attributes_map_at(attributes, 0)
+}
+
+fn attributes_map_at(attributes: &[KeyValue], depth: usize) -> BTreeMap<String, Value> {
     let mut map = BTreeMap::new();
     for item in attributes {
-        let value = item.value.as_ref().map(to_json).unwrap_or(Value::Null);
+        let value = item
+            .value
+            .as_ref()
+            .map(|value| to_json(value, depth))
+            .unwrap_or(Value::Null);
         map.insert(item.key.clone(), value);
     }
     map
 }
 
 /// One OTLP value as JSON. A double that is not a finite number becomes `null`, because JSON has
-/// no NaN or infinity and refusing the whole span would lose the rest of its data.
+/// no NaN or infinity and refusing the whole span would lose the rest of its data. A value at
+/// `depth` >= [`MAX_DEPTH`] becomes [`DEPTH_MARKER`] without recursing further.
 #[must_use]
-pub(crate) fn to_json(value: &AnyValue) -> Value {
+pub(crate) fn to_json(value: &AnyValue, depth: usize) -> Value {
+    if depth >= MAX_DEPTH {
+        return Value::String(DEPTH_MARKER.to_owned());
+    }
     match &value.value {
         None | Some(any_value::Value::StringValueStrindex(_)) => Value::Null,
         Some(any_value::Value::StringValue(text)) => Value::String(text.clone()),
@@ -31,11 +50,17 @@ pub(crate) fn to_json(value: &AnyValue) -> Value {
         Some(any_value::Value::DoubleValue(number)) => {
             Number::from_f64(*number).map_or(Value::Null, Value::Number)
         }
-        Some(any_value::Value::ArrayValue(array)) => {
-            Value::Array(array.values.iter().map(to_json).collect())
-        }
+        Some(any_value::Value::ArrayValue(array)) => Value::Array(
+            array
+                .values
+                .iter()
+                .map(|item| to_json(item, depth + 1))
+                .collect(),
+        ),
         Some(any_value::Value::KvlistValue(list)) => {
-            let map: Map<String, Value> = attributes_map(&list.values).into_iter().collect();
+            let map: Map<String, Value> = attributes_map_at(&list.values, depth + 1)
+                .into_iter()
+                .collect();
             Value::Object(map)
         }
         Some(any_value::Value::BytesValue(bytes)) => Value::String(hex::encode(bytes)),
@@ -54,18 +79,28 @@ pub(crate) fn text_of(value: &Value) -> Option<String> {
 }
 
 /// Cuts every string inside `value`, at any depth, to `max_bytes`. One long document must not
-/// make the whole row huge, wherever in a nested attribute it sits.
+/// make the whole row huge, wherever in a nested attribute it sits. A value nested deeper than
+/// [`MAX_DEPTH`] is replaced by [`DEPTH_MARKER`], so a hostile chain of arrays cannot overflow the
+/// stack.
 pub(crate) fn truncate_strings(value: &mut Value, max_bytes: usize) {
+    truncate_strings_at(value, max_bytes, 0);
+}
+
+fn truncate_strings_at(value: &mut Value, max_bytes: usize, depth: usize) {
+    if depth >= MAX_DEPTH {
+        *value = Value::String(DEPTH_MARKER.to_owned());
+        return;
+    }
     match value {
         Value::String(text) if text.len() > max_bytes => *text = truncate(text, max_bytes),
         Value::Array(items) => {
             for item in items {
-                truncate_strings(item, max_bytes);
+                truncate_strings_at(item, max_bytes, depth + 1);
             }
         }
         Value::Object(map) => {
             for item in map.values_mut() {
-                truncate_strings(item, max_bytes);
+                truncate_strings_at(item, max_bytes, depth + 1);
             }
         }
         _ => {}
@@ -85,19 +120,22 @@ mod tests {
 
     #[test]
     fn a_string_stays_a_string() {
-        let json = to_json(&value(any_value::Value::StringValue("hello".into())));
+        let json = to_json(&value(any_value::Value::StringValue("hello".into())), 0);
         assert_eq!(json, json!("hello"));
     }
 
     #[test]
     fn numbers_and_booleans_keep_their_type() {
-        assert_eq!(to_json(&value(any_value::Value::IntValue(42))), json!(42));
         assert_eq!(
-            to_json(&value(any_value::Value::DoubleValue(1.5))),
+            to_json(&value(any_value::Value::IntValue(42)), 0),
+            json!(42)
+        );
+        assert_eq!(
+            to_json(&value(any_value::Value::DoubleValue(1.5)), 0),
             json!(1.5)
         );
         assert_eq!(
-            to_json(&value(any_value::Value::BoolValue(true))),
+            to_json(&value(any_value::Value::BoolValue(true)), 0),
             json!(true)
         );
     }
@@ -105,14 +143,14 @@ mod tests {
     #[test]
     fn a_non_finite_double_becomes_null() {
         assert_eq!(
-            to_json(&value(any_value::Value::DoubleValue(f64::NAN))),
+            to_json(&value(any_value::Value::DoubleValue(f64::NAN)), 0),
             Value::Null
         );
     }
 
     #[test]
     fn bytes_become_hex() {
-        let json = to_json(&value(any_value::Value::BytesValue(vec![0x0a, 0xff])));
+        let json = to_json(&value(any_value::Value::BytesValue(vec![0x0a, 0xff])), 0);
         assert_eq!(json, json!("0aff"));
     }
 
@@ -122,7 +160,7 @@ mod tests {
             any_value::Value::ArrayValue(opentelemetry_proto::tonic::common::v1::ArrayValue {
                 values: vec![value(any_value::Value::IntValue(1))],
             });
-        assert_eq!(to_json(&value(array)), json!([1]));
+        assert_eq!(to_json(&value(array), 0), json!([1]));
 
         let list =
             any_value::Value::KvlistValue(opentelemetry_proto::tonic::common::v1::KeyValueList {
@@ -132,12 +170,12 @@ mod tests {
                     key_strindex: 0,
                 }],
             });
-        assert_eq!(to_json(&value(list)), json!({"inner": "x"}));
+        assert_eq!(to_json(&value(list), 0), json!({"inner": "x"}));
     }
 
     #[test]
     fn an_unset_value_is_null() {
-        assert_eq!(to_json(&AnyValue { value: None }), Value::Null);
+        assert_eq!(to_json(&AnyValue { value: None }, 0), Value::Null);
     }
 
     #[test]
@@ -162,5 +200,44 @@ mod tests {
         let mut attribute = json!({"outer": ["short", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]});
         truncate_strings(&mut attribute, 15);
         assert_eq!(attribute, json!({"outer": ["short", "a…[truncated]"]}));
+    }
+
+    #[test]
+    fn a_value_nested_a_hundred_thousand_deep_does_not_overflow_the_stack() {
+        let mut value = value(any_value::Value::StringValue("leaf".into()));
+        for _ in 0..100_000 {
+            value = AnyValue {
+                value: Some(any_value::Value::ArrayValue(
+                    opentelemetry_proto::tonic::common::v1::ArrayValue {
+                        values: vec![value],
+                    },
+                )),
+            };
+        }
+
+        let json = to_json(&value, 0);
+        // The input's recursive Drop would overflow the test's stack; the leak is the point.
+        std::mem::forget(value);
+
+        let mut current = &json;
+        for _ in 0..MAX_DEPTH {
+            current = current.get(0).expect("one array level");
+        }
+        assert_eq!(current, &json!(DEPTH_MARKER));
+    }
+
+    #[test]
+    fn truncation_replaces_a_value_nested_past_the_cap() {
+        let mut nested = json!("leaf");
+        for _ in 0..(MAX_DEPTH + 10) {
+            nested = json!([nested]);
+        }
+        truncate_strings(&mut nested, 1);
+
+        let mut current = &nested;
+        for _ in 0..MAX_DEPTH {
+            current = current.get(0).expect("one array level");
+        }
+        assert_eq!(current, &json!(DEPTH_MARKER));
     }
 }

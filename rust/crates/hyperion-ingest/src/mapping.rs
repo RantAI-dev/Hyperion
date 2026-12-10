@@ -251,11 +251,13 @@ pub(crate) fn target_key(mapper: &Mapper<'_>) -> Option<String> {
     mapper.string(&["hyperion.target.key"])
 }
 
-/// An integer version; a value that does not fit is ignored rather than wrapping.
+/// A positive integer version; zero, a negative, a fraction and a value that does not fit are
+/// absent rather than wrapping or becoming a version no one published.
 #[must_use]
 pub(crate) fn target_version(mapper: &Mapper<'_>) -> Option<i32> {
     mapper
         .integer(&["hyperion.target.version"])
+        .filter(|version| *version > 0)
         .and_then(|version| i32::try_from(version).ok())
 }
 
@@ -598,6 +600,28 @@ mod tests {
     fn an_out_of_range_version_is_ignored() {
         let span = with(&[("hyperion.target.version", json!(i64::from(i32::MAX) + 1))]);
         assert_eq!(read(&span, target_version), None);
+    }
+
+    #[test]
+    fn only_a_positive_integer_version_is_kept() {
+        for absent in [json!(0), json!(-2), json!(7.9), json!(true), json!("abc")] {
+            let span = with(&[("hyperion.target.version", absent.clone())]);
+            assert_eq!(read(&span, target_version), None, "{absent}");
+        }
+        let span = with(&[("hyperion.target.version", json!(7))]);
+        assert_eq!(read(&span, target_version), Some(7));
+    }
+
+    #[test]
+    fn a_negative_cost_or_token_count_is_absent() {
+        let span = with(&[
+            ("hyperion.cost_micro_usd", json!(-500)),
+            ("gen_ai.usage.input_tokens", json!(-1)),
+            ("gen_ai.usage.output_tokens", json!(true)),
+        ]);
+        assert_eq!(read(&span, cost_micro_usd), None);
+        assert_eq!(read(&span, tokens_input), None);
+        assert_eq!(read(&span, tokens_output), None);
     }
 
     #[test]
