@@ -72,7 +72,7 @@ Embed token claims: `{ "iss": "<embedKeyId>", "org": "<orgId>", "project": "<pro
   `VersionQuality {version: TargetVersion, runs: [{runId, suiteId, suiteKey, status, passRate, ciLow, ciHigh,
   costMicroUsd, latencyP95Ms, regressed, improved, gateIsPassed}]}`.
 - Target: `{id, projectId, key, name, description, kind, config, isRedteamAllowed, isArchived, createdAt, updatedAt,
-  latestVersion: TargetVersion|null}` — `config` never contains secret values (only `{{ secrets.NAME }}` references).
+  latestVersion: TargetVersion|null}` — `config` never contains secret values: a credential field holds only `{{ secrets.NAME }}` references (optionally after `Bearer`, `Basic`, `Token` or `ApiKey`) or a `…Secret` key naming the secret, e.g. `apiKeySecret: OPENAI_KEY`; anything else there is `400 invalid_request`.
 - TargetVersion: `{id, targetId, version, label, model, promptRevisions, toolSet, kbSnapshotHash, changeKinds, metadata, publishedAt}`.
 
 ## Suites and cases

@@ -210,7 +210,10 @@ fn scan_keys(value: &Value, pointer: &str, errors: &mut Vec<FieldError>) {
         Value::Object(map) => {
             for (key, child) in map {
                 let field = format!("{pointer}/{key}");
-                if is_credential_key(key) && !is_secret_reference(key, child) {
+                if is_credential_key(key)
+                    && !is_secret_reference(key, child)
+                    && !child.as_str().is_some_and(is_secret_template)
+                {
                     push_once(errors, &field);
                 }
                 scan_keys(child, &field, errors);
@@ -232,6 +235,7 @@ fn scan_values(value: &Value, pointer: &str, errors: &mut Vec<FieldError>) {
             if SECRET_PREFIXES
                 .iter()
                 .any(|prefix| text.starts_with(prefix))
+                && !is_secret_template(text)
             {
                 push_once(errors, if pointer.is_empty() { "/" } else { pointer });
             }
@@ -281,6 +285,38 @@ fn is_secret_reference(key: &str, value: &Value) -> bool {
         .iter()
         .any(|suffix| normalised.ends_with(suffix))
         && value.as_str().is_some_and(is_secret_name)
+}
+
+/// Auth scheme words that may precede a reference, as in `Bearer {{ secrets.AGENT_TOKEN }}`.
+const SCHEMES: [&str; 4] = ["bearer", "basic", "token", "apikey"];
+
+/// A value made only of `{{ secrets.NAME }}` references, optionally after one auth scheme word, is
+/// how targets, the CLI and the web form name a secret; the server fills it in at call time.
+fn is_secret_template(text: &str) -> bool {
+    let mut rest = text.trim();
+    if let Some((word, after)) = rest.split_once(' ')
+        && SCHEMES.contains(&word.to_ascii_lowercase().as_str())
+    {
+        rest = after.trim_start();
+    }
+    let mut references = 0usize;
+    while !rest.is_empty() {
+        let Some(body) = rest.strip_prefix("{{") else {
+            return false;
+        };
+        let Some((inner, after)) = body.split_once("}}") else {
+            return false;
+        };
+        let Some(name) = inner.trim().strip_prefix("secrets.") else {
+            return false;
+        };
+        if !is_secret_name(name) {
+            return false;
+        }
+        references += 1;
+        rest = after.trim_start();
+    }
+    references > 0
 }
 
 fn is_secret_name(value: &str) -> bool {
@@ -352,9 +388,11 @@ mod tests {
     fn a_secret_value_in_config_is_rejected() {
         assert!(check_no_secrets(&serde_json::json!({"url": "https://example.com"})).is_ok());
         assert!(check_no_secrets(&serde_json::json!({"apiKeySecret": "OPENAI_KEY"})).is_ok());
+        // A template where a name is expected is a format problem for the target's own parser,
+        // not a secret value, so this check lets it through.
         assert!(
             check_no_secrets(&serde_json::json!({"apiKeySecret": "{{ secrets.OPENAI_KEY }}"}))
-                .is_err()
+                .is_ok()
         );
         assert!(check_no_secrets(&serde_json::json!({"apiKey": "plain-text-secret-123"})).is_err());
         assert!(check_no_secrets(&serde_json::json!({"auth": {"bearerToken": "abc"}})).is_err());
@@ -365,5 +403,33 @@ mod tests {
             .is_err()
         );
         assert!(check_no_secrets(&serde_json::json!({"url": "sk-live-123"})).is_err());
+    }
+
+    #[test]
+    fn a_secret_reference_template_is_accepted_where_a_credential_goes() {
+        let ok = |config: serde_json::Value| check_no_secrets(&config).is_ok();
+        assert!(ok(
+            serde_json::json!({"apiKey": "{{ secrets.OPENAI_KEY }}"})
+        ));
+        assert!(ok(serde_json::json!({"apiKey": "{{secrets.OPENAI_KEY}}"})));
+        assert!(ok(serde_json::json!({
+            "headers": {"Authorization": "Bearer {{ secrets.AGENT_TOKEN }}"}
+        })));
+        assert!(ok(
+            serde_json::json!({"auth": {"token": "Basic {{ secrets.A }} {{ secrets.B }}"}})
+        ));
+        // Anything beside the references is a value, not a reference.
+        assert!(!ok(
+            serde_json::json!({"apiKey": "sk-{{ secrets.OPENAI_KEY }}"})
+        ));
+        assert!(!ok(
+            serde_json::json!({"apiKey": "{{ secrets.OPENAI_KEY }} extra"})
+        ));
+        assert!(!ok(serde_json::json!({"apiKey": "{{ input }}"})));
+        assert!(!ok(serde_json::json!({"apiKey": "{{ secrets.lower }}"})));
+        assert!(!ok(
+            serde_json::json!({"headers": {"Authorization": "Bearer abc"}})
+        ));
+        assert!(!ok(serde_json::json!({"apiKey": "Bearer"})));
     }
 }

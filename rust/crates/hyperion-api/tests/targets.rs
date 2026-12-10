@@ -130,6 +130,24 @@ async fn a_target_config_may_not_carry_a_credential() {
         .await;
     assert_eq!(allowed.status, StatusCode::CREATED, "{}", allowed.body);
 
+    // The web form and suites written for the CLI name secrets with templates.
+    let templated = app
+        .post(
+            &path,
+            json!({
+                "key": "templated",
+                "name": "Templated",
+                "kind": "http",
+                "config": {
+                    "apiKey": "{{ secrets.OPENAI_KEY }}",
+                    "headers": {"Authorization": "Bearer {{ secrets.AGENT_TOKEN }}"},
+                },
+            }),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(templated.status, StatusCode::CREATED, "{}", templated.body);
+
     app.shutdown().await;
 }
 
