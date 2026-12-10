@@ -86,6 +86,10 @@ Embed token claims: `{ "iss": "<embedKeyId>", "org": "<orgId>", "project": "<pro
   of the chain (opted-out cases included, marked), root suite first.
 - `GET …/suites/{id}/source` → `text/yaml` SuiteSpec · `PUT …/suites/by-key/{key}/source` (body: YAML or JSON SuiteSpec,
   `?level=&targetKey=&parentKey=`) → `200 {suite, isChanged}` — the eval-as-code sync, idempotent by content hash.
+- `POST …/suites/import` `{format: "promptfoo"|"deepeval", source, key}` → `200 {source, caseCount, warnings: [{path,
+  message}], existingSuite: {id, level}|null}`: converts a promptfoo YAML or DeepEval JSON file into suite YAML and stores nothing; save it with the
+  `PUT …/by-key/{key}/source` above, which replaces `existingSuite` when the key is taken. Needs write access. A file that is not the named format is `400` at `/source`
+  (the parser's text is logged, never returned); a bad key is `400` at `/key`.
 - `GET …/suites/{id}/cases` · `POST …/suites/{id}/cases` `{spec: CaseSpec, policy?}` · `PATCH …/cases/{caseId}` `{spec?, policy?}` ·
   `POST …/cases/{caseId}/archive` · `POST …/suites/{id}/opt-outs` `{caseId, reason}` (`409 conflict` for a required case)
 - Suite: `{id, orgId, projectId, targetId, parentSuiteId, level, key, name, description, defaults, triggers, gate,

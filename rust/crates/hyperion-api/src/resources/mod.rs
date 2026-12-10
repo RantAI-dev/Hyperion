@@ -34,6 +34,7 @@ pub mod run_data;
 pub mod runs;
 pub mod schemas;
 pub mod secrets;
+pub mod suite_import;
 pub mod suites;
 pub mod target_versions;
 pub mod targets;
@@ -60,6 +61,7 @@ pub fn router() -> Router<AppState> {
         .merge(provisioning::routes())
         .merge(targets::routes())
         .merge(target_versions::routes())
+        .merge(suite_import::routes())
         .merge(suites::routes())
         .merge(cases::routes())
         .merge(datasets::routes())

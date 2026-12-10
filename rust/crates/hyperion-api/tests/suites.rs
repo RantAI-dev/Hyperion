@@ -298,3 +298,96 @@ async fn a_limit_of_one_walks_every_page() {
 
     app.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_promptfoo_file_imports_as_suite_yaml_that_saves() {
+    let app = TestApp::new().await;
+    let (cookie, signup) = app.signup("owner@example.com", "Acme").await;
+    let org_id = common::id_of(&signup, "/org/id");
+    let project_id = app.create_project(&cookie, &org_id, "Support").await;
+    let path = format!("/v1/projects/{project_id}/suites/import");
+    let promptfoo = include_str!("../../hyperion-core/tests/fixtures/import/promptfoo-full.yaml");
+
+    let imported = app
+        .post(
+            &path,
+            json!({"format": "promptfoo", "source": promptfoo, "key": "from-promptfoo"}),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(imported.status, StatusCode::OK, "{}", imported.body);
+    let body = imported.json();
+    assert!(body["caseCount"].as_u64().unwrap() > 0);
+    assert!(body["warnings"].is_array());
+    assert!(body["existingSuite"].is_null());
+    let yaml = body["source"].as_str().unwrap().to_owned();
+    let parsed = SuiteSpec::from_yaml(&yaml).unwrap();
+    assert_eq!(parsed.key, "from-promptfoo");
+
+    // The preview stored nothing; saving it is the ordinary source push.
+    let saved = app
+        .send_raw(
+            Method::PUT,
+            &format!("/v1/projects/{project_id}/suites/by-key/from-promptfoo/source"),
+            Some(yaml),
+            Auth::Cookie(&cookie),
+            true,
+        )
+        .await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+    let again = app
+        .post(
+            &path,
+            json!({"format": "promptfoo", "source": promptfoo, "key": "from-promptfoo"}),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(
+        again.json()["existingSuite"]["id"],
+        saved.json()["suite"]["id"],
+        "a taken key is reported before a save would replace it"
+    );
+    assert_eq!(
+        saved.json()["suite"]["caseCount"].as_u64(),
+        body["caseCount"].as_u64()
+    );
+
+    let deepeval = include_str!("../../hyperion-core/tests/fixtures/import/deepeval.json");
+    let from_deepeval = app
+        .post(
+            &path,
+            json!({"format": "deepeval", "source": deepeval, "key": "from-deepeval"}),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(
+        from_deepeval.status,
+        StatusCode::OK,
+        "{}",
+        from_deepeval.body
+    );
+
+    // A file that is not the named format, and a bad key, are refused at their fields.
+    let garbled = app
+        .post(
+            &path,
+            json!({"format": "deepeval", "source": "tests: [unclosed", "key": "x"}),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(garbled.status, StatusCode::BAD_REQUEST, "{}", garbled.body);
+    assert_eq!(garbled.json()["error"]["errors"][0]["field"], "/source");
+    assert!(!garbled.body.contains("unclosed"), "{}", garbled.body);
+
+    let bad_key = app
+        .post(
+            &path,
+            json!({"format": "promptfoo", "source": promptfoo, "key": "Not A Key"}),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(bad_key.status, StatusCode::BAD_REQUEST);
+    assert_eq!(bad_key.json()["error"]["errors"][0]["field"], "/key");
+
+    app.shutdown().await;
+}
