@@ -113,19 +113,25 @@ Embed token claims: `{ "iss": "<embedKeyId>", "org": "<orgId>", "project": "<pro
 
 - `POST /v1/projects/{p}/gate` `{runId}` or `{suiteId, targetId, targetVersionId?, waitSeconds?}` with optional
   `gate: GateSpec` overriding the suite's → `200 {isPassed, reasons, runId, comparison}`. A run that has not
-  finished within `waitSeconds` (default 0, max 600) → `409 run_not_finished` with `details.runId`.
+  finished within `waitSeconds` (default 0, max 25) → `409 run_not_finished` with `details.runId`; the client
+  repeats the call while it gets that code, because a request is killed after 30 seconds.
 
 ## Traces, feedback, online evaluation
 
 - `POST /otlp/v1/traces` — OTLP/HTTP, `application/x-protobuf` or `application/json`, gzip accepted; API key with
   `ingest`. Responds per the OTLP spec (`ExportTraceServiceResponse`, partial success when spans were rejected).
+  When the project's `settings.redaction.kinds` is non-empty, span and trace `input`, `output` and `statusMessage`,
+  every span-attribute and span-event string, and feedback comments are redacted before storage; each match becomes
+  `[REDACTED:<kind>]`. Empty or missing `kinds` stores the text unchanged.
 - `GET /v1/projects/{p}/traces` (`sessionId`, `targetKey`, `status`, `q`, `from`, `to`, `hasFeedback`) paged
 - `GET …/traces/{traceId}` → Trace with `spans: Span[]` (flat, with `parentSpanId`), `scores`, `feedback`
 - `GET …/sessions` paged `{sessionId, traceCount, firstAt, lastAt, externalUserId}` · `GET …/sessions/{sessionId}` → traces in order
 - `POST …/traces/{traceId}/cases` `{suiteId, key?, assert?}` → `201 Case` with `sourceTraceId`
 - `POST /v1/projects/{p}/feedback` `{traceId, value: 1|-1, comment?, externalUserId?}` → `201 Feedback`; a `-1`
   also queues an annotation item in the project's default queue.
-- `GET/POST …/online-evaluators`, `PATCH/DELETE …/online-evaluators/{id}` `{name, assertion, sampleRate, filter, judgeId?, isEnabled}`
+- `GET/POST …/online-evaluators`, `PATCH/DELETE …/online-evaluators/{id}` `{name, assertion, sampleRate, filter, judgeId?, isEnabled}`;
+  `filter` accepts exactly `targetKey` (string), `environment` (string) and `tags` (array of strings, all must match);
+  any other key or type is `400 invalid_request`
 - Trace: `{id, traceId, sessionId, externalUserId, name, targetKey, targetVersion, environment, status, input, output,
   model, tokensInput, tokensOutput, costMicroUsd, spanCount, tags, metadata, runId, startedAt, endedAt, durationMs}`.
 - Span: `{spanId, parentSpanId, name, kind, operation, model, provider, status, statusMessage, input, output,

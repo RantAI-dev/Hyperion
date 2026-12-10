@@ -1,6 +1,7 @@
 //! Helpers shared by the resource modules: audit events, slugs, validation, and the config rule
 //! that a target never stores a secret value.
 
+use axum::http::HeaderMap;
 use hyperion_db::repo::audit;
 use hyperion_db::repo::orgs;
 use serde_json::Value;
@@ -360,6 +361,31 @@ pub const fn created_status(created: bool) -> axum::http::StatusCode {
         axum::http::StatusCode::CREATED
     } else {
         axum::http::StatusCode::OK
+    }
+}
+
+/// The `Idempotency-Key` header, when it is one we accept.
+///
+/// # Errors
+/// `400 invalid_request` when the header is present but not 1–200 safe ASCII characters.
+pub fn idempotency_key(headers: &HeaderMap) -> ApiResult<Option<&str>> {
+    let Some(value) = headers.get("idempotency-key") else {
+        return Ok(None);
+    };
+    let text = value.to_str().map_err(|_| {
+        AppError::field("Idempotency-Key", "Use 1 to 200 visible ASCII characters.")
+    })?;
+    let safe = (1..=200).contains(&text.len())
+        && text.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b':' | b'/')
+        });
+    if safe {
+        Ok(Some(text))
+    } else {
+        Err(AppError::field(
+            "Idempotency-Key",
+            "Use 1 to 200 letters, digits, dots, dashes, underscores, colons or slashes.",
+        ))
     }
 }
 

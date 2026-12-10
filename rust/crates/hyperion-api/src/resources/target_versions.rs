@@ -19,7 +19,7 @@ use crate::access::{Need, ProjectAccess};
 use crate::crypto::sha256_hex;
 use crate::error::{ApiResult, AppError};
 use crate::extract::{JsonBody, List, PaginationQuery, PathParams, QueryParams};
-use crate::resources::common::{self, Validation};
+use crate::resources::common::{self, Validation, idempotency_key};
 use crate::resources::targets::{self, TARGET_PARAM, TargetPath};
 use crate::state::AppState;
 use crate::views::run::{RunNames, RunView};
@@ -282,7 +282,7 @@ async fn queue_runs(
             },
         )
         .await?;
-        let dedupe = format!("run:{}", run.id);
+        let dedupe = format!("eval_run:{}", run.id);
         jobs::enqueue(
             conn,
             &jobs::NewJob {
@@ -310,7 +310,11 @@ async fn queue_runs(
 }
 
 /// The suite with inheritance applied, as the run stores it.
-async fn resolve_suite(conn: &mut PgConnection, org_id: Uuid, suite_id: Uuid) -> ApiResult<Value> {
+pub(crate) async fn resolve_suite(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    suite_id: Uuid,
+) -> ApiResult<Value> {
     let mut chain = suites::ancestors(conn, org_id, suite_id).await?;
     let leaf = suites::get(conn, org_id, suite_id)
         .await?
@@ -328,25 +332,4 @@ async fn resolve_suite(conn: &mut PgConnection, org_id: Uuid, suite_id: Uuid) ->
         tracing::error!(error = %error, "serialising a resolved suite failed");
         AppError::internal()
     })
-}
-
-fn idempotency_key(headers: &HeaderMap) -> ApiResult<Option<&str>> {
-    let Some(value) = headers.get("idempotency-key") else {
-        return Ok(None);
-    };
-    let text = value.to_str().map_err(|_| {
-        AppError::field("Idempotency-Key", "Use 1 to 200 visible ASCII characters.")
-    })?;
-    let safe = (1..=200).contains(&text.len())
-        && text.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b':' | b'/')
-        });
-    if safe {
-        Ok(Some(text))
-    } else {
-        Err(AppError::field(
-            "Idempotency-Key",
-            "Use 1 to 200 letters, digits, dots, dashes, underscores, colons or slashes.",
-        ))
-    }
 }

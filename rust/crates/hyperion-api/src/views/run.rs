@@ -112,3 +112,84 @@ impl RunView {
         }
     }
 }
+
+/// One score on a trial or a trace. `value` is the metric's number, `isPassed` its verdict.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScoreView {
+    pub id: Uuid,
+    pub metric: String,
+    pub value: f64,
+    pub is_passed: bool,
+    pub source: String,
+    pub reason: Option<String>,
+    pub judge_id: Option<Uuid>,
+    #[serde(serialize_with = "hyperion_db::time::serialize")]
+    pub created_at: DateTime<Utc>,
+}
+
+impl From<hyperion_db::models::run::ScoreRecord> for ScoreView {
+    fn from(score: hyperion_db::models::run::ScoreRecord) -> Self {
+        Self {
+            id: score.id,
+            metric: score.metric,
+            value: score.value,
+            is_passed: score.is_passed,
+            source: score.source,
+            reason: score.reason,
+            judge_id: score.judge_id,
+            created_at: score.created_at,
+        }
+    }
+}
+
+/// One target call with the scores it earned.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrialView {
+    pub id: Uuid,
+    pub run_id: Uuid,
+    pub case_key: String,
+    pub index: i32,
+    pub output: Option<Value>,
+    pub is_passed: bool,
+    pub error: Option<String>,
+    pub latency_ms: Option<i64>,
+    pub cost_micro_usd: i64,
+    pub judge_cost_micro_usd: i64,
+    pub trace_id: Option<String>,
+    pub scores: Vec<ScoreView>,
+}
+
+impl TrialView {
+    #[must_use]
+    pub fn new(trial: hyperion_db::models::run::Trial, scores: Vec<ScoreView>) -> Self {
+        Self {
+            id: trial.id,
+            run_id: trial.run_id,
+            case_key: trial.case_key,
+            index: trial.index,
+            output: trial
+                .output
+                .as_ref()
+                .and_then(|output| serde_json::to_value(&output.0).ok()),
+            is_passed: trial.is_passed,
+            error: trial.error,
+            latency_ms: trial.latency_ms,
+            cost_micro_usd: trial.cost_micro_usd,
+            judge_cost_micro_usd: trial.judge_cost_micro_usd,
+            trace_id: trial.trace_id,
+            scores,
+        }
+    }
+}
+
+/// A `ComparisonReport` with the two runs it compares, which the run-diff element needs.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComparisonView {
+    #[serde(flatten)]
+    pub comparison: hyperion_core::ComparisonReport,
+    pub base_run_id: Uuid,
+    pub head_run_id: Uuid,
+}

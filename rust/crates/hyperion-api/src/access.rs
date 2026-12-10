@@ -170,6 +170,51 @@ impl ProjectAccess {
         }
     }
 
+    /// A mutation a session or API key may do with `need`, or an embed token may do when its
+    /// `permissions` include `permission`. Anything else is `403 permission_denied`.
+    ///
+    /// # Errors
+    /// `403 permission_denied`.
+    pub fn require_or_embed(&self, need: Need, permission: &str) -> ApiResult<()> {
+        match &self.caller.kind {
+            CallerKind::Embed(embed) => {
+                if embed
+                    .permissions
+                    .iter()
+                    .any(|granted| granted == permission)
+                {
+                    Ok(())
+                } else {
+                    Err(AppError::forbidden().message(
+                        "This embed token does not include the permission this endpoint needs.",
+                    ))
+                }
+            }
+            _ => self.require(need),
+        }
+    }
+
+    /// The target key an embed token pins every target-scoped list to.
+    ///
+    /// # Errors
+    /// A database failure.
+    pub async fn pinned_target_key(
+        &self,
+        conn: &mut sqlx::PgConnection,
+    ) -> ApiResult<Option<String>> {
+        let Some(target_id) = self.pinned_target() else {
+            return Ok(None);
+        };
+        let key = sqlx::query_scalar::<_, String>(
+            "select key from targets where org_id = $1 and id = $2",
+        )
+        .bind(self.org_id)
+        .bind(target_id)
+        .fetch_optional(&mut *conn)
+        .await?;
+        Ok(key)
+    }
+
     /// The target an embed token pins every target-scoped list to.
     #[must_use]
     pub fn pinned_target(&self) -> Option<Uuid> {

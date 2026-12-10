@@ -4,6 +4,9 @@
 pub mod identity;
 pub mod library;
 pub mod monitor;
+pub mod operations;
+pub mod redteam;
 pub mod run;
 pub mod suite;
 pub mod target;
+pub mod trace;

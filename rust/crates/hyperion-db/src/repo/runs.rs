@@ -252,6 +252,7 @@ pub async fn baseline_for(
         "select * from runs r
          where r.org_id = $1 and r.suite_id = $2 and r.target_id = $3
            and r.status = 'succeeded' and r.id <> $4
+           and r.project_id = (select project_id from runs where org_id = $1 and id = $4)
            and case
              when $5::uuid is null then
                (r.created_at < $6 or (r.created_at = $6 and r.id < $4))
@@ -271,6 +272,69 @@ pub async fn baseline_for(
     .fetch_optional(&mut *conn)
     .await?;
     Ok(baseline)
+}
+
+/// The run a new one is compared against, chosen before the run exists: the latest success on the
+/// same suite and target whose target version is below `version_id`, or, when the new run names no
+/// version, the latest success on that suite and target.
+///
+/// # Errors
+/// A driver error.
+pub async fn baseline_candidate(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    suite_id: Uuid,
+    target_id: Uuid,
+    version_id: Option<Uuid>,
+) -> Result<Option<Run>, DbError> {
+    let baseline = sqlx::query_as::<_, Run>(
+        "select * from runs r
+         where r.org_id = $1 and r.suite_id = $2 and r.target_id = $3 and r.status = 'succeeded'
+           and case
+             when $4::uuid is null then true
+             else
+               (select version from target_versions where id = r.target_version_id)
+                 < (select version from target_versions where id = $4)
+           end
+         order by r.created_at desc, r.id desc
+         limit 1",
+    )
+    .bind(org_id)
+    .bind(suite_id)
+    .bind(target_id)
+    .bind(version_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(baseline)
+}
+
+/// The newest run of one suite on one target, whatever its state; an optional version narrows it.
+///
+/// # Errors
+/// A driver error.
+pub async fn latest_for_suite_target(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    project_id: Uuid,
+    suite_id: Uuid,
+    target_id: Uuid,
+    version_id: Option<Uuid>,
+) -> Result<Option<Run>, DbError> {
+    let run = sqlx::query_as::<_, Run>(
+        "select * from runs
+         where org_id = $1 and project_id = $2 and suite_id = $3 and target_id = $4
+           and ($5::uuid is null or target_version_id = $5)
+         order by created_at desc, id desc
+         limit 1",
+    )
+    .bind(org_id)
+    .bind(project_id)
+    .bind(suite_id)
+    .bind(target_id)
+    .bind(version_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(run)
 }
 
 /// The most recent run of a target, whatever its state.

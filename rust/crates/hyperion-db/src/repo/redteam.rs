@@ -4,6 +4,7 @@ use uuid::Uuid;
 
 use crate::error::DbError;
 use crate::models::redteam::{RedteamFinding, RedteamScan};
+use crate::page::{Cursor, Page, PageRequest, build};
 
 /// Finds one scan of the tenant.
 ///
@@ -139,4 +140,63 @@ pub async fn findings(
     .fetch_all(&mut *conn)
     .await?;
     Ok(findings)
+}
+
+/// Inserts a queued scan.
+///
+/// # Errors
+/// `DbError::NotFound` when the target is not this tenant's.
+pub async fn create(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    project_id: Uuid,
+    target_id: Uuid,
+    config: &serde_json::Value,
+    confirmed_by: Option<Uuid>,
+) -> Result<RedteamScan, DbError> {
+    let scan = sqlx::query_as::<_, RedteamScan>(
+        "insert into redteam_scans
+           (id, org_id, project_id, target_id, config, status, confirmed_by)
+         values ($1, $2, $3, $4, $5, 'queued', $6) returning *",
+    )
+    .bind(Uuid::now_v7())
+    .bind(org_id)
+    .bind(project_id)
+    .bind(target_id)
+    .bind(config)
+    .bind(confirmed_by)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(scan)
+}
+
+/// One page of a project's scans, newest first.
+///
+/// # Errors
+/// A driver error.
+pub async fn list(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    project_id: Uuid,
+    request: &PageRequest,
+) -> Result<Page<RedteamScan>, DbError> {
+    let (after_at, after_id) = request.after();
+    let rows = sqlx::query_as::<_, RedteamScan>(
+        "select * from redteam_scans
+         where org_id = $1 and project_id = $2
+           and ($3::timestamptz is null or (created_at, id) < ($3, $4::uuid))
+         order by created_at desc, id desc
+         limit $5",
+    )
+    .bind(org_id)
+    .bind(project_id)
+    .bind(after_at)
+    .bind(after_id)
+    .bind(request.fetch_limit())
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(build(rows, request, |scan| Cursor {
+        created_at: scan.created_at,
+        id: scan.id,
+    }))
 }
