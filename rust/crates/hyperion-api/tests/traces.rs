@@ -166,6 +166,7 @@ async fn a_json_export_round_trips_into_a_trace_with_spans() {
     assert_eq!(body["tokensInput"], 5);
     assert_eq!(body["tokensOutput"], 7);
     assert!(body["costMicroUsd"].as_i64().unwrap() > 0);
+    assert_eq!(body["isCostPartial"], false);
     assert_eq!(body["durationMs"], 500);
     let spans = body["spans"].as_array().unwrap();
     assert_eq!(spans.len(), 2);
@@ -1211,6 +1212,75 @@ async fn an_online_evaluator_judge_is_cleared_by_null_and_kept_when_absent() {
         .await;
     assert_eq!(cleared.status, StatusCode::OK, "{}", cleared.body);
     assert!(cleared.json()["judgeId"].is_null(), "{}", cleared.body);
+
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_trace_model_comes_from_the_model_span_and_an_unpriced_model_costs_nothing() {
+    let setup = setup().await;
+    let trace_id = "5566778899aabbccddeeff0011223344";
+    let root_span = "1111111111111111";
+    let child_span = "2222222222222222";
+    // The agent request names no model; the chat span it calls does, and it is not in the table.
+    let body = json!({
+        "resourceSpans": [{"scopeSpans": [{"spans": [
+            {
+                "traceId": trace_id,
+                "spanId": root_span,
+                "name": "invoke_agent",
+                "startTimeUnixNano": START_NANOS.to_string(),
+                "endTimeUnixNano": (START_NANOS + DURATION_NANOS).to_string(),
+                "attributes": [attribute_string("hyperion.input", "hello")],
+            },
+            {
+                "traceId": trace_id,
+                "spanId": child_span,
+                "parentSpanId": root_span,
+                "name": "chat",
+                "startTimeUnixNano": (START_NANOS + 10_000_000).to_string(),
+                "endTimeUnixNano": (START_NANOS + 400_000_000).to_string(),
+                "attributes": [
+                    attribute_string("gen_ai.request.model", "gpt-5-mini"),
+                    attribute_int("gen_ai.usage.input_tokens", 40),
+                    attribute_int("gen_ai.usage.output_tokens", 8),
+                ],
+            }
+        ]}]}]
+    });
+    let exported = setup
+        .app
+        .send_bytes(
+            axum::http::Method::POST,
+            "/otlp/v1/traces",
+            body.to_string().into_bytes(),
+            Auth::Bearer(&setup.key),
+            &json_headers(),
+        )
+        .await;
+    assert_eq!(exported.status, StatusCode::OK, "{}", exported.body);
+
+    let reply = setup
+        .app
+        .get(
+            &format!("/v1/projects/{}/traces/{trace_id}", setup.project_id),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let body = reply.json();
+    assert_eq!(
+        body["model"], "gpt-5-mini",
+        "the child span names the model"
+    );
+    assert!(body["costMicroUsd"].is_null(), "{}", body);
+    assert_eq!(body["isCostPartial"], true);
+    let spans = body["spans"].as_array().unwrap();
+    let chat = spans
+        .iter()
+        .find(|span| span["spanId"] == child_span)
+        .unwrap();
+    assert!(chat["costMicroUsd"].is_null(), "{}", chat);
 
     setup.app.shutdown().await;
 }
