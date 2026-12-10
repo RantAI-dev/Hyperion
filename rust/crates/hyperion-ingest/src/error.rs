@@ -28,6 +28,9 @@ pub enum RejectReason {
     InvalidTraceId,
     /// The span id is not 8 bytes, or is all zeroes.
     InvalidSpanId,
+    /// The parent span id is present but is not 8 bytes, or is all zeroes. Only an empty parent
+    /// marks a root, so a malformed one is rejected rather than promoted to root.
+    InvalidParentSpanId,
     /// The span ended before it started.
     EndBeforeStart,
     /// The start or end unix-nanosecond timestamp was zero, which OTLP uses for "unset".
@@ -36,6 +39,7 @@ pub enum RejectReason {
     InvalidTime,
     /// The request carried more spans than [`Limits::max_spans`](crate::Limits::max_spans).
     TooManySpans,
-    /// Another span in the same request already used this `(traceId, spanId)`; the first is kept.
+    /// Another valid span in the same request already used this `(traceId, spanId)`; the first
+    /// valid one is kept.
     Duplicate,
 }

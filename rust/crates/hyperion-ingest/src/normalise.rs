@@ -54,15 +54,17 @@ pub fn normalise(request: &ExportTraceServiceRequest, limits: &Limits, cost: &dy
                     rejected.push(rejection(span, RejectReason::TooManySpans));
                     continue;
                 }
-                if let (Some(trace_id), Some(span_id)) =
-                    (hex_id(&span.trace_id), hex_id(&span.span_id))
-                    && !seen_ids.insert((trace_id, span_id))
-                {
-                    rejected.push(rejection(span, RejectReason::Duplicate));
-                    continue;
-                }
+                // Duplicates are judged among valid spans only: an invalid first copy must not
+                // cost a valid second copy its place.
                 match parsed_span(span, &resource, limits, cost) {
-                    Ok(parsed) => accepted.push(parsed),
+                    Ok(parsed) => {
+                        let key = (parsed.row.trace_id.clone(), parsed.row.span_id.clone());
+                        if seen_ids.insert(key) {
+                            accepted.push(parsed);
+                        } else {
+                            rejected.push(rejection(span, RejectReason::Duplicate));
+                        }
+                    }
                     Err(reason) => rejected.push(rejection(span, reason)),
                 }
             }
@@ -131,6 +133,10 @@ fn parsed_span(
         return Err(RejectReason::EndBeforeStart);
     }
 
+    if !span.parent_span_id.is_empty() && !valid_id(&span.parent_span_id, 8) {
+        return Err(RejectReason::InvalidParentSpanId);
+    }
+
     let mut span_attributes = attributes_map(&span.attributes);
     let mut dropped_attributes = 0usize;
     span_attributes.retain(|key, _| {
@@ -140,15 +146,8 @@ fn parsed_span(
         }
         keep
     });
-    if span_attributes.len() > limits.max_attributes_per_span {
-        let excess = span_attributes.len() - limits.max_attributes_per_span;
-        dropped_attributes += excess;
-        // The map is sorted, so the surviving keys do not depend on the order the producer sent.
-        span_attributes = span_attributes
-            .into_iter()
-            .take(limits.max_attributes_per_span)
-            .collect();
-    }
+    // Columns read every attribute; the per-span cap applies only to what is stored as JSON, so
+    // a flood of custom keys cannot evict the model, token or cost keys.
     let mapper = Mapper::new(&span_attributes, resource);
 
     // Attribute-derived column values are capped like any other attribute; prompt and completion
@@ -199,6 +198,7 @@ fn parsed_span(
 
     let kind = kind_of(span.kind);
     let (status, status_message) = status_of(span.status.as_ref(), limits.max_text_bytes);
+    // Validated above: empty is a root, anything else is a well-formed parent.
     let parent_span_id =
         valid_id(&span.parent_span_id, 8).then(|| hex::encode(&span.parent_span_id));
 
@@ -218,12 +218,7 @@ fn parsed_span(
         tokens_input: tokens_input.unwrap_or(0),
         tokens_output: tokens_output.unwrap_or(0),
         cost_micro_usd,
-        attributes: remaining_attributes(
-            &span_attributes,
-            resource,
-            limits.max_attribute_bytes,
-            dropped_attributes,
-        ),
+        attributes: remaining_attributes(&span_attributes, resource, limits, dropped_attributes),
         events: event_rows(&span.events, limits),
         started_at,
         ended_at: Some(ended_at),
@@ -287,16 +282,22 @@ fn status_of(status: Option<&Status>, max_text_bytes: usize) -> (SpanStatus, Opt
 
 /// The span's attributes that no column holds, plus the resource's attributes under `"resource"`.
 /// A mapped key is not repeated here: the column already has it, and prompt text would otherwise
-/// be stored twice.
+/// be stored twice. At most `max_attributes_per_span` unmapped keys are kept, in key order, so the
+/// survivors do not depend on the order the producer sent; the rest are counted.
 fn remaining_attributes(
     span: &BTreeMap<String, Value>,
     resource: &BTreeMap<String, Value>,
-    max_bytes: usize,
-    dropped: usize,
+    limits: &Limits,
+    mut dropped: usize,
 ) -> Value {
+    let max_bytes = limits.max_attribute_bytes;
     let mut map = Map::new();
     for (key, value) in span {
         if mapping::is_mapped_key(key) {
+            continue;
+        }
+        if map.len() >= limits.max_attributes_per_span {
+            dropped += 1;
             continue;
         }
         let mut value = value.clone();
@@ -789,11 +790,53 @@ mod tests {
     }
 
     #[test]
-    fn an_invalid_parent_is_dropped_rather_than_failing_the_span() {
+    fn a_malformed_parent_is_rejected_rather_than_promoted_to_root() {
+        for parent in [vec![9; 4], vec![0; 8]] {
+            let mut child = span();
+            child.name = "child-tool".to_owned();
+            child.parent_span_id = parent;
+            let batch = one(child);
+            assert!(batch.spans.is_empty());
+            assert!(batch.traces.is_empty());
+            assert_eq!(
+                batch.rejected.first().unwrap().reason,
+                RejectReason::InvalidParentSpanId
+            );
+        }
+    }
+
+    #[test]
+    fn a_flood_of_custom_attributes_cannot_evict_the_column_keys() {
+        let limits = Limits {
+            max_attributes_per_span: 3,
+            ..Limits::default()
+        };
         let mut span = span();
-        span.parent_span_id = vec![9; 4];
-        let batch = one(span);
-        assert_eq!(batch.spans.first().unwrap().parent_span_id, None);
+        span.attributes = (0..10)
+            .map(|n| attribute(&format!("custom.k{n:02}"), string("x")))
+            .collect();
+        span.attributes
+            .push(attribute("gen_ai.request.model", string("kept-model")));
+        span.attributes
+            .push(attribute("gen_ai.usage.input_tokens", integer(40)));
+        let batch = normalise(&request(vec![span]), &limits, &NoPrice);
+        let row = batch.spans.first().unwrap();
+        assert_eq!(row.model.as_deref(), Some("kept-model"));
+        assert_eq!(row.tokens_input, 40);
+        assert_eq!(
+            row.attributes.get("hyperion.dropped_attributes"),
+            Some(&json!(7))
+        );
+    }
+
+    #[test]
+    fn an_invalid_first_copy_does_not_reject_a_valid_second_copy() {
+        let mut broken = span();
+        broken.end_time_unix_nano = broken.start_time_unix_nano - 1;
+        let batch = normalise(&request(vec![broken, span()]), &Limits::default(), &NoPrice);
+        assert_eq!(batch.spans.len(), 1);
+        let reasons: Vec<_> = batch.rejected.iter().map(|r| r.reason).collect();
+        assert_eq!(reasons, vec![RejectReason::EndBeforeStart]);
     }
 
     #[test]
