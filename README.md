@@ -25,15 +25,33 @@ Status: under active development. See [docs/roadmap.md](docs/roadmap.md).
 docker compose up
 ```
 
-Open http://localhost:8080 and create the first account.
+Open <http://localhost:8080> and create the first account. The first user is the instance admin
+and owns the first organisation. `docker compose down -v` removes the database and the generated
+encryption key.
 
-Run a suite locally, without a server:
+### Send traces
+
+Point an OpenTelemetry exporter at the server. The endpoint is `POST /otlp/v1/traces` and the
+credential is a project API key (`hyp_sk_…`, created in the web app):
 
 ```bash
-hyperion eval run examples/support-bot.suite.yaml
-hyperion gate report.json --min-pass-rate 0.9
-hyperion import promptfoo promptfooconfig.yaml --out support.suite.yaml
+export OTEL_EXPORTER_OTLP_ENDPOINT="http://localhost:8080/otlp"
+export OTEL_EXPORTER_OTLP_PROTOCOL="http/protobuf"
+export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer hyp_sk_replace_me"
 ```
+
+### Gate CI
+
+Run a suite against your agent and gate the report. The run writes JSON, JUnit and HTML; `--gate`
+exits `1` when the pass-rate floor is missed, so CI needs no second command.
+
+```bash
+hyperion eval run examples/support-bot.suite.yaml --out report.json --html report.html \
+  --gate --min-pass-rate 0.9
+```
+
+`hyperion gate report.json --min-pass-rate 0.9` re-checks a saved report offline, without running
+anything.
 
 Every command and flag is in [docs/cli.md](docs/cli.md).
 
