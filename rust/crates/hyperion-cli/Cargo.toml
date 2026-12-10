@@ -15,6 +15,7 @@ hyperion-eval = { workspace = true }
 hyperion-db = { workspace = true }
 hyperion-api = { workspace = true }
 hyperion-worker = { workspace = true }
+thiserror = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 serde_norway = { workspace = true }
@@ -27,6 +28,7 @@ chrono = { workspace = true }
 reqwest = { workspace = true }
 
 [dev-dependencies]
+hyperion-db = { workspace = true, features = ["testing"] }
 wiremock = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true }

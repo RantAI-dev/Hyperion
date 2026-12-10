@@ -37,5 +37,8 @@ ENV HYPERION_LISTEN=0.0.0.0:8080 \
 USER hyperion
 WORKDIR /data
 EXPOSE 8080
+# No curl in the image: the binary probes its own /readyz.
+HEALTHCHECK --interval=10s --timeout=3s --start-period=15s --retries=5 \
+  CMD ["hyperion", "healthcheck"]
 ENTRYPOINT ["hyperion"]
 CMD ["serve", "--with-worker"]

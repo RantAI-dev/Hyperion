@@ -5,10 +5,10 @@
 use std::sync::Arc;
 
 use hyperion_db::Db;
+use hyperion_db::crypto::Cipher;
 
 use crate::auth::rate_limit::LoginLimiter;
 use crate::config::{ApiConfig, ConfigError};
-use crate::crypto::Cipher;
 use crate::playground_limit::PlaygroundLimiter;
 
 #[derive(Clone)]
@@ -28,7 +28,7 @@ impl AppState {
     pub fn new(db: Db, config: ApiConfig) -> Result<Self, ConfigError> {
         let cipher = Cipher::new(&config.encryption_key).map_err(|_| ConfigError {
             variable: "HYPERION_ENCRYPTION_KEY",
-            reason: "must be base64 of exactly 32 bytes",
+            reason: "must be 64 hex characters or base64 of exactly 32 bytes".into(),
         })?;
         Ok(Self {
             db,

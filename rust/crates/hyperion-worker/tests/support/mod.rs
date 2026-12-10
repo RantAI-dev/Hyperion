@@ -17,9 +17,9 @@ use hyperion_core::{
     Assertion, AssertionKind, CaseInput, CasePolicy, CaseSpec, SuiteDefaults, SuiteSpec,
 };
 use hyperion_db::Db;
+use hyperion_db::crypto::Cipher;
 use hyperion_db::repo::jobs;
 use hyperion_db::testing::{TestDb, seed_org};
-use hyperion_worker::crypto::Cipher;
 use hyperion_worker::{ALL_KINDS, Worker, WorkerConfig};
 use serde_json::{Value, json};
 use uuid::Uuid;
