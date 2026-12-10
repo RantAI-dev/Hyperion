@@ -156,7 +156,7 @@ async fn create_policy(
     let name = request.name.trim().to_owned();
     let mut check = Validation::new();
     check_key(&mut check, &key);
-    check.name("name", &name, 200);
+    check.name("/name", &name, 200);
     check_stage(&mut check, &request.stage);
     check_on_fail(&mut check, &request.on_fail);
     check_checks(&mut check, &request.checks);
@@ -220,7 +220,7 @@ async fn update_policy(
 
     let mut check = Validation::new();
     check_key(&mut check, &key);
-    check.name("name", &name, 200);
+    check.name("/name", &name, 200);
     check_stage(&mut check, &stage);
     check_on_fail(&mut check, &on_fail);
     check_checks(&mut check, &checks);
