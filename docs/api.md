@@ -137,6 +137,32 @@ Embed token claims: `{ "iss": "<embedKeyId>", "org": "<orgId>", "project": "<pro
 - Span: `{spanId, parentSpanId, name, kind, operation, model, provider, status, statusMessage, input, output,
   tokensInput, tokensOutput, costMicroUsd, attributes, events, startedAt, endedAt, durationMs}`.
 
+## Guard
+
+Runtime checks the host product calls inline, on its hot path: `stage: "input"` before a user
+message reaches its agent, `stage: "output"` before an agent answer reaches the user. Configure the
+policy here, then call it; a product team changes the checks without a deploy.
+
+- `GET/POST /v1/projects/{p}/guard-policies` · `GET/PATCH/DELETE …/guard-policies/{policyId}` →
+  `GuardPolicy {id, projectId, key, name, stage, checks, redactKinds, onFail, isEnabled, createdAt,
+  updatedAt}`. Body `{key, name, stage: "input"|"output", checks, redactKinds?, onFail: "block"|"flag",
+  isEnabled?}`; `PATCH` takes any subset. `key` is lower kebab-case 1–64 and unique per project
+  (`409 conflict`).
+- `checks` is 1–20 assertion objects of the **rule** family; a judged check (e.g. `toxicity`,
+  `llm_rubric`) is `400 invalid_request` at `checks/<i>`, because a model call does not belong on the
+  host's hot path. `redactKinds` is a subset of `email`, `phone`, `nik`, `credit_card`, `iban`; an
+  unknown name is `400 invalid_request` at `redactKinds/<i>`. The audit trail records
+  `guard_policy.created|updated|deleted` with the key and name only.
+- `POST /v1/projects/{p}/guard/{policyKey}` `{text, traceId?}` → `200 {decision, text, violations,
+  latencyMs}`. `decision` is `allow` (no check failed), `block` or `flag` (a check failed and the
+  policy's `onFail` says what that does). `text` is the input with `redactKinds` applied, on every
+  decision; `violations` is `[{metric, reason}]` for the checks that failed. A missing or disabled
+  policy is `404 not_found`; `text` over `HYPERION_MAX_PAYLOAD_BYTES` is `400 invalid_request` at
+  `/text`. The route writes nothing.
+- Auth: a project API key with `ingest`, `read` or `admin`, or a session with read. An embed token is
+  `403 permission_denied`. A policy edited through these routes is evicted from the serving process's
+  cache at once; another server process may serve the previous version for up to 10 seconds.
+
 ## Red team
 
 - `POST /v1/projects/{p}/redteam/scans` `{targetId, plugins, strategies, languages, casesPerPlugin?, purpose, canaries?,

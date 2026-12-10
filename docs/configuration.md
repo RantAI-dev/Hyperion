@@ -22,7 +22,7 @@ Names are `SCREAMING_SNAKE_CASE`, the unit is in a name that has one, and boolea
 | `HYPERION_WEB_DIR` | — (unset) | Directory holding the built web app (`web/dist`). Served at `/`, with `index.html` as the fallback for client-side routes that are not under `/v1` or `/otlp`. Unset means the server serves no web app and unknown paths answer the JSON `404`. |
 | `HYPERION_EMBED_DIR` | — (unset) | Directory holding the built embed bundle (`packages/embed/dist`). `GET /embed/hyperion.js` serves `hyperion.js` from it with `Cache-Control: public, max-age=300` and an ETag. Unset means that route is a JSON `404`. |
 | `HYPERION_MAX_BODY_BYTES` | `10485760` (10 MiB) | Largest accepted request body, in bytes, across every route. A larger body is `413 payload_too_large`. Accepts `1` to `1073741824`. |
-| `HYPERION_MAX_PAYLOAD_BYTES` | `65536` | Longest stored input or output text per trace or span. |
+| `HYPERION_MAX_PAYLOAD_BYTES` | `65536` | Longest stored input or output text per trace or span, and the longest `text` the guard routes accept (a longer one is `400 invalid_request` at `/text`). Accepts `1` to `104857600`. |
 | `HYPERION_ALLOW_INSECURE_WEBHOOKS` | `false` | `true` lets a webhook use `http://` as well as `https://`. Keep it `false` on an instance reachable from the internet: a signing secret would travel in clear text. |
 | `HYPERION_ALLOW_PRIVATE_NETWORKS` | `false` | `true` lets a target, judge or playground call, and a webhook or judge base URL, resolve to a private, loopback or link-local address, including the names `localhost`, `*.localhost`, `*.local` and `*.internal`. Keep it `false` for hosted instances; a self-hosted instance whose agents live on its own network sets it. Metadata and link-local addresses stay blocked either way. |
 

@@ -10,6 +10,7 @@ pub mod datasets;
 pub mod embed_keys;
 pub mod feedback;
 pub mod gate;
+pub mod guard;
 pub mod health;
 pub mod judges;
 pub mod me;
@@ -67,6 +68,7 @@ pub fn router() -> Router<AppState> {
         .merge(playground::routes())
         .merge(runs::routes())
         .merge(gate::routes())
+        .merge(guard::routes())
         .merge(reports::routes())
         .merge(otlp::routes())
         .merge(traces::routes())
