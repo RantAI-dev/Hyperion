@@ -24,6 +24,7 @@ pub mod projects;
 pub mod prompt_diff;
 pub mod prompts;
 pub mod provisioning;
+pub mod redaction;
 pub mod redteam;
 pub mod reports;
 pub mod run_data;

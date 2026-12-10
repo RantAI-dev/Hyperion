@@ -10,7 +10,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use hyperion_db::models::trace::Span as SpanRowRecord;
-use hyperion_db::repo::{jobs, model_prices, online_evaluators, traces};
+use hyperion_db::repo::{jobs, model_prices, online_evaluators, projects, traces};
 use hyperion_ingest::{
     Batch, CostFn, Encoding, IngestError, Limits, RejectReason, SpanRow, TraceDelta,
     decode_with_limits, normalise, trace_totals,
@@ -24,6 +24,7 @@ use crate::auth::Caller;
 use crate::error::{ApiResult, AppError};
 use crate::error_codes::ErrorCode;
 use crate::extract::RawBody;
+use crate::resources::redaction;
 use crate::state::AppState;
 
 pub fn routes() -> Router<AppState> {
@@ -87,8 +88,15 @@ async fn ingest(
     })?;
 
     let mut tx = state.db().tenant(key.org_id).await?;
+    // Settings are read once, in the same tenant transaction, so the whole export is redacted
+    // with one consistent configuration.
+    let project = projects::get(&mut tx, key.org_id, project_id)
+        .await?
+        .ok_or_else(AppError::not_found)?;
+    let redaction_kinds = redaction::kinds_from(&project);
     let prices = model_prices::list(&mut tx).await?;
-    let batch = normalise(&request, &limits, &DbPrices { rows: &prices });
+    let mut batch = normalise(&request, &limits, &DbPrices { rows: &prices });
+    redaction::apply(&mut batch, &redaction_kinds);
 
     // The trace rows are upserted and locked before any span is written. Two exports of the same
     // trace then serialize: the second cannot recompute totals from a read that misses the first's

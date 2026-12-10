@@ -4,14 +4,15 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::post;
 use axum::{Extension, Json, Router};
-use hyperion_db::repo::{annotation, feedback, webhooks};
+use hyperion_db::repo::{annotation, feedback, projects, webhooks};
 use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::access::{EmbedRoute, Need, ProjectAccess};
-use crate::error::ApiResult;
+use crate::error::{ApiResult, AppError};
 use crate::extract::JsonBody;
 use crate::resources::common::{self, Validation};
+use crate::resources::redaction;
 use crate::resources::traces::{require_trace_target, resolve_trace};
 use crate::state::AppState;
 use crate::views::trace::FeedbackView;
@@ -45,7 +46,7 @@ async fn create_feedback(
     if !matches!(request.value, -1 | 1) {
         check.push("value", "Use 1 or -1.");
     }
-    let comment = request.comment.unwrap_or_default().trim().to_owned();
+    let mut comment = request.comment.unwrap_or_default().trim().to_owned();
     if comment.chars().count() > 2_000 {
         check.push("comment", "Use at most 2000 characters.");
     }
@@ -61,6 +62,10 @@ async fn create_feedback(
     };
 
     let mut tx = state.db().tenant(access.org_id).await?;
+    let project = projects::get(&mut tx, access.org_id, access.project_id)
+        .await?
+        .ok_or_else(AppError::not_found)?;
+    comment = redaction::redact_text(comment, &redaction::kinds_from(&project));
     let trace = resolve_trace(&mut tx, &access, &request.trace_id).await?;
     require_trace_target(&mut tx, &access, &trace).await?;
 

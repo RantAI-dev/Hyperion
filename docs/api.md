@@ -120,6 +120,9 @@ Embed token claims: `{ "iss": "<embedKeyId>", "org": "<orgId>", "project": "<pro
 
 - `POST /otlp/v1/traces` — OTLP/HTTP, `application/x-protobuf` or `application/json`, gzip accepted; API key with
   `ingest`. Responds per the OTLP spec (`ExportTraceServiceResponse`, partial success when spans were rejected).
+  When the project's `settings.redaction.kinds` is non-empty, span and trace `input`, `output` and `statusMessage`,
+  every span-attribute and span-event string, and feedback comments are redacted before storage; each match becomes
+  `[REDACTED:<kind>]`. Empty or missing `kinds` stores the text unchanged.
 - `GET /v1/projects/{p}/traces` (`sessionId`, `targetKey`, `status`, `q`, `from`, `to`, `hasFeedback`) paged
 - `GET …/traces/{traceId}` → Trace with `spans: Span[]` (flat, with `parentSpanId`), `scores`, `feedback`
 - `GET …/sessions` paged `{sessionId, traceCount, firstAt, lastAt, externalUserId}` · `GET …/sessions/{sessionId}` → traces in order

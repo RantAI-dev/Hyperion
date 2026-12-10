@@ -277,6 +277,122 @@ async fn a_protobuf_export_is_answered_in_protobuf() {
 }
 
 #[tokio::test]
+async fn project_redaction_scrubs_ingested_text_and_feedback() {
+    let setup = setup().await;
+    let clean_trace = "aa000000000000000000000000000001";
+    let exported = setup
+        .app
+        .send_bytes(
+            axum::http::Method::POST,
+            "/otlp/v1/traces",
+            json_export(
+                clean_trace,
+                "chat",
+                "mail ada@example.com",
+                "call +628123456789",
+                "sess-1",
+            ),
+            Auth::Bearer(&setup.key),
+            &json_headers(),
+        )
+        .await;
+    assert_eq!(exported.status, StatusCode::OK, "{}", exported.body);
+    let clean = setup
+        .app
+        .get(
+            &format!("/v1/projects/{}/traces/{clean_trace}", setup.project_id),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(clean.json()["input"], "mail ada@example.com");
+    assert_eq!(clean.json()["output"], "call +628123456789");
+
+    let patched = setup
+        .app
+        .patch(
+            &format!("/v1/projects/{}", setup.project_id),
+            json!({"settings": {"redaction": {"kinds": ["email", "phone"]}}}),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(patched.status, StatusCode::OK, "{}", patched.body);
+
+    let trace_id = "bb000000000000000000000000000002";
+    let body = json!({
+        "resourceSpans": [{"scopeSpans": [{"spans": [{
+            "traceId": trace_id,
+            "spanId": "9999999999999999",
+            "name": "chat",
+            "startTimeUnixNano": START_NANOS.to_string(),
+            "endTimeUnixNano": (START_NANOS + DURATION_NANOS).to_string(),
+            "status": {"code": 2, "message": "failed for ada@example.com"},
+            "attributes": [
+                attribute_string("hyperion.input", "mail ada@example.com"),
+                attribute_string("hyperion.output", "call +628123456789"),
+                attribute_string("contact", "ada@example.com / +628123456789"),
+                {"key": "nested", "value": {"kvlistValue": {"values": [
+                    {"key": "deep", "value": {"stringValue": "ada@example.com"}}
+                ]}}}
+            ],
+            "events": [{
+                "name": "note",
+                "timeUnixNano": START_NANOS.to_string(),
+                "attributes": [attribute_string("detail", "+628123456789")]
+            }]
+        }]}]}]
+    });
+    let exported = setup
+        .app
+        .send_bytes(
+            axum::http::Method::POST,
+            "/otlp/v1/traces",
+            body.to_string().into_bytes(),
+            Auth::Bearer(&setup.key),
+            &json_headers(),
+        )
+        .await;
+    assert_eq!(exported.status, StatusCode::OK, "{}", exported.body);
+
+    let reply = setup
+        .app
+        .get(
+            &format!("/v1/projects/{}/traces/{trace_id}", setup.project_id),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let body = reply.json();
+    assert_eq!(body["input"], "mail [REDACTED:email]");
+    assert_eq!(body["output"], "call [REDACTED:phone]");
+    let span = &body["spans"][0];
+    assert_eq!(span["statusMessage"], "failed for [REDACTED:email]");
+    assert_eq!(span["input"], "mail [REDACTED:email]");
+    assert_eq!(span["output"], "call [REDACTED:phone]");
+    assert_eq!(
+        span["attributes"]["contact"],
+        "[REDACTED:email] / [REDACTED:phone]"
+    );
+    assert_eq!(span["attributes"]["nested"]["deep"], "[REDACTED:email]");
+    assert_eq!(
+        span["events"][0]["attributes"]["detail"],
+        "[REDACTED:phone]"
+    );
+
+    let feedback = setup
+        .app
+        .post(
+            &format!("/v1/projects/{}/feedback", setup.project_id),
+            json!({"traceId": trace_id, "value": 1, "comment": "mail ada@example.com"}),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(feedback.status, StatusCode::CREATED, "{}", feedback.body);
+    assert_eq!(feedback.json()["comment"], "mail [REDACTED:email]");
+
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_gzip_export_is_decompressed_within_the_limit() {
     let setup = setup().await;
     let body = include_bytes!("fixtures/otlp_trace.json.gz").to_vec();
