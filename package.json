@@ -1,0 +1,16 @@
+{
+  "name": "hyperion",
+  "private": true,
+  "type": "module",
+  "workspaces": ["web", "packages/*"],
+  "scripts": {
+    "typecheck": "bun run --filter '*' typecheck",
+    "lint": "biome check .",
+    "boundaries": "bun scripts/check-boundaries.ts",
+    "test": "bun run --filter '*' test"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.10",
+    "typescript": "7.0.2"
+  }
+}

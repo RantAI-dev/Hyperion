@@ -1,0 +1,140 @@
+/*
+ * Hyperion design tokens. The world is the clinical observation chart: chart paper with a pale
+ * printed grid, a deep header band, blue and red observation inks, and early-warning zone tints
+ * that mean exactly one thing each (watch, escalate, critical). The embed components read these
+ * same custom properties, so a host can re-theme by overriding them.
+ */
+:root {
+  color-scheme: light;
+
+  /* Paper and ink */
+  --paper: oklch(0.975 0.004 200);
+  --paper-raised: oklch(0.995 0.002 200);
+  --paper-sunken: oklch(0.948 0.006 210);
+  --grid: oklch(0.86 0.025 240);
+  --grid-faint: oklch(0.92 0.015 240);
+  --ink: oklch(0.24 0.025 240);
+  --ink-2: oklch(0.42 0.025 240);
+  --ink-3: oklch(0.53 0.02 240);
+
+  /* The chart's header band: the shell rail */
+  --band: oklch(0.29 0.045 235);
+  --band-2: oklch(0.35 0.05 235);
+  --band-ink: oklch(0.96 0.01 220);
+  --band-ink-2: oklch(0.8 0.025 225);
+  --band-line: oklch(0.4 0.045 235);
+
+  /* Observation inks: blue records and selects, red marks what got worse */
+  --blue: oklch(0.5 0.15 255);
+  --blue-strong: oklch(0.43 0.16 255);
+  --blue-tint: oklch(0.94 0.03 250);
+  --red: oklch(0.53 0.19 27);
+  --red-tint: oklch(0.95 0.03 25);
+  --green: oklch(0.52 0.12 155);
+  --green-tint: oklch(0.95 0.035 155);
+
+  /* Early-warning zones, used as bands and state tints only */
+  --zone-watch: oklch(0.95 0.07 95);
+  --zone-escalate: oklch(0.9 0.08 65);
+  --zone-critical: oklch(0.89 0.07 25);
+  --zone-watch-ink: oklch(0.45 0.09 85);
+  --zone-escalate-ink: oklch(0.47 0.12 55);
+
+  --focus: oklch(0.55 0.17 255);
+  --selection: oklch(0.88 0.06 250);
+  --scrim: oklch(0.2 0.03 240 / 0.4);
+
+  /* Type */
+  --font-ui:
+    "Atkinson Hyperlegible Next Variable", "Atkinson Hyperlegible Next", system-ui, sans-serif;
+  --font-data:
+    "Atkinson Hyperlegible Mono Variable", "Atkinson Hyperlegible Mono", ui-monospace, monospace;
+  --text-xs: 0.75rem;
+  --text-sm: 0.8125rem;
+  --text-md: 0.875rem;
+  --text-lg: 1rem;
+  --text-xl: 1.1875rem;
+  --text-2xl: 1.4375rem;
+  --text-3xl: 1.75rem;
+  --leading-tight: 1.2;
+  --leading: 1.45;
+
+  /* Space and shape */
+  --s-1: 0.25rem;
+  --s-2: 0.5rem;
+  --s-3: 0.75rem;
+  --s-4: 1rem;
+  --s-5: 1.5rem;
+  --s-6: 2rem;
+  --s-7: 3rem;
+  --radius-sm: 4px;
+  --radius: 6px;
+  --rail-width: 15rem;
+  --shadow-pop: 0 6px 24px oklch(0.25 0.04 240 / 0.16), 0 1px 3px oklch(0.25 0.04 240 / 0.12);
+
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --t-fast: 140ms;
+  --t: 200ms;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --paper: oklch(0.2 0.015 240);
+    --paper-raised: oklch(0.235 0.017 240);
+    --paper-sunken: oklch(0.175 0.014 240);
+    --grid: oklch(0.36 0.025 240);
+    --grid-faint: oklch(0.28 0.02 240);
+    --ink: oklch(0.93 0.01 230);
+    --ink-2: oklch(0.79 0.015 230);
+    --ink-3: oklch(0.68 0.015 230);
+    --band: oklch(0.16 0.025 240);
+    --band-2: oklch(0.22 0.03 240);
+    --band-line: oklch(0.28 0.03 240);
+    --blue: oklch(0.72 0.12 250);
+    --blue-strong: oklch(0.78 0.11 250);
+    --blue-tint: oklch(0.3 0.05 250);
+    --red: oklch(0.71 0.15 25);
+    --red-tint: oklch(0.3 0.06 25);
+    --green: oklch(0.74 0.12 155);
+    --green-tint: oklch(0.3 0.05 155);
+    --zone-watch: oklch(0.33 0.05 95);
+    --zone-escalate: oklch(0.34 0.06 60);
+    --zone-critical: oklch(0.33 0.07 25);
+    --zone-watch-ink: oklch(0.85 0.1 95);
+    --zone-escalate-ink: oklch(0.83 0.1 60);
+    --focus: oklch(0.75 0.12 250);
+    --selection: oklch(0.38 0.07 250);
+    --shadow-pop: 0 8px 28px oklch(0 0 0 / 0.45), 0 1px 3px oklch(0 0 0 / 0.4);
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --paper: oklch(0.2 0.015 240);
+  --paper-raised: oklch(0.235 0.017 240);
+  --paper-sunken: oklch(0.175 0.014 240);
+  --grid: oklch(0.36 0.025 240);
+  --grid-faint: oklch(0.28 0.02 240);
+  --ink: oklch(0.93 0.01 230);
+  --ink-2: oklch(0.79 0.015 230);
+  --ink-3: oklch(0.68 0.015 230);
+  --band: oklch(0.16 0.025 240);
+  --band-2: oklch(0.22 0.03 240);
+  --band-line: oklch(0.28 0.03 240);
+  --blue: oklch(0.72 0.12 250);
+  --blue-strong: oklch(0.78 0.11 250);
+  --blue-tint: oklch(0.3 0.05 250);
+  --red: oklch(0.71 0.15 25);
+  --red-tint: oklch(0.3 0.06 25);
+  --green: oklch(0.74 0.12 155);
+  --green-tint: oklch(0.3 0.05 155);
+  --zone-watch: oklch(0.33 0.05 95);
+  --zone-escalate: oklch(0.34 0.06 60);
+  --zone-critical: oklch(0.33 0.07 25);
+  --zone-watch-ink: oklch(0.85 0.1 95);
+  --zone-escalate-ink: oklch(0.83 0.1 60);
+  --focus: oklch(0.75 0.12 250);
+  --selection: oklch(0.38 0.07 250);
+  --shadow-pop: 0 8px 28px oklch(0 0 0 / 0.45), 0 1px 3px oklch(0 0 0 / 0.4);
+}

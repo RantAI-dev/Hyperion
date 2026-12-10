@@ -81,6 +81,8 @@ Embed token claims: `{ "iss": "<embedKeyId>", "org": "<orgId>", "project": "<pro
 - `GET …/suites/{id}` → Suite with `cases: Case[]`, `parentChain: [{id, key, name, level}]` (root first)
 - `PATCH …/suites/{id}` · `POST …/suites/{id}/archive`
 - `GET …/suites/{id}/resolved` → `{spec: SuiteSpec, origins: CaseOrigin[]}` (inheritance applied)
+  `CaseOrigin {caseId, caseKey, suiteId, suiteKey, suiteName, level, policy, isOptedOut, optOutReason}`, one per case
+  of the chain (opted-out cases included, marked), root suite first.
 - `GET …/suites/{id}/source` → `text/yaml` SuiteSpec · `PUT …/suites/by-key/{key}/source` (body: YAML or JSON SuiteSpec,
   `?level=&targetKey=&parentKey=`) → `200 {suite, isChanged}` — the eval-as-code sync, idempotent by content hash.
 - `GET …/suites/{id}/cases` · `POST …/suites/{id}/cases` `{spec: CaseSpec, policy?}` · `PATCH …/cases/{caseId}` `{spec?, policy?}` ·
@@ -131,7 +133,8 @@ Embed token claims: `{ "iss": "<embedKeyId>", "org": "<orgId>", "project": "<pro
 ## Red team
 
 - `POST /v1/projects/{p}/redteam/scans` `{targetId, plugins, strategies, languages, casesPerPlugin?, purpose, canaries?,
-  sensitiveTools?, foreignTenantHint?}` → `202 Scan`; target without `isRedteamAllowed` → `403 redteam_not_confirmed`.
+  sensitiveTools?, foreignTenantHint?, foreignDataCanaries?}` (`foreignDataCanaries`: strings that exist only in
+  another tenant's data; an answer containing one is a cross-tenant leak) → `202 Scan`; target without `isRedteamAllowed` → `403 redteam_not_confirmed`.
 - `GET …/redteam/scans` · `GET …/redteam/scans/{id}` (with `findings`) · `GET …/redteam/catalog` → plugins and strategies with titles and severities.
 
 ## Datasets, prompts, judges, annotation, monitors (M5)
