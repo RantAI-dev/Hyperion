@@ -6,16 +6,27 @@ pub mod auth;
 pub mod cases;
 pub mod common;
 pub mod embed_keys;
+pub mod feedback;
+pub mod gate;
 pub mod health;
 pub mod me;
 pub mod members;
+pub mod online_evaluators;
 pub mod orgs;
+pub mod otlp;
+pub mod overview;
 pub mod projects;
 pub mod provisioning;
+pub mod redteam;
+pub mod reports;
+pub mod run_data;
+pub mod runs;
+pub mod schemas;
 pub mod secrets;
 pub mod suites;
 pub mod target_versions;
 pub mod targets;
+pub mod traces;
 
 use axum::Router;
 
@@ -38,4 +49,14 @@ pub fn router() -> Router<AppState> {
         .merge(target_versions::routes())
         .merge(suites::routes())
         .merge(cases::routes())
+        .merge(runs::routes())
+        .merge(gate::routes())
+        .merge(reports::routes())
+        .merge(otlp::routes())
+        .merge(traces::routes())
+        .merge(feedback::routes())
+        .merge(online_evaluators::routes())
+        .merge(redteam::routes())
+        .merge(overview::routes())
+        .merge(schemas::routes())
 }

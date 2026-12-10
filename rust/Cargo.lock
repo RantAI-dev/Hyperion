@@ -1433,6 +1433,8 @@ dependencies = [
  "hyperion-core",
  "hyperion-db",
  "hyperion-eval",
+ "hyperion-ingest",
+ "hyperion-providers",
  "jsonwebtoken",
  "opentelemetry-proto",
  "prost",

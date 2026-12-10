@@ -1,0 +1,170 @@
+//! Online evaluators: the assertions that score a sampled share of production traces.
+use serde_json::Value;
+use sqlx::PgConnection;
+use uuid::Uuid;
+
+use crate::error::DbError;
+use crate::models::monitor::OnlineEvaluator;
+
+/// What a new evaluator carries.
+pub struct NewOnlineEvaluator<'a> {
+    pub org_id: Uuid,
+    pub project_id: Uuid,
+    pub name: &'a str,
+    pub assertion: &'a Value,
+    pub sample_rate: f64,
+    pub filter: &'a Value,
+    pub judge_id: Option<Uuid>,
+    pub is_enabled: bool,
+}
+
+/// What an update may change; `None` leaves a field alone.
+pub struct OnlineEvaluatorUpdate<'a> {
+    pub name: Option<&'a str>,
+    pub assertion: Option<&'a Value>,
+    pub sample_rate: Option<f64>,
+    pub filter: Option<&'a Value>,
+    /// Set to `Some(None)` to clear the judge, `Some(Some(id))` to point at one.
+    pub judge_id: Option<Option<Uuid>>,
+    pub is_enabled: Option<bool>,
+}
+
+/// One page of a project's evaluators, oldest first.
+///
+/// # Errors
+/// A driver error.
+pub async fn list(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    project_id: Uuid,
+) -> Result<Vec<OnlineEvaluator>, DbError> {
+    let rows = sqlx::query_as::<_, OnlineEvaluator>(
+        "select * from online_evaluators
+         where org_id = $1 and project_id = $2
+         order by created_at, id",
+    )
+    .bind(org_id)
+    .bind(project_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(rows)
+}
+
+/// The project's enabled evaluators, oldest first so scoring order is stable.
+///
+/// # Errors
+/// A driver error.
+pub async fn list_enabled(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    project_id: Uuid,
+) -> Result<Vec<OnlineEvaluator>, DbError> {
+    let rows = sqlx::query_as::<_, OnlineEvaluator>(
+        "select * from online_evaluators
+         where org_id = $1 and project_id = $2 and is_enabled
+         order by created_at, id",
+    )
+    .bind(org_id)
+    .bind(project_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(rows)
+}
+
+/// Finds one evaluator of the tenant.
+///
+/// # Errors
+/// A driver error.
+pub async fn get(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    id: Uuid,
+) -> Result<Option<OnlineEvaluator>, DbError> {
+    let row = sqlx::query_as::<_, OnlineEvaluator>(
+        "select * from online_evaluators where org_id = $1 and id = $2",
+    )
+    .bind(org_id)
+    .bind(id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(row)
+}
+
+/// Inserts one evaluator.
+///
+/// # Errors
+/// A driver error.
+pub async fn create(
+    conn: &mut PgConnection,
+    new: &NewOnlineEvaluator<'_>,
+) -> Result<OnlineEvaluator, DbError> {
+    let row = sqlx::query_as::<_, OnlineEvaluator>(
+        "insert into online_evaluators
+           (id, org_id, project_id, name, assertion, sample_rate, filter, judge_id, is_enabled)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9) returning *",
+    )
+    .bind(Uuid::now_v7())
+    .bind(new.org_id)
+    .bind(new.project_id)
+    .bind(new.name)
+    .bind(new.assertion)
+    .bind(new.sample_rate)
+    .bind(new.filter)
+    .bind(new.judge_id)
+    .bind(new.is_enabled)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(row)
+}
+
+/// Updates the editable fields.
+///
+/// # Errors
+/// `DbError::NotFound` when the evaluator is not this tenant's.
+pub async fn update(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    id: Uuid,
+    update: &OnlineEvaluatorUpdate<'_>,
+) -> Result<OnlineEvaluator, DbError> {
+    let row = sqlx::query_as::<_, OnlineEvaluator>(
+        "update online_evaluators set
+           name = coalesce($3::text, name),
+           assertion = coalesce($4::jsonb, assertion),
+           sample_rate = coalesce($5::float8, sample_rate),
+           filter = coalesce($6::jsonb, filter),
+           judge_id = case when $7 then $8::uuid else judge_id end,
+           is_enabled = coalesce($9::bool, is_enabled),
+           updated_at = now()
+         where org_id = $1 and id = $2 returning *",
+    )
+    .bind(org_id)
+    .bind(id)
+    .bind(update.name)
+    .bind(update.assertion)
+    .bind(update.sample_rate)
+    .bind(update.filter)
+    .bind(update.judge_id.is_some())
+    .bind(update.judge_id.flatten())
+    .bind(update.is_enabled)
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or(DbError::NotFound)?;
+    Ok(row)
+}
+
+/// Deletes one evaluator.
+///
+/// # Errors
+/// `DbError::NotFound` when the evaluator is not this tenant's.
+pub async fn delete(conn: &mut PgConnection, org_id: Uuid, id: Uuid) -> Result<(), DbError> {
+    let result = sqlx::query("delete from online_evaluators where org_id = $1 and id = $2")
+        .bind(org_id)
+        .bind(id)
+        .execute(&mut *conn)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(DbError::NotFound);
+    }
+    Ok(())
+}

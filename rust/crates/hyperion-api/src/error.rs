@@ -55,6 +55,12 @@ impl AppError {
     }
 
     #[must_use]
+    pub fn details(mut self, details: serde_json::Value) -> Self {
+        self.api = self.api.details(details);
+        self
+    }
+
+    #[must_use]
     pub fn retry_after(mut self, seconds: u64) -> Self {
         self.api = self.api.retry_after(seconds);
         self

@@ -160,6 +160,43 @@ impl TestApp {
         .await
     }
 
+    /// A request whose body is bytes: OTLP protobuf, a gzip export, a YAML source.
+    pub async fn send_bytes(
+        &self,
+        method: Method,
+        path: &str,
+        body: Vec<u8>,
+        auth: Auth<'_>,
+        extra: &[(&str, &str)],
+    ) -> Reply {
+        let mut builder = Request::builder().method(method.clone()).uri(path);
+        for (name, value) in extra {
+            builder = builder.header(*name, *value);
+        }
+        match auth {
+            Auth::None => {}
+            Auth::Cookie(token) => {
+                builder = builder.header(header::COOKIE, format!("hyperion_session={token}"));
+            }
+            Auth::Bearer(token) => {
+                builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
+            }
+        }
+        if method != Method::GET {
+            builder = builder.header("x-requested-with", "hyperion");
+        }
+        let request = builder.body(Body::from(body)).unwrap();
+        let response = self.router.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        Reply {
+            status,
+            headers,
+            body: String::from_utf8_lossy(&bytes).into_owned(),
+        }
+    }
+
     async fn send_extra(
         &self,
         method: Method,
@@ -342,6 +379,119 @@ impl TestApp {
             .await;
         assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
         reply.json()["secret"].as_str().unwrap().to_owned()
+    }
+
+    /// A tenant transaction, for a test that stores a finished run without a worker.
+    pub async fn tenant(&self, org_id: &str) -> hyperion_db::Tx {
+        let org_id = uuid::Uuid::parse_str(org_id).unwrap();
+        self.db.db.tenant(org_id).await.unwrap()
+    }
+
+    /// Stores one trial of a run, with one score, as the worker would.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one argument per trial field a test wants to set"
+    )]
+    pub async fn add_trial(
+        &self,
+        org_id: &str,
+        project_id: &str,
+        run_id: &str,
+        case_key: &str,
+        index: u32,
+        is_passed: bool,
+        output_text: &str,
+        latency_ms: i64,
+    ) -> String {
+        let org_id = uuid::Uuid::parse_str(org_id).unwrap();
+        let project_id = uuid::Uuid::parse_str(project_id).unwrap();
+        let run_id = uuid::Uuid::parse_str(run_id).unwrap();
+        let output = hyperion_core::TargetOutput {
+            text: output_text.to_owned(),
+            latency_ms: u64::try_from(latency_ms).unwrap_or_default(),
+            ..hyperion_core::TargetOutput::default()
+        };
+        let score = hyperion_core::Score {
+            metric: "contains".to_owned(),
+            value: if is_passed { 1.0 } else { 0.0 },
+            is_passed,
+            source: hyperion_core::ScoreSource::Rule,
+            // The report renders a failed score's reason; using the output text here proves the
+            // renderer escapes trial text even when it contains markup.
+            reason: (!is_passed).then(|| output_text.to_owned()),
+        };
+        let mut tx = self.db.db.tenant(org_id).await.unwrap();
+        let trial = hyperion_db::repo::trials::insert(
+            &mut tx,
+            hyperion_db::repo::trials::NewTrial {
+                org_id,
+                project_id,
+                run_id,
+                case_key,
+                index,
+                output: Some(&output),
+                is_passed,
+                error: None,
+                latency_ms: Some(latency_ms),
+                cost_micro_usd: 10,
+                judge_cost_micro_usd: 0,
+                trace_id: None,
+                scores: std::slice::from_ref(&score),
+            },
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        trial.id.to_string()
+    }
+
+    /// Finishes a queued run with a summary, the way the worker records it.
+    pub async fn finish_run(
+        &self,
+        org_id: &str,
+        run_id: &str,
+        summary: &hyperion_core::RunSummary,
+        comparison: Option<Value>,
+        gate: Option<Value>,
+    ) {
+        let org_id = uuid::Uuid::parse_str(org_id).unwrap();
+        let run_id = uuid::Uuid::parse_str(run_id).unwrap();
+        let mut tx = self.db.db.tenant(org_id).await.unwrap();
+        hyperion_db::repo::runs::finish(
+            &mut tx,
+            org_id,
+            run_id,
+            hyperion_core::RunStatus::Succeeded,
+            Some(summary),
+            gate.as_ref(),
+            comparison.as_ref(),
+            None,
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+}
+
+/// A run summary with every field a test needs to set; the rest is consistent with it.
+#[must_use]
+pub fn summary(pass_rate: f64, cases: u32, trials: u32) -> hyperion_core::RunSummary {
+    let passed = (pass_rate * f64::from(trials))
+        .round()
+        .clamp(0.0, f64::from(trials)) as u32;
+    hyperion_core::RunSummary {
+        cases,
+        cases_passed: cases,
+        trials,
+        trials_passed: passed.min(trials),
+        pass_rate,
+        ci_low: pass_rate,
+        ci_high: pass_rate,
+        errors: 0,
+        cost_micro_usd: hyperion_core::MicroUsd(20),
+        latency_p50_ms: 10,
+        latency_p95_ms: 10,
+        metric_means: Vec::new(),
     }
 }
 

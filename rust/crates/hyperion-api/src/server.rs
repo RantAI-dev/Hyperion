@@ -53,6 +53,9 @@ pub fn router(state: AppState) -> Router {
         .fallback(spa_fallback)
         .method_not_allowed_fallback(method_not_allowed)
         .layer(DefaultBodyLimit::max(max_body_bytes))
+        // Outside the body limit on purpose: the limit then measures the decompressed bytes a gzip
+        // request actually spent, not the smaller compressed body.
+        .layer(tower_http::decompression::RequestDecompressionLayer::new())
         .layer(CompressionLayer::new())
         .layer(
             TraceLayer::new_for_http()

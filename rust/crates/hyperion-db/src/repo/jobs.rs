@@ -178,7 +178,7 @@ pub async fn cancel_for_run(
     let result = sqlx::query(
         "update jobs set status = 'cancelled'
          where org_id = $1 and status in ('queued', 'running')
-           and (payload->>'runId' = $2::text or dedupe_key = concat('run:', $2::text))",
+           and (payload->>'runId' = $2::text or dedupe_key = concat('eval_run:', $2::text))",
     )
     .bind(org_id)
     .bind(run_id)
