@@ -157,7 +157,7 @@ Embed token claims: `{ "iss": "<embedKeyId>", "org": "<orgId>", "project": "<pro
   `GET …/alerts` (`state`) paged, newest first, each with `slo: {id, name}`. Webhook body `{url, eventTypes, isEnabled}`;
   `POST …/webhooks` returns `201 {webhook, secret}` (signing secret shown once).
 - Shapes: DatasetItem `{id, input, expected, context, metadata, sourceTraceId, createdAt}`; `GET …/datasets/{id}` returns
-  Dataset with `items` (first 500; `?cursor=` for more). PromptVersion `{id, version, template, model, params, note, createdAt}`;
+  Dataset with `items` (first 500) and `nextCursor` (`?cursor=` for the next 500). PromptVersion `{id, version, template, model, params, note, createdAt}`;
   `GET …/prompts/{key}` returns Prompt with `versions` newest first and `labels: {name: version}`. AnnotationItem
   `{id, queueId, traceId, trialId, input, output, expected, reason, createdAt}`; `…/next` returns `204` when the queue is empty.
   Judge body `{key, name, provider: "openai"|"anthropic", model, config: {apiKeySecret?, baseUrl?, temperature?}, isDefault}`.
