@@ -428,6 +428,16 @@ async fn gate_flags_without_gate_are_a_usage_error() {
         .unwrap();
     assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
     assert!(stderr(&output).contains("--gate"), "{}", stderr(&output));
+
+    let output = hyperion()
+        .arg("eval")
+        .arg("run")
+        .arg(&suite)
+        .arg("--max-regressions")
+        .arg("0")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
 }
 
 #[tokio::test]
