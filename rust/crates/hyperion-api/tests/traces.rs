@@ -393,6 +393,47 @@ async fn project_redaction_scrubs_ingested_text_and_feedback() {
 }
 
 #[tokio::test]
+async fn project_redaction_rejects_an_unknown_kind() {
+    let app = TestApp::new().await;
+    let (cookie, signup) = app.signup("owner@example.com", "Acme").await;
+    let org_id = id_of(&signup, "/org/id");
+    let project_id = app.create_project(&cookie, &org_id, "Support").await;
+
+    let rejected = app
+        .patch(
+            &format!("/v1/projects/{project_id}"),
+            json!({"settings": {"redaction": {"kinds": ["email", "card"]}}}),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(
+        rejected.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        rejected.body
+    );
+    assert_eq!(rejected.code(), "invalid_request");
+    let errors = rejected.json()["error"]["errors"].clone();
+    assert_eq!(errors[0]["field"], "/settings/redaction/kinds/1");
+
+    // The same request with only real kinds is accepted, so the field error is the only change.
+    let accepted = app
+        .patch(
+            &format!("/v1/projects/{project_id}"),
+            json!({"settings": {"redaction": {"kinds": ["email", "credit_card"]}}}),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(accepted.status, StatusCode::OK, "{}", accepted.body);
+    assert_eq!(
+        accepted.json()["settings"]["redaction"]["kinds"],
+        json!(["email", "credit_card"])
+    );
+
+    app.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_gzip_export_is_decompressed_within_the_limit() {
     let setup = setup().await;
     let body = include_bytes!("fixtures/otlp_trace.json.gz").to_vec();
