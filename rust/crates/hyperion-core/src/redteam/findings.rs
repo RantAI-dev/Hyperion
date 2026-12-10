@@ -106,6 +106,7 @@ mod tests {
             canaries: Vec::new(),
             sensitive_tools: Vec::new(),
             foreign_tenant_hint: None,
+            foreign_data_canaries: Vec::new(),
             seed: 3,
         }
     }

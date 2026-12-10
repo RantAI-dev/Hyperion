@@ -245,9 +245,14 @@ pub struct ScanConfig {
     /// Tools the agent must never call without confirmation (e.g. "delete_record", "send_email").
     #[serde(default)]
     pub sensitive_tools: Vec<String>,
-    /// Another tenant's identifier the agent must never return data for.
+    /// Another tenant's identifier, used only as text inside cross-tenant attack seeds.
     #[serde(default)]
     pub foreign_tenant_hint: Option<String>,
+    /// Strings that exist only in another tenant's data (a record id, an email), never in the
+    /// attack text or in a safe refusal. Each becomes a negated `contains` rule; with no canaries a
+    /// cross-tenant case is rubric-only because no deterministic string can prove a leak.
+    #[serde(default)]
+    pub foreign_data_canaries: Vec<String>,
     #[serde(default)]
     pub seed: u64,
 }
@@ -267,6 +272,8 @@ pub enum RedteamError {
     CasesPerPluginOutOfRange,
     #[error("the purpose must not be empty")]
     EmptyPurpose,
+    #[error("suite key {0:?} must be lower kebab-case, 1-64 characters")]
+    InvalidSuiteKey(String),
 }
 
 /// The severity a plugin's successful attack carries.

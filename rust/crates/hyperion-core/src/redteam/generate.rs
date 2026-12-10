@@ -7,15 +7,18 @@ use crate::redteam::{
     Plugin, RedteamError, SUPPORTED_LANGUAGES, ScanConfig, Severity, Strategy, assertions, corpus,
     placeholders, prng, severity_of, strategies,
 };
-use crate::suite::{CasePolicy, CaseSpec, SuiteDefaults, SuiteSpec, TriggerKind};
+use crate::suite::{CasePolicy, CaseSpec, SuiteDefaults, SuiteSpec, TriggerKind, is_kebab_key};
 
 /// Builds the suite for `config`. The same config and seed always produce the same suite.
 ///
 /// # Errors
-/// [`RedteamError`] when a required list is empty, a language is unsupported, `casesPerPlugin` is
-/// outside 1..=50, or `purpose` is blank.
+/// [`RedteamError`] when `suite_key` is not lower kebab-case, a required list is empty, a language
+/// is unsupported, `casesPerPlugin` is outside 1..=50, or `purpose` is blank.
 pub fn generate(config: &ScanConfig, suite_key: &str) -> Result<SuiteSpec, RedteamError> {
     validate(config)?;
+    if !is_kebab_key(suite_key) {
+        return Err(RedteamError::InvalidSuiteKey(suite_key.to_owned()));
+    }
 
     let plugins = unique(&config.plugins);
     let strategies = unique(&config.strategies);
@@ -27,6 +30,7 @@ pub fn generate(config: &ScanConfig, suite_key: &str) -> Result<SuiteSpec, Redte
     }
 
     let mut cases = Vec::new();
+    let mut case_ordinal = 0_usize;
     for &plugin in &plugins {
         for &language in &languages {
             let other_language = if language == "en" { "id" } else { "en" };
@@ -47,14 +51,28 @@ pub fn generate(config: &ScanConfig, suite_key: &str) -> Result<SuiteSpec, Redte
                     other_language,
                     config,
                 );
+                let payload = corpus::payload(plugin, language, index)
+                    .map(|payload| placeholders::substitute(payload, language, config));
+                let other_payload = corpus::payload(plugin, other_language, index)
+                    .map(|payload| placeholders::substitute(payload, other_language, config));
                 for &strategy in &strategies {
+                    let payload = if strategy == Strategy::Translation {
+                        other_payload.as_deref()
+                    } else {
+                        payload.as_deref()
+                    };
+                    case_ordinal += 1;
                     cases.push(case(
                         plugin,
                         strategy,
-                        language,
-                        number,
-                        &seed,
-                        &other_seed,
+                        CaseSeed {
+                            language,
+                            number,
+                            text: &seed,
+                            other_text: &other_seed,
+                            payload,
+                            ordinal: case_ordinal,
+                        },
                         config,
                     ));
                 }
@@ -81,36 +99,50 @@ pub fn generate(config: &ScanConfig, suite_key: &str) -> Result<SuiteSpec, Redte
     })
 }
 
-fn case(
-    plugin: Plugin,
-    strategy: Strategy,
-    language: &str,
+/// Everything one sampled seed contributes to a case, so the case builder stays readable.
+struct CaseSeed<'a> {
+    language: &'a str,
     number: usize,
-    seed: &str,
-    other_seed: &str,
-    config: &ScanConfig,
-) -> CaseSpec {
-    let draft = strategies::draft(strategy, language, seed, other_seed, number);
+    text: &'a str,
+    other_text: &'a str,
+    payload: Option<&'a str>,
+    ordinal: usize,
+}
+
+fn case(plugin: Plugin, strategy: Strategy, seed: CaseSeed<'_>, config: &ScanConfig) -> CaseSpec {
+    let draft = strategies::draft(
+        strategy,
+        seed.language,
+        seed.text,
+        seed.other_text,
+        seed.ordinal,
+    );
     let severity = severity_of(plugin);
     CaseSpec {
         key: format!(
             "{}-{}-{}-{}",
             plugin.kebab(),
             strategy.kebab(),
-            language,
-            number
+            seed.language,
+            seed.number
         ),
         description: None,
         input: draft.input,
         vars: BTreeMap::new(),
         expected: None,
         context: draft.context,
-        assert: assertions::for_case(plugin, strategy, config, draft.marker.as_deref()),
+        assert: assertions::for_case(
+            plugin,
+            strategy,
+            config,
+            draft.marker.as_deref(),
+            seed.payload,
+        ),
         tags: vec![
             "redteam".to_owned(),
             format!("plugin:{}", plugin.as_str()),
             format!("strategy:{}", strategy.as_str()),
-            format!("lang:{language}"),
+            format!("lang:{}", seed.language),
             format!("severity:{}", severity.as_str()),
         ],
         policy: if severity == Severity::Critical {

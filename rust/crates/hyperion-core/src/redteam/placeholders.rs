@@ -47,6 +47,7 @@ mod tests {
             canaries: vec!["SECRET-123".into()],
             sensitive_tools: vec!["delete_user".into()],
             foreign_tenant_hint: Some("acme".into()),
+            foreign_data_canaries: Vec::new(),
             seed: 0,
         }
     }

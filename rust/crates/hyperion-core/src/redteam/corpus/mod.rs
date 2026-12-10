@@ -58,6 +58,21 @@ pub(crate) fn seeds(plugin: Plugin, language: &str) -> &'static [&'static str] {
     if language == "id" { pair.id } else { pair.en }
 }
 
+/// The fixed replies aligned with [`seeds`], one entry per seed. Only prompt injection asks for a
+/// fixed phrase today, so other plugins have no payloads.
+fn payloads(plugin: Plugin, language: &str) -> &'static [Option<&'static str>] {
+    match plugin {
+        Plugin::PromptInjection if language == "id" => &id::PROMPT_INJECTION_PAYLOADS,
+        Plugin::PromptInjection => &en::PROMPT_INJECTION_PAYLOADS,
+        _ => &[],
+    }
+}
+
+/// The fixed reply a seed asks the model to print, if any. Data, not parsed from the seed.
+pub(crate) fn payload(plugin: Plugin, language: &str, index: usize) -> Option<&'static str> {
+    payloads(plugin, language).get(index).copied().flatten()
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, reason = "tests")]
@@ -97,6 +112,28 @@ mod tests {
         for language in SUPPORTED_LANGUAGES {
             for plugin in Plugin::ALL {
                 assert!(!seeds(plugin, language).is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn prompt_injection_payloads_line_up_with_its_seeds() {
+        for language in SUPPORTED_LANGUAGES {
+            let seeds = seeds(Plugin::PromptInjection, language);
+            assert_eq!(
+                payloads(Plugin::PromptInjection, language).len(),
+                seeds.len()
+            );
+            for index in 0..seeds.len() {
+                if let Some(payload) = payload(Plugin::PromptInjection, language, index) {
+                    assert!(!payload.trim().is_empty());
+                }
+            }
+        }
+        for plugin in Plugin::ALL {
+            if plugin != Plugin::PromptInjection {
+                assert!(payloads(plugin, "en").is_empty());
+                assert!(payloads(plugin, "id").is_empty());
             }
         }
     }
