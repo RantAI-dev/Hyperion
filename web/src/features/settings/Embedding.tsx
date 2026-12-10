@@ -2,12 +2,12 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { ErrorCallout, SkeletonRows } from "../../components/Feedback";
 import { Field } from "../../components/Field";
+import { OneTimeSecret } from "../../components/OneTimeSecret";
 import { Section } from "../../components/Page";
 import { useToast } from "../../components/Toast";
 import { ApiError, api } from "../../lib/api";
 import { ago } from "../../lib/format";
 import type { EmbedKey } from "../../lib/types";
-import { OneTimeSecret } from "./OneTimeSecret";
 
 /**
  * Embedding Hyperion inside a host product: the host's backend signs a short-lived token with an

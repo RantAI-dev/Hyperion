@@ -150,6 +150,16 @@ Embed token claims: `{ "iss": "<embedKeyId>", "org": "<orgId>", "project": "<pro
   `POST …/annotation-items/{id}/labels` `{values, comment}`, `POST …/annotation-items/{id}/skip`.
 - Monitors: `GET/POST …/slos`, `PATCH/DELETE …/slos/{id}`, `GET …/alerts`, `GET/POST …/webhooks`, `DELETE …/webhooks/{id}`,
   `POST …/webhooks/{id}/test`.
+  SLO body `{name, targetId?, indicator, comparator: "gte"|"lte", objective, windowMinutes, isEnabled}`. Indicators, computed
+  over production traces of the window: `error_rate`, `negative_feedback_rate`, `latency_p95_ms`, `cost_per_trace_micro_usd`,
+  `online_pass_rate` (share of online-evaluator scores that passed), `online_metric:<metric>` (mean of one score).
+  `GET …/alerts` (`state`) paged, newest first, each with `slo: {id, name}`. Webhook body `{url, eventTypes, isEnabled}`;
+  `POST …/webhooks` returns `201 {webhook, secret}` (signing secret shown once).
+- Shapes: DatasetItem `{id, input, expected, context, metadata, sourceTraceId, createdAt}`; `GET …/datasets/{id}` returns
+  Dataset with `items` (first 500; `?cursor=` for more). PromptVersion `{id, version, template, model, params, note, createdAt}`;
+  `GET …/prompts/{key}` returns Prompt with `versions` newest first and `labels: {name: version}`. AnnotationItem
+  `{id, queueId, traceId, trialId, input, output, expected, reason, createdAt}`; `…/next` returns `204` when the queue is empty.
+  Judge body `{key, name, provider: "openai"|"anthropic", model, config: {apiKeySecret?, baseUrl?, temperature?}, isDefault}`.
 - Playground: `POST …/playground/run` `{targetId | targetConfig, messages, vars}` → `200 TargetOutput` (not stored),
   `POST …/traces/{traceId}/replay` `{targetVersionId}` → `200 TargetOutput`.
 

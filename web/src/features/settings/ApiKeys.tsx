@@ -2,12 +2,12 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { ErrorCallout, SkeletonRows } from "../../components/Feedback";
 import { Field } from "../../components/Field";
+import { OneTimeSecret } from "../../components/OneTimeSecret";
 import { Section } from "../../components/Page";
 import { useToast } from "../../components/Toast";
 import { ApiError, api } from "../../lib/api";
 import { ago } from "../../lib/format";
 import type { ApiKey, Scope } from "../../lib/types";
-import { OneTimeSecret } from "./OneTimeSecret";
 
 const SCOPES: [Scope, string, string][] = [
   ["ingest", "Send traces and feedback", "For your production services."],

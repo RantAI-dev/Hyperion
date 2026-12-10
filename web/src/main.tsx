@@ -9,6 +9,7 @@ import "./styles/base.css";
 import "./styles/components.css";
 import "./styles/editors.css";
 import "./styles/traces.css";
+import "./styles/library.css";
 
 try {
   const theme = localStorage.getItem("hyperion.theme");

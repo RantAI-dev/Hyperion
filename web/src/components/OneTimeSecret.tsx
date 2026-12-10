@@ -1,6 +1,6 @@
 import { Copy } from "lucide-react";
-import { Dialog } from "../../components/Dialog";
-import { useToast } from "../../components/Toast";
+import { Dialog } from "./Dialog";
+import { useToast } from "./Toast";
 
 /** A credential shown exactly once, right after it is created. The server keeps only its hash. */
 export function OneTimeSecret({

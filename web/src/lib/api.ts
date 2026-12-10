@@ -45,22 +45,22 @@ async function request<T>(
   body?: unknown,
   init?: RequestInit,
 ): Promise<T> {
-  const headers: Record<string, string> = { Accept: "application/json" };
-  if (method !== "GET") headers["X-Requested-With"] = "hyperion";
+  // One Headers object, so a caller's header replaces ours instead of being joined to it.
+  const headers = new Headers({ Accept: "application/json" });
+  if (method !== "GET") headers.set("X-Requested-With", "hyperion");
   let payload: BodyInit | undefined;
   if (typeof body === "string") {
     payload = body;
-    headers["Content-Type"] = "text/yaml";
+    headers.set("Content-Type", "text/yaml");
   } else if (body !== undefined) {
     payload = JSON.stringify(body);
-    headers["Content-Type"] = "application/json";
+    headers.set("Content-Type", "application/json");
   }
+  new Headers(init?.headers).forEach((value, name) => {
+    headers.set(name, value);
+  });
   let response: Response;
   try {
-    const extra = new Headers(init?.headers);
-    extra.forEach((value, name) => {
-      headers[name] = value;
-    });
     const options: RequestInit = { method, headers, credentials: "same-origin" };
     if (payload !== undefined) options.body = payload;
     response = await fetch(path, options);

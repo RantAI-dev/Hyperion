@@ -1,7 +1,16 @@
 import { type AnyRoute, createRoute } from "@tanstack/react-router";
 import { AgentPage, AgentsPage, NewAgentPage } from "../features/agents";
+import {
+  DatasetPage,
+  DatasetsPage,
+  JudgesPage,
+  PromptPage,
+  PromptsPage,
+} from "../features/library";
+import { MonitorsPage } from "../features/monitors";
 import { OverviewPage } from "../features/overview";
 import { NewScanPage, RedteamPage, ScanPage } from "../features/redteam";
+import { ReviewPage } from "../features/review";
 import { RunPage, RunsPage } from "../features/runs";
 import { SettingsPage } from "../features/settings";
 import { NewSuitePage, SuitePage, SuitesPage } from "../features/suites";
@@ -28,5 +37,12 @@ export function projectRoutes(parent: AnyRoute) {
     route("/redteam/new", NewScanPage),
     route("/redteam/$scanId", ScanPage),
     route("/settings", SettingsPage),
+    route("/monitors", MonitorsPage),
+    route("/review", ReviewPage),
+    route("/datasets", DatasetsPage),
+    route("/datasets/$datasetId", DatasetPage),
+    route("/prompts", PromptsPage),
+    route("/prompts/$promptKey", PromptPage),
+    route("/judges", JudgesPage),
   ];
 }
