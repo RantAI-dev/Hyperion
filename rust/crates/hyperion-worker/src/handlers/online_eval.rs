@@ -1,0 +1,301 @@
+//! `online_eval`: score one production trace with every matching online evaluator, on a
+//! deterministic sample so a trace either always or never counts for an evaluator.
+//!
+//! The trace, its evaluators and their judges are read in one transaction, the judges are called
+//! with no transaction open, and the scores are written in a second one that re-checks the job's
+//! lease. A judge call can take seconds; holding a tenant transaction across it would pin a
+//! connection and block the rows the judge is scoring.
+use std::collections::BTreeMap;
+
+use hyperion_core::{
+    CaseInput, CaseSpec, MetricFamily, MicroUsd, RuleContext, Score, ScoreSource, TargetOutput,
+    evaluate_rule,
+};
+use hyperion_db::models::library::Judge;
+use hyperion_db::models::monitor::OnlineEvaluator;
+use hyperion_db::models::ops::ClaimedJob;
+use hyperion_db::models::trace::Trace;
+use hyperion_db::repo::{judges, online_evaluators, scores, traces};
+use hyperion_providers::JudgeRequest;
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+use crate::error::JobError;
+use crate::payloads;
+use crate::secrets::Resolver;
+use crate::worker::Worker;
+
+use super::eval_run::{check_lease, secrets_for};
+
+/// One evaluator's verdict, ready to store.
+struct Scored {
+    evaluator_id: Uuid,
+    score: Score,
+    judge_id: Option<Uuid>,
+    cost_micro_usd: i64,
+}
+
+/// Handles one `online_eval` job.
+///
+/// # Errors
+/// `not_found` when the trace is not this tenant's; a transient error when a judge call failed
+/// after the scores before it were written; a lease-lost outcome when another worker owns the job.
+pub async fn handle(worker: &Worker, job: &ClaimedJob) -> Result<(), JobError> {
+    let payload = payloads::online_eval(&job.payload)?;
+    let org_id = job.org_id;
+
+    let (trace, evaluators, secrets, default_judge, chosen) = read(worker, org_id, payload).await?;
+    let output = output_for(&trace);
+    let case = case_for(&trace);
+    let mut failure: Option<JobError> = None;
+    let mut scored: Vec<Scored> = Vec::new();
+    for evaluator in evaluators {
+        if !matches_filter(&evaluator.filter, &trace) {
+            continue;
+        }
+        if !sampled(&evaluator, &trace.trace_id) {
+            continue;
+        }
+        let assertion = match payloads::assertion(&evaluator.assertion) {
+            Ok(assertion) => assertion,
+            Err(error) => {
+                failure = Some(error);
+                break;
+            }
+        };
+        let judge = chosen
+            .get(&evaluator.id)
+            .and_then(Option::as_ref)
+            .or(default_judge.as_ref());
+        let result = if assertion.kind.family() == MetricFamily::Judge {
+            score_with_judge(worker, judge, &secrets, &trace, &output, &assertion).await
+        } else {
+            evaluate_rule(
+                &assertion,
+                &RuleContext {
+                    output: &output,
+                    case: &case,
+                },
+            )
+            .map(|score| (score, None, 0))
+            .ok_or_else(|| JobError::broken("the assertion is not a rule"))
+        };
+        match result {
+            Ok((score, judge_id, cost_micro_usd)) => scored.push(Scored {
+                evaluator_id: evaluator.id,
+                score,
+                judge_id,
+                cost_micro_usd,
+            }),
+            Err(error) => {
+                failure = Some(error);
+                break;
+            }
+        }
+    }
+
+    let mut tx = worker.db.tenant(org_id).await.map_err(JobError::from)?;
+    check_lease(&mut tx, job, worker).await?;
+    for done in &scored {
+        let new = scores::NewScore {
+            org_id,
+            project_id: trace.project_id,
+            run_id: None,
+            trial_id: None,
+            trace_id: Some(&trace.trace_id),
+            span_id: None,
+            metric: &done.score.metric,
+            value: done.score.value,
+            is_passed: done.score.is_passed,
+            source: done.score.source,
+            reason: done.score.reason.as_deref(),
+            judge_id: done.judge_id,
+            user_id: None,
+            online_evaluator_id: Some(done.evaluator_id),
+            cost_micro_usd: done.cost_micro_usd,
+        };
+        scores::insert_if_absent(&mut tx, &new)
+            .await
+            .map_err(JobError::from)?;
+    }
+    tx.commit().await.map_err(JobError::from)?;
+    match failure {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
+/// Everything the judge calls need, read in one transaction that closes before the first call.
+async fn read(
+    worker: &Worker,
+    org_id: Uuid,
+    payload: payloads::OnlineEval,
+) -> Result<
+    (
+        Trace,
+        Vec<OnlineEvaluator>,
+        Resolver,
+        Option<Judge>,
+        BTreeMap<Uuid, Option<Judge>>,
+    ),
+    JobError,
+> {
+    let mut tx = worker.db.tenant(org_id).await.map_err(JobError::from)?;
+    let trace = traces::get(&mut tx, org_id, payload.trace_row_id)
+        .await
+        .map_err(JobError::from)?
+        .ok_or_else(JobError::not_found)?;
+    let evaluators = online_evaluators::list_enabled(&mut tx, org_id, trace.project_id)
+        .await
+        .map_err(JobError::from)?;
+    let secrets = secrets_for(worker, &mut tx, org_id, trace.project_id).await?;
+    let default_judge = judges::default_for_project(&mut tx, org_id, trace.project_id)
+        .await
+        .map_err(JobError::from)?;
+    let mut chosen: BTreeMap<Uuid, Option<Judge>> = BTreeMap::new();
+    for evaluator in &evaluators {
+        if let Some(id) = evaluator.judge_id {
+            let found = judges::get(&mut tx, org_id, id)
+                .await
+                .map_err(JobError::from)?;
+            chosen.insert(evaluator.id, found);
+        }
+    }
+    tx.commit().await.map_err(JobError::from)?;
+    Ok((trace, evaluators, secrets, default_judge, chosen))
+}
+
+fn output_for(trace: &Trace) -> TargetOutput {
+    TargetOutput {
+        text: trace.output.clone().unwrap_or_default(),
+        latency_ms: trace
+            .duration_ms
+            .and_then(|ms| u64::try_from(ms).ok())
+            .unwrap_or(0),
+        tokens: hyperion_core::TokenUsage {
+            input: u64::try_from(trace.tokens_input).unwrap_or(0),
+            output: u64::try_from(trace.tokens_output).unwrap_or(0),
+        },
+        cost_micro_usd: MicroUsd(trace.cost_micro_usd),
+        trace_id: Some(trace.trace_id.clone()),
+        ..TargetOutput::default()
+    }
+}
+
+fn case_for(trace: &Trace) -> CaseSpec {
+    CaseSpec {
+        key: "online".to_owned(),
+        description: None,
+        input: CaseInput::Text(trace.input.clone().unwrap_or_default()),
+        vars: BTreeMap::new(),
+        expected: None,
+        context: Vec::new(),
+        assert: Vec::new(),
+        tags: trace.tags.clone(),
+        policy: hyperion_core::CasePolicy::Default,
+        trials: None,
+        source_trace_id: Some(trace.trace_id.clone()),
+    }
+}
+
+/// `{ targetKey?, environment?, tags? }`; every present field must match.
+fn matches_filter(filter: &serde_json::Value, trace: &Trace) -> bool {
+    if let Some(target) = filter.get("targetKey").and_then(serde_json::Value::as_str)
+        && trace.target_key.as_deref() != Some(target)
+    {
+        return false;
+    }
+    if let Some(environment) = filter
+        .get("environment")
+        .and_then(serde_json::Value::as_str)
+        && trace.environment.as_deref() != Some(environment)
+    {
+        return false;
+    }
+    if let Some(tags) = filter.get("tags").and_then(serde_json::Value::as_array) {
+        for tag in tags.iter().filter_map(serde_json::Value::as_str) {
+            if !trace.tags.iter().any(|present| present == tag) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// sha256 of `(evaluatorId, traceId)` mapped to `0.0..1.0`; the same pair always decides the same.
+fn sampled(evaluator: &OnlineEvaluator, trace_id: &str) -> bool {
+    if evaluator.sample_rate >= 1.0 {
+        return true;
+    }
+    if evaluator.sample_rate <= 0.0 {
+        return false;
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(evaluator.id.as_bytes());
+    hasher.update(b":");
+    hasher.update(trace_id.as_bytes());
+    let digest = hasher.finalize();
+    let mut bytes = [0_u8; 8];
+    if let Some(head) = digest.get(..8) {
+        bytes.copy_from_slice(head);
+    }
+    let value = u64::from_be_bytes(bytes);
+    // Divide by 2^64 so the fraction is in [0, 1).
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "the fraction only needs double precision"
+    )]
+    let fraction = value as f64 / (u64::MAX as f64 + 1.0);
+    fraction < evaluator.sample_rate
+}
+
+async fn score_with_judge(
+    worker: &Worker,
+    judge_row: Option<&Judge>,
+    secrets: &Resolver,
+    trace: &Trace,
+    output: &TargetOutput,
+    assertion: &hyperion_core::Assertion,
+) -> Result<(Score, Option<Uuid>, i64), JobError> {
+    let Some(judge_row) = judge_row else {
+        return Ok((
+            Score {
+                metric: assertion.metric_name().to_owned(),
+                value: 0.0,
+                is_passed: false,
+                source: ScoreSource::Judge,
+                reason: Some("judge_not_configured".to_owned()),
+            },
+            None,
+            0,
+        ));
+    };
+    let judge = crate::judges::build_with_client(
+        judge_row,
+        secrets,
+        worker.client.clone(),
+        worker.config.egress.clone(),
+        std::sync::Arc::clone(&worker.prices),
+    )?;
+    let verdict = judge
+        .judge(&JudgeRequest {
+            assertion: assertion.clone(),
+            input: trace.input.clone().unwrap_or_default(),
+            output: output.clone(),
+            expected: None,
+            context: Vec::new(),
+            system_prompt: None,
+        })
+        .await?;
+    Ok((
+        Score {
+            metric: assertion.metric_name().to_owned(),
+            value: verdict.value.clamp(0.0, 1.0),
+            is_passed: verdict.value >= assertion.effective_threshold(),
+            source: ScoreSource::Judge,
+            reason: Some(verdict.reason),
+        },
+        Some(judge_row.id),
+        verdict.cost_micro_usd.0,
+    ))
+}

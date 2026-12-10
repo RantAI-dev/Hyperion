@@ -1,5 +1,6 @@
 //! Webhooks and their delivery attempts. A signing secret is returned once and stored encrypted;
 //! no read path ever returns it again.
+use chrono::{SecondsFormat, Utc};
 use serde_json::Value;
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -181,4 +182,61 @@ pub async fn record_delivery(
     .fetch_one(&mut *conn)
     .await?;
     Ok(delivery)
+}
+
+/// The instant an event happened, in the wire format: UTC with three decimals.
+#[must_use]
+pub fn occurred_now() -> String {
+    Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+/// Queues one `webhook` job per enabled webhook subscribed to `event_type`, in the caller's
+/// transaction. The API and the worker both call this, so the payload and the dedupe key cannot
+/// drift: `{webhookId, eventId, eventType, occurredAt, data}` with `webhook:<id>:<eventId>`.
+///
+/// `project_id` narrows the subscribers to one project; `None` keeps the org-wide lookup the
+/// worker's monitor events use.
+///
+/// # Errors
+/// A driver error from the subscriber lookup or the job insert.
+pub async fn emit_event(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    project_id: Option<Uuid>,
+    event_type: &str,
+    data: &Value,
+) -> Result<usize, DbError> {
+    let subscribers = match project_id {
+        Some(project_id) => subscribed(conn, org_id, project_id, event_type).await?,
+        None => crate::repo::monitors::webhooks_for_event(conn, org_id, event_type).await?,
+    };
+    if subscribers.is_empty() {
+        return Ok(0);
+    }
+    let event_id = Uuid::now_v7();
+    let occurred_at = occurred_now();
+    let count = subscribers.len();
+    for webhook in subscribers {
+        let dedupe_key = format!("webhook:{}:{event_id}", webhook.id);
+        let payload = serde_json::json!({
+            "webhookId": webhook.id,
+            "eventId": event_id,
+            "eventType": event_type,
+            "occurredAt": occurred_at.clone(),
+            "data": data,
+        });
+        crate::repo::jobs::enqueue(
+            conn,
+            &crate::repo::jobs::NewJob {
+                org_id,
+                project_id,
+                kind: "webhook",
+                payload: &payload,
+                dedupe_key: Some(&dedupe_key),
+                run_after: None,
+            },
+        )
+        .await?;
+    }
+    Ok(count)
 }

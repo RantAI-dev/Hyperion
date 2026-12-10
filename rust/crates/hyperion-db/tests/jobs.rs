@@ -123,8 +123,8 @@ async fn a_job_fails_after_max_attempts_and_stale_jobs_return_to_the_queue() {
         .unwrap();
     tx.commit().await.unwrap();
 
-    let requeued = jobs::requeue_stale(db, 60).await.unwrap();
-    assert_eq!(requeued, 1);
+    let given_up = jobs::requeue_stale(db, 60).await.unwrap();
+    assert!(given_up.is_empty(), "a requeued job is not given up");
     let mut tx = db.tenant(org_id).await.unwrap();
     let job = jobs::get(&mut tx, org_id, stale).await.unwrap().unwrap();
     assert_eq!(job.status, "queued");
@@ -146,9 +146,8 @@ async fn heartbeat_keeps_a_job_and_requeue_fences_the_old_worker() {
 
     assert!(jobs::heartbeat(db, org_id, id, "worker").await.unwrap());
     assert!(!jobs::heartbeat(db, org_id, id, "other").await.unwrap());
-    assert_eq!(
-        jobs::requeue_stale(db, 60).await.unwrap(),
-        0,
+    assert!(
+        jobs::requeue_stale(db, 60).await.unwrap().is_empty(),
         "a heartbeating job was taken away"
     );
     assert!(jobs::heartbeat(db, org_id, id, "worker").await.unwrap());
@@ -163,7 +162,7 @@ async fn heartbeat_keeps_a_job_and_requeue_fences_the_old_worker() {
             .unwrap();
         tx.commit().await.unwrap();
     }
-    assert_eq!(jobs::requeue_stale(db, 60).await.unwrap(), 1);
+    assert!(jobs::requeue_stale(db, 60).await.unwrap().is_empty());
     assert!(!jobs::succeed(db, org_id, id, "worker").await.unwrap());
     let mut tx = db.tenant(org_id).await.unwrap();
     let job = jobs::get(&mut tx, org_id, id).await.unwrap().unwrap();

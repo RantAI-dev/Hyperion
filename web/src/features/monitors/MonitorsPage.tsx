@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useNavigate, useSearch } from "@tanstack/react-router";
 import { useState } from "react";
 import { useTopbar } from "../../app/Shell";
 import { Empty, ErrorCallout, SkeletonRows } from "../../components/Feedback";
@@ -10,29 +11,35 @@ import { ago, span, when } from "../../lib/format";
 import { usePaged, useProjectId } from "../../lib/hooks";
 import type { Alert, Slo } from "../../lib/types";
 import { indicatorOf } from "./indicators";
+import { Scoring } from "./Scoring";
 import { SloDialog } from "./SloDialog";
 import { Webhooks } from "./Webhooks";
 
-type Tab = "slos" | "alerts" | "webhooks";
+const TABS = [
+  ["slos", "Objectives"],
+  ["scoring", "Scoring"],
+  ["alerts", "Alerts"],
+  ["webhooks", "Webhooks"],
+] as const;
+type Tab = (typeof TABS)[number][0];
 
 export function MonitorsPage() {
   const projectId = useProjectId();
-  const [tab, setTab] = useState<Tab>("slos");
+  // The tab lives in the URL so a link (or the back button) lands on the same tab.
+  const search = useSearch({ strict: false }) as { tab?: string };
+  const navigate = useNavigate();
+  const tab: Tab = TABS.find(([id]) => id === search.tab)?.[0] ?? "slos";
+  const setTab = (next: Tab) =>
+    navigate({ to: ".", search: next === "slos" ? {} : { tab: next }, replace: true });
   useTopbar([{ label: "Monitors" }]);
   return (
     <>
       <PageHead
         title="Monitors"
-        description="Objectives on production traffic. When one is missed for its window, an alert fires and every webhook subscribed to it is called."
+        description="Objectives and scoring on production traffic. When an objective is missed for its window, an alert fires and every webhook subscribed to it is called."
       />
       <div className="tabs" role="tablist">
-        {(
-          [
-            ["slos", "Objectives"],
-            ["alerts", "Alerts"],
-            ["webhooks", "Webhooks"],
-          ] as const
-        ).map(([id, label]) => (
+        {TABS.map(([id, label]) => (
           <button
             key={id}
             type="button"
@@ -46,6 +53,7 @@ export function MonitorsPage() {
         ))}
       </div>
       {tab === "slos" ? <Slos projectId={projectId} /> : null}
+      {tab === "scoring" ? <Scoring projectId={projectId} /> : null}
       {tab === "alerts" ? <Alerts projectId={projectId} /> : null}
       {tab === "webhooks" ? <Webhooks projectId={projectId} /> : null}
     </>

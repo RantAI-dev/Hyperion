@@ -10,6 +10,7 @@ import { api } from "../../lib/api";
 import { ago, count, ms, usd, when } from "../../lib/format";
 import { useProjectId } from "../../lib/hooks";
 import type { Span, TraceDetail } from "../../lib/types";
+import { ReplayDialog } from "./ReplayDialog";
 import { TraceToCaseDialog } from "./TraceToCaseDialog";
 import { spanKindLabel, Waterfall } from "./Waterfall";
 
@@ -19,6 +20,7 @@ export function TracePage() {
   const base = `/p/${projectId}`;
   const [selected, setSelected] = useState<string | null>(null);
   const [isAdding, setAdding] = useState(false);
+  const [isReplaying, setReplaying] = useState(false);
   const trace = useQuery({
     queryKey: ["trace", projectId, traceId],
     queryFn: () => api.get<TraceDetail>(`/v1/projects/${projectId}/traces/${traceId}`),
@@ -50,9 +52,14 @@ export function TracePage() {
           </>
         }
         actions={
-          <button type="button" className="btn btn-primary" onClick={() => setAdding(true)}>
-            Add to a suite
-          </button>
+          <>
+            <button type="button" className="btn" onClick={() => setReplaying(true)}>
+              Replay on a version
+            </button>
+            <button type="button" className="btn btn-primary" onClick={() => setAdding(true)}>
+              Add to a suite
+            </button>
+          </>
         }
       />
       <dl className="facts facts-inline">
@@ -115,7 +122,11 @@ export function TracePage() {
         >
           {t.scores.length === 0 ? (
             <p className="faint">
-              Not scored. Add an online evaluator to score a sample of production traces.
+              Not scored. Add a scorer under{" "}
+              <Link to={`${base}/monitors`} search={{ tab: "scoring" }}>
+                Monitors
+              </Link>{" "}
+              to score a sample of production traces.
             </p>
           ) : (
             <table className="table">
@@ -157,6 +168,9 @@ export function TracePage() {
           )}
         </Section>
       </div>
+      {isReplaying ? (
+        <ReplayDialog projectId={projectId} trace={t} onClose={() => setReplaying(false)} />
+      ) : null}
       {isAdding ? (
         <TraceToCaseDialog projectId={projectId} trace={t} onClose={() => setAdding(false)} />
       ) : null}

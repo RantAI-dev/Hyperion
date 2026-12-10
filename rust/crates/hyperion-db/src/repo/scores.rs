@@ -22,6 +22,8 @@ pub struct NewScore<'a> {
     pub judge_id: Option<Uuid>,
     pub user_id: Option<Uuid>,
     pub online_evaluator_id: Option<Uuid>,
+    /// What the judge call that produced this score cost, in micro-USD; 0 for a rule or a human.
+    pub cost_micro_usd: i64,
 }
 
 /// Stores a score.
@@ -32,8 +34,8 @@ pub async fn insert(conn: &mut PgConnection, new: &NewScore<'_>) -> Result<Score
     let score = sqlx::query_as::<_, ScoreRecord>(
         "insert into scores
            (id, org_id, project_id, run_id, trial_id, trace_id, span_id, metric, value,
-            is_passed, source, reason, judge_id, user_id, online_evaluator_id)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+            is_passed, source, reason, judge_id, user_id, online_evaluator_id, cost_micro_usd)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
          returning *",
     )
     .bind(Uuid::now_v7())
@@ -51,9 +53,50 @@ pub async fn insert(conn: &mut PgConnection, new: &NewScore<'_>) -> Result<Score
     .bind(new.judge_id)
     .bind(new.user_id)
     .bind(new.online_evaluator_id)
+    .bind(new.cost_micro_usd)
     .fetch_one(&mut *conn)
     .await?;
     Ok(score)
+}
+
+/// Stores an online evaluation score unless the same evaluator already scored this metric on this
+/// trace. The second value is false on a duplicate, so a retried job writes nothing.
+///
+/// # Errors
+/// `DbError::NotFound` when the trace it names is in another tenant.
+pub async fn insert_if_absent(
+    conn: &mut PgConnection,
+    new: &NewScore<'_>,
+) -> Result<bool, DbError> {
+    let inserted = sqlx::query_scalar::<_, Uuid>(
+        "insert into scores
+           (id, org_id, project_id, run_id, trial_id, trace_id, span_id, metric, value,
+            is_passed, source, reason, judge_id, user_id, online_evaluator_id, cost_micro_usd)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+         on conflict (online_evaluator_id, trace_id, metric)
+           where online_evaluator_id is not null
+         do nothing
+         returning id",
+    )
+    .bind(Uuid::now_v7())
+    .bind(new.org_id)
+    .bind(new.project_id)
+    .bind(new.run_id)
+    .bind(new.trial_id)
+    .bind(new.trace_id)
+    .bind(new.span_id)
+    .bind(new.metric)
+    .bind(new.value)
+    .bind(new.is_passed)
+    .bind(source_str(new.source))
+    .bind(new.reason)
+    .bind(new.judge_id)
+    .bind(new.user_id)
+    .bind(new.online_evaluator_id)
+    .bind(new.cost_micro_usd)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(inserted.is_some())
 }
 
 /// Every score on a production trace, oldest first.

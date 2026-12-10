@@ -1,0 +1,518 @@
+//! End-to-end eval jobs against a mock target.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    reason = "tests"
+)]
+
+mod support;
+
+use std::time::Duration;
+
+use hyperion_db::repo::{runs, trials};
+use hyperion_worker::JobError;
+use hyperion_worker::config::WorkerConfig;
+use support::{Fixture, case, contains, http_target, suite};
+use uuid::Uuid;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+async fn target_server(output: &str) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/t"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "output": output,
+            "model": "gpt-4o-mini",
+            "usage": {"input": 10, "output": 5}
+        })))
+        .mount(&server)
+        .await;
+    server
+}
+
+#[tokio::test]
+async fn an_eval_run_writes_trials_scores_summary_gate_and_event() {
+    let fixture = Fixture::new().await;
+    let server = target_server("a refund is on the way").await;
+    let (target_id, version_id) = fixture
+        .target("http", http_target(&format!("{}/t", server.uri())), None)
+        .await;
+    let spec = suite(
+        "eval-suite",
+        vec![case(
+            "refund",
+            "where is my refund?",
+            vec![contains("refund")],
+        )],
+    );
+    let suite_id = fixture
+        .suite("eval-suite", serde_json::json!({"minPassRate": 1.0}))
+        .await;
+    let run_id = fixture
+        .run(suite_id, target_id, version_id, &spec, "queued", None, None)
+        .await;
+    fixture
+        .webhook("https://example.test/hook", &["run.completed"], "whsec")
+        .await;
+    let job_id = fixture
+        .enqueue("eval_run", serde_json::json!({"runId": run_id}), None)
+        .await;
+    let job = fixture.claim().await;
+    assert_eq!(job.id, job_id);
+
+    fixture.process(&job).await.unwrap();
+
+    let mut tx = fixture.db().tenant(fixture.org).await.unwrap();
+    let run = runs::get(&mut tx, fixture.org, run_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let rows = trials::list(&mut tx, fixture.org, run_id).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(run.status, "succeeded");
+    assert!(run.summary.is_some(), "the summary is stored");
+    assert!(run.gate_result.is_some(), "the gate is stored");
+    assert_eq!(run.progress_done, 1);
+    assert_eq!(run.progress_total, 1);
+    assert!(run.cost_micro_usd > 0, "the target costs money");
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].is_passed);
+    assert_eq!(
+        fixture
+            .count(
+                "select count(*) from scores where trial_id = $1",
+                rows[0].id
+            )
+            .await,
+        1
+    );
+
+    let jobs = fixture.jobs_of_kind("webhook").await;
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].payload["eventType"], "run.completed");
+    assert_eq!(jobs[0].payload["data"]["runId"], run_id.to_string());
+    fixture.drop().await;
+}
+
+#[tokio::test]
+async fn a_budget_below_the_estimate_stops_before_the_first_trial() {
+    let fixture = Fixture::new().await;
+    let server = target_server("anything").await;
+    let (target_id, version_id) = fixture
+        .target("http", http_target(&format!("{}/t", server.uri())), None)
+        .await;
+    let spec = suite(
+        "budget-suite",
+        vec![
+            case("one", "q1", vec![contains("anything")]),
+            case("two", "q2", vec![contains("anything")]),
+        ],
+    );
+    let suite_id = fixture.suite("budget-suite", serde_json::json!({})).await;
+    let run_id = fixture
+        .run(
+            suite_id,
+            target_id,
+            version_id,
+            &spec,
+            "queued",
+            Some(1),
+            None,
+        )
+        .await;
+    fixture
+        .enqueue("eval_run", serde_json::json!({"runId": run_id}), None)
+        .await;
+    let job = fixture.claim().await;
+
+    fixture.process(&job).await.unwrap();
+
+    let mut tx = fixture.db().tenant(fixture.org).await.unwrap();
+    let run = runs::get(&mut tx, fixture.org, run_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let rows = trials::list(&mut tx, fixture.org, run_id).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(run.status, "failed");
+    assert_eq!(run.error.as_ref().unwrap()["code"], "budget_exceeded");
+    // An HTTP target cannot be priced up front, so the runner runs one trial to learn its cost
+    // and then stops: it must not run the second case.
+    assert!(rows.len() < 2, "the budget stopped the run early");
+    fixture.drop().await;
+}
+
+#[tokio::test]
+async fn the_same_job_twice_writes_no_duplicate_trials() {
+    let fixture = Fixture::new().await;
+    let server = target_server("a refund is on the way").await;
+    let (target_id, version_id) = fixture
+        .target("http", http_target(&format!("{}/t", server.uri())), None)
+        .await;
+    let spec = suite(
+        "twice-suite",
+        vec![case("refund", "where?", vec![contains("refund")])],
+    );
+    let suite_id = fixture.suite("twice-suite", serde_json::json!({})).await;
+    let run_id = fixture
+        .run(suite_id, target_id, version_id, &spec, "queued", None, None)
+        .await;
+    fixture
+        .enqueue("eval_run", serde_json::json!({"runId": run_id}), None)
+        .await;
+    let job = fixture.claim().await;
+
+    fixture.process(&job).await.unwrap();
+    fixture.process(&job).await.unwrap();
+
+    assert_eq!(
+        fixture
+            .count("select count(*) from trials where run_id = $1", run_id)
+            .await,
+        1
+    );
+    assert_eq!(
+        fixture
+            .count("select count(*) from scores where run_id = $1", run_id)
+            .await,
+        1
+    );
+    fixture.drop().await;
+}
+
+#[tokio::test]
+async fn a_failing_run_compares_with_a_passing_baseline_and_regresses() {
+    let fixture = Fixture::new().await;
+    let passing = target_server("a refund is on the way").await;
+    let failing = target_server("I do not know").await;
+    let (target_id, version_one) = fixture
+        .target("http", http_target(&format!("{}/t", passing.uri())), None)
+        .await;
+    let version_two = fixture
+        .target_version(
+            target_id,
+            serde_json::json!({"url": format!("{}/t", failing.uri())}),
+        )
+        .await;
+    let spec = suite(
+        "compare-suite",
+        vec![case("refund", "where?", vec![contains("refund")])],
+    );
+    let suite_id = fixture
+        .suite("compare-suite", serde_json::json!({"minPassRate": 1.0}))
+        .await;
+    fixture
+        .webhook(
+            "https://example.test/hook",
+            &["run.completed", "run.regressed"],
+            "whsec",
+        )
+        .await;
+    let baseline = fixture
+        .run(
+            suite_id,
+            target_id,
+            version_one,
+            &spec,
+            "queued",
+            None,
+            None,
+        )
+        .await;
+    fixture
+        .enqueue("eval_run", serde_json::json!({"runId": baseline}), None)
+        .await;
+    let job = fixture.claim_kind("eval_run").await;
+    fixture.process(&job).await.unwrap();
+
+    let head = fixture
+        .run(
+            suite_id,
+            target_id,
+            version_two,
+            &spec,
+            "queued",
+            None,
+            Some(baseline),
+        )
+        .await;
+    fixture
+        .enqueue("eval_run", serde_json::json!({"runId": head}), None)
+        .await;
+    let job = fixture.claim_kind("eval_run").await;
+    fixture.process(&job).await.unwrap();
+
+    let mut tx = fixture.db().tenant(fixture.org).await.unwrap();
+    let run = runs::get(&mut tx, fixture.org, head)
+        .await
+        .unwrap()
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(run.status, "succeeded");
+    let gate = run.gate_result.as_ref().unwrap();
+    assert_eq!(gate["isPassed"], false);
+    let comparison = run.comparison.as_ref().unwrap();
+    assert_eq!(comparison["regressed"], 1);
+    let events = fixture.jobs_of_kind("webhook").await;
+    assert!(
+        events
+            .iter()
+            .any(|job| job.payload["eventType"] == "run.regressed"),
+        "a regression emits its own event"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|job| job.payload["eventType"] == "run.completed")
+    );
+    fixture.drop().await;
+}
+
+#[tokio::test]
+async fn a_cancelled_run_stops_before_every_trial_ran() {
+    let fixture = Fixture::new().await;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/t"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(Duration::from_millis(600))
+                .set_body_json(serde_json::json!({"output": "a refund", "model": "gpt-4o-mini"})),
+        )
+        .mount(&server)
+        .await;
+    let (target_id, version_id) = fixture
+        .target("http", http_target(&format!("{}/t", server.uri())), None)
+        .await;
+    let mut spec = suite(
+        "cancel-suite",
+        vec![
+            case("one", "q1", vec![contains("refund")]),
+            case("two", "q2", vec![contains("refund")]),
+            case("three", "q3", vec![contains("refund")]),
+            case("four", "q4", vec![contains("refund")]),
+        ],
+    );
+    spec.defaults.concurrency = 1;
+    let suite_id = fixture.suite("cancel-suite", serde_json::json!({})).await;
+    let run_id = fixture
+        .run(suite_id, target_id, version_id, &spec, "queued", None, None)
+        .await;
+    fixture
+        .enqueue("eval_run", serde_json::json!({"runId": run_id}), None)
+        .await;
+    let job = fixture.claim().await;
+
+    let worker = fixture.worker();
+    let handle = tokio::spawn(async move { worker.handle(&job).await });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    fixture
+        .sql("update runs set status = 'cancelled' where true")
+        .await;
+    tokio::time::timeout(Duration::from_secs(15), handle)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+
+    let mut tx = fixture.db().tenant(fixture.org).await.unwrap();
+    let run = runs::get(&mut tx, fixture.org, run_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let rows = trials::list(&mut tx, fixture.org, run_id).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(run.status, "cancelled");
+    assert!(
+        rows.len() < 4,
+        "the watcher stopped the run before every trial"
+    );
+    fixture.drop().await;
+}
+
+#[tokio::test]
+async fn a_job_for_one_org_cannot_read_another_orgs_run() {
+    let fixture = Fixture::new().await;
+    let (other_org, other_project) = hyperion_db::testing::seed_org(fixture.db(), "other").await;
+    let other_run = Uuid::now_v7();
+    {
+        let mut tx = fixture.db().tenant(other_org).await.unwrap();
+        let (target_id, version_id) = insert_run_deps(&mut tx, other_org, other_project).await;
+        sqlx::query(
+            "insert into runs
+               (id, org_id, project_id, suite_id, target_id, target_version_id, status, trigger,
+                resolved_suite)
+             values ($1, $2, $3, $4, $5, $6, 'queued', 'manual', '{}')",
+        )
+        .bind(other_run)
+        .bind(other_org)
+        .bind(other_project)
+        .bind(suite_for_org(&mut tx, other_org, other_project).await)
+        .bind(target_id)
+        .bind(version_id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+    fixture
+        .enqueue("eval_run", serde_json::json!({"runId": other_run}), None)
+        .await;
+    let job = fixture.claim().await;
+
+    let error: JobError = fixture.process(&job).await.unwrap_err();
+    assert_eq!(error.code, "not_found");
+
+    let mut tx = fixture.db().tenant(other_org).await.unwrap();
+    let run = runs::get(&mut tx, other_org, other_run)
+        .await
+        .unwrap()
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(run.status, "queued");
+    fixture.drop().await;
+}
+
+async fn insert_run_deps(tx: &mut hyperion_db::Tx, org: Uuid, project: Uuid) -> (Uuid, Uuid) {
+    let target_id = Uuid::now_v7();
+    let version_id = Uuid::now_v7();
+    sqlx::query(
+        "insert into targets (id, org_id, project_id, key, name, kind, config)
+         values ($1, $2, $3, 't', 't', 'http', '{}')",
+    )
+    .bind(target_id)
+    .bind(org)
+    .bind(project)
+    .execute(&mut **tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "insert into target_versions (id, org_id, project_id, target_id, version)
+         values ($1, $2, $3, $4, 1)",
+    )
+    .bind(version_id)
+    .bind(org)
+    .bind(project)
+    .bind(target_id)
+    .execute(&mut **tx)
+    .await
+    .unwrap();
+    (target_id, version_id)
+}
+
+async fn suite_for_org(tx: &mut hyperion_db::Tx, org: Uuid, project: Uuid) -> Uuid {
+    let id = Uuid::now_v7();
+    sqlx::query(
+        "insert into suites (id, org_id, project_id, level, key, name)
+         values ($1, $2, $3, 'org', 's', 's')",
+    )
+    .bind(id)
+    .bind(org)
+    .bind(project)
+    .execute(&mut **tx)
+    .await
+    .unwrap();
+    id
+}
+
+#[tokio::test]
+async fn a_worker_whose_lease_was_taken_writes_no_run_and_no_event() {
+    let fixture = Fixture::new().await;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/t"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(Duration::from_millis(600))
+                .set_body_json(serde_json::json!({
+                    "output": "a refund",
+                    "model": "gpt-4o-mini",
+                    "usage": {"input": 10, "output": 5}
+                })),
+        )
+        .mount(&server)
+        .await;
+    let (target_id, version_id) = fixture
+        .target("http", http_target(&format!("{}/t", server.uri())), None)
+        .await;
+    let spec = suite(
+        "lease-suite",
+        vec![case("refund", "where?", vec![contains("refund")])],
+    );
+    let suite_id = fixture.suite("lease-suite", serde_json::json!({})).await;
+    let run_id = fixture
+        .run(suite_id, target_id, version_id, &spec, "queued", None, None)
+        .await;
+    fixture
+        .webhook("https://example.test/hook", &["run.completed"], "whsec")
+        .await;
+    fixture
+        .enqueue("eval_run", serde_json::json!({"runId": run_id}), None)
+        .await;
+    let kinds = vec!["eval_run".to_owned()];
+    let first = hyperion_db::repo::jobs::claim(fixture.db(), "worker-a", &kinds)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut config = WorkerConfig::for_test("postgres://unused");
+    config.worker_id = "worker-a".to_owned();
+    // No beat during the test, so only the test decides when the lease looks stale.
+    config.heartbeat_seconds = 300;
+    let worker_a = fixture.worker_with(config);
+
+    let running = tokio::spawn(async move { worker_a.handle(&first).await });
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    // The queue decides worker-a is gone, hands the job to worker-b, and worker-a finishes late.
+    fixture
+        .sql("update jobs set locked_at = now() - interval '1 hour' where true")
+        .await;
+    hyperion_db::repo::jobs::requeue_stale(fixture.db(), 60)
+        .await
+        .unwrap();
+    let second = hyperion_db::repo::jobs::claim(fixture.db(), "worker-b", &kinds)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let error = tokio::time::timeout(Duration::from_secs(15), running)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert!(error.lease_lost, "worker-a knows it lost the job");
+
+    let mut tx = fixture.db().tenant(fixture.org).await.unwrap();
+    let run = runs::get(&mut tx, fixture.org, run_id)
+        .await
+        .unwrap()
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(run.status, "running", "worker-a wrote no terminal state");
+    assert!(run.summary.is_none());
+    assert!(run.finished_at.is_none());
+    assert!(
+        fixture.jobs_of_kind("webhook").await.is_empty(),
+        "worker-a queued no event"
+    );
+
+    let mut config = WorkerConfig::for_test("postgres://unused");
+    config.worker_id = "worker-b".to_owned();
+    let worker_b = fixture.worker_with(config);
+    worker_b.handle(&second).await.unwrap();
+    let mut tx = fixture.db().tenant(fixture.org).await.unwrap();
+    let run = runs::get(&mut tx, fixture.org, run_id)
+        .await
+        .unwrap()
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(
+        run.status, "succeeded",
+        "the worker that owns the lease finishes it: {:?}",
+        run.error
+    );
+    assert_eq!(fixture.jobs_of_kind("webhook").await.len(), 1);
+    fixture.drop().await;
+}

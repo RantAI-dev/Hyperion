@@ -156,8 +156,11 @@ export function isJudged(type: string): boolean {
 export function describeAssertion(a: Assertion): string {
   const kind = kindOf(a.type);
   const label = kind?.label ?? a.type;
-  const detail =
-    typeof a.value === "string"
+  const language =
+    kind?.param === "language" ? LANGUAGES.find(([code]) => code === a.value)?.[1] : undefined;
+  const detail = language
+    ? language
+    : typeof a.value === "string"
       ? a.value
       : Array.isArray(a.values)
         ? a.values.join(", ")
@@ -205,9 +208,14 @@ function blank(type: string): Assertion {
 export function AssertionEditor({
   value,
   onChange,
+  limit,
+  emptyHint = "No checks yet. A case without checks only records the answer.",
 }: {
   value: Assertion[];
   onChange: (next: Assertion[]) => void;
+  /** Most checks allowed; the picker hides once it is reached. */
+  limit?: number;
+  emptyHint?: string;
 }) {
   const [adding, setAdding] = useState("");
   // Assertions have no id of their own. Row keys live here, so editing a row keeps its focus and
@@ -223,9 +231,7 @@ export function AssertionEditor({
   };
   return (
     <div className="assertions">
-      {value.length === 0 ? (
-        <p className="muted">No checks yet. A case without checks only records the answer.</p>
-      ) : null}
+      {value.length === 0 ? <p className="muted">{emptyHint}</p> : null}
       <ol className="assertion-list">
         {rows.map((row) => (
           <AssertionRow
@@ -236,32 +242,34 @@ export function AssertionEditor({
           />
         ))}
       </ol>
-      <div className="assertion-add">
-        <label className="visually-hidden" htmlFor="add-assertion">
-          Add a check
-        </label>
-        <select
-          id="add-assertion"
-          className="select"
-          value={adding}
-          onChange={(e) => {
-            if (!e.target.value) return;
-            onChange([...value, blank(e.target.value)]);
-            setAdding("");
-          }}
-        >
-          <option value="">Add a check…</option>
-          {GROUPS.map((g) => (
-            <optgroup key={g} label={g}>
-              {KINDS.filter((k) => k.group === g).map((k) => (
-                <option key={k.type} value={k.type}>
-                  {k.label}
-                </option>
-              ))}
-            </optgroup>
-          ))}
-        </select>
-      </div>
+      {limit !== undefined && value.length >= limit ? null : (
+        <div className="assertion-add">
+          <label className="visually-hidden" htmlFor="add-assertion">
+            Add a check
+          </label>
+          <select
+            id="add-assertion"
+            className="select"
+            value={adding}
+            onChange={(e) => {
+              if (!e.target.value) return;
+              onChange([...value, blank(e.target.value)]);
+              setAdding("");
+            }}
+          >
+            <option value="">Add a check…</option>
+            {GROUPS.map((g) => (
+              <optgroup key={g} label={g}>
+                {KINDS.filter((k) => k.group === g).map((k) => (
+                  <option key={k.type} value={k.type}>
+                    {k.label}
+                  </option>
+                ))}
+              </optgroup>
+            ))}
+          </select>
+        </div>
+      )}
     </div>
   );
 }

@@ -18,9 +18,7 @@ pub struct RedteamScan {
     pub run_id: Option<Uuid>,
     pub findings_count: i32,
     pub confirmed_by: Option<Uuid>,
-    #[serde(serialize_with = "crate::time::serialize")]
     pub created_at: DateTime<Utc>,
-    #[serde(serialize_with = "crate::time::serialize")]
     pub updated_at: DateTime<Utc>,
 }
 
@@ -36,8 +34,6 @@ pub struct RedteamFinding {
     pub language: String,
     pub severity: String,
     pub summary: String,
-    #[serde(serialize_with = "crate::time::serialize")]
     pub created_at: DateTime<Utc>,
-    #[serde(serialize_with = "crate::time::serialize")]
     pub updated_at: DateTime<Utc>,
 }

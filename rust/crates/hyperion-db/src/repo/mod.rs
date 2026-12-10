@@ -13,6 +13,7 @@ pub mod jobs;
 pub mod judges;
 pub mod memberships;
 pub mod model_prices;
+pub mod monitors;
 pub mod online_evaluators;
 pub mod orgs;
 pub mod overview;

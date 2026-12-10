@@ -4,7 +4,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::post;
 use axum::{Extension, Json, Router};
-use hyperion_db::repo::{annotation, feedback, jobs, webhooks};
+use hyperion_db::repo::{annotation, feedback, webhooks};
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -115,19 +115,12 @@ async fn create_feedback(
     Ok((StatusCode::CREATED, Json(FeedbackView::from(stored))))
 }
 
-/// One `webhook` job per enabled webhook subscribed to `feedback.received`, all carrying one event
-/// id so a receiver can deduplicate across endpoints.
 async fn queue_webhooks(
     conn: &mut sqlx::PgConnection,
     org_id: Uuid,
     project_id: Uuid,
     stored: &hyperion_db::models::trace::Feedback,
 ) -> ApiResult<()> {
-    let subscribed = webhooks::subscribed(conn, org_id, project_id, "feedback.received").await?;
-    if subscribed.is_empty() {
-        return Ok(());
-    }
-    let event_id = Uuid::now_v7();
     let data = serde_json::json!({
         "feedbackId": stored.id,
         "traceId": stored.trace_id,
@@ -135,25 +128,6 @@ async fn queue_webhooks(
         "comment": stored.comment,
         "externalUserId": stored.external_user_id,
     });
-    for webhook in subscribed {
-        let dedupe = format!("webhook:{}:{event_id}", webhook.id);
-        jobs::enqueue(
-            conn,
-            &jobs::NewJob {
-                org_id,
-                project_id: Some(project_id),
-                kind: "webhook",
-                payload: &serde_json::json!({
-                    "webhookId": webhook.id,
-                    "eventId": event_id,
-                    "eventType": "feedback.received",
-                    "data": data,
-                }),
-                dedupe_key: Some(&dedupe),
-                run_after: None,
-            },
-        )
-        .await?;
-    }
+    webhooks::emit_event(conn, org_id, Some(project_id), "feedback.received", &data).await?;
     Ok(())
 }

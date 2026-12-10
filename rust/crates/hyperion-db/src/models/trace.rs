@@ -1,5 +1,4 @@
-//! Production traces ingested over OTLP, their spans, the feedback left on them and the sessions
-//! they belong to.
+//! Production traces ingested over OTLP, and the spans below them.
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::Value;
@@ -29,16 +28,12 @@ pub struct Trace {
     pub span_count: i32,
     pub tags: Vec<String>,
     pub metadata: Value,
-    /// Set when the traffic came from an eval run; production views exclude those.
+    /// Set when the traffic came from an eval run; SLOs look at production traffic only.
     pub run_id: Option<Uuid>,
-    #[serde(serialize_with = "crate::time::serialize")]
     pub started_at: DateTime<Utc>,
-    #[serde(serialize_with = "crate::time::serialize_option")]
     pub ended_at: Option<DateTime<Utc>>,
     pub duration_ms: Option<i64>,
-    #[serde(serialize_with = "crate::time::serialize")]
     pub created_at: DateTime<Utc>,
-    #[serde(serialize_with = "crate::time::serialize")]
     pub updated_at: DateTime<Utc>,
 }
 

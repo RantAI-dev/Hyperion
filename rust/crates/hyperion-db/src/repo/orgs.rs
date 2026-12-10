@@ -55,6 +55,17 @@ pub async fn by_id(conn: &mut PgConnection, id: Uuid) -> Result<Option<Org>, DbE
     Ok(org)
 }
 
+/// Every org id, for the scheduled retention sweep that works one tenant at a time.
+///
+/// # Errors
+/// A driver error.
+pub async fn all_ids(conn: &mut PgConnection) -> Result<Vec<Uuid>, DbError> {
+    let ids = sqlx::query_scalar::<_, Uuid>("select id from orgs order by created_at, id")
+        .fetch_all(&mut *conn)
+        .await?;
+    Ok(ids)
+}
+
 /// Finds an org by its URL slug.
 ///
 /// # Errors

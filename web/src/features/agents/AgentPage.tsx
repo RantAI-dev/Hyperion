@@ -39,14 +39,19 @@ export function AgentPage() {
         title={t.name}
         description={t.description || <span className="data">{t.key}</span>}
         actions={
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => setPublishing(true)}
-            disabled={isPublishing}
-          >
-            Publish version
-          </button>
+          <>
+            <Link className="btn" to={`/p/${t.projectId}/playground`} search={{ targetId: t.id }}>
+              Try in the playground
+            </Link>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => setPublishing(true)}
+              disabled={isPublishing}
+            >
+              Publish version
+            </button>
+          </>
         }
       />
       {isPublishing ? <PublishForm target={t} onDone={() => setPublishing(false)} /> : null}

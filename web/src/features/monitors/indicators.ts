@@ -46,7 +46,7 @@ export const INDICATORS: Indicator[] = [
   },
   {
     id: "online_pass_rate",
-    label: "Online evaluation pass rate",
+    label: "Production scoring pass rate",
     comparator: "gte",
     unit: "0 to 1",
     placeholder: "0.9",

@@ -13,6 +13,7 @@ import {
   ListChecks,
   LogOut,
   Menu,
+  MessageSquareText,
   Moon,
   Scale,
   Settings,
@@ -47,6 +48,7 @@ const NAV: { title: string; items: { to: string; label: string; icon: typeof Bot
       { to: "/agents", label: "Agents", icon: Bot },
       { to: "/suites", label: "Suites", icon: ListChecks },
       { to: "/runs", label: "Runs", icon: FlaskConical },
+      { to: "/playground", label: "Playground", icon: MessageSquareText },
     ],
   },
   {

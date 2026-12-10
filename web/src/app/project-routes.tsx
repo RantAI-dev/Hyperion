@@ -5,6 +5,7 @@ import { type AnyRoute, createRoute, lazyRouteComponent } from "@tanstack/react-
 const agents = () => import("../features/agents");
 const library = () => import("../features/library");
 const monitors = () => import("../features/monitors");
+const playground = () => import("../features/playground");
 const overview = () => import("../features/overview");
 const redteam = () => import("../features/redteam");
 const review = () => import("../features/review");
@@ -35,6 +36,7 @@ export function projectRoutes(parent: AnyRoute) {
     route("/agents/$targetId", agents, "AgentPage"),
     route("/runs", runs, "RunsPage"),
     route("/runs/$runId", runs, "RunPage"),
+    route("/playground", playground, "PlaygroundPage"),
     route("/suites", suites, "SuitesPage"),
     route("/suites/new", suites, "NewSuitePage"),
     route("/suites/$suiteId", suites, "SuitePage"),

@@ -668,6 +668,12 @@ async fn feedback_queues_one_webhook_job_per_subscribed_webhook() {
     let event_id = payload["eventId"].as_str().unwrap();
     assert!(Uuid::parse_str(event_id).is_ok());
     assert_eq!(dedupe, &format!("webhook:{webhook_id}:{event_id}"));
+    let occurred_at = payload["occurredAt"].as_str().unwrap();
+    let parsed = chrono::DateTime::parse_from_rfc3339(occurred_at).unwrap();
+    assert_eq!(
+        parsed.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        occurred_at
+    );
 
     setup.app.shutdown().await;
 }

@@ -323,3 +323,73 @@ pub async fn delete_calibration_item(
         .await?;
     Ok(result.rows_affected() > 0)
 }
+
+/// The project's default judge, or its oldest one when none is marked default. The worker uses it
+/// for a suite or evaluator that names no judge.
+///
+/// # Errors
+/// A driver error.
+pub async fn default_for_project(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    project_id: Uuid,
+) -> Result<Option<Judge>, DbError> {
+    let judge = sqlx::query_as::<_, Judge>(
+        "select * from judges
+         where org_id = $1 and project_id = $2
+         order by is_default desc, created_at, id
+         limit 1",
+    )
+    .bind(org_id)
+    .bind(project_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(judge)
+}
+
+/// Stores what the judge scored one calibration item.
+///
+/// # Errors
+/// A driver error.
+pub async fn set_item_score(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    item_id: Uuid,
+    value: f64,
+    reason: &str,
+) -> Result<(), DbError> {
+    sqlx::query(
+        "update judge_calibration_items
+         set judge_value = $3, judge_reason = $4
+         where org_id = $1 and id = $2",
+    )
+    .bind(org_id)
+    .bind(item_id)
+    .bind(value)
+    .bind(reason)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+/// Stores the agreement summary on the judge.
+///
+/// # Errors
+/// `DbError::NotFound` when the judge is not this tenant's.
+pub async fn set_agreement(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    id: Uuid,
+    agreement: &Value,
+) -> Result<(), DbError> {
+    let changed = sqlx::query("update judges set agreement = $3 where org_id = $1 and id = $2")
+        .bind(org_id)
+        .bind(id)
+        .bind(agreement)
+        .execute(&mut *conn)
+        .await?;
+    if changed.rows_affected() == 0 {
+        return Err(DbError::NotFound);
+    }
+    Ok(())
+}

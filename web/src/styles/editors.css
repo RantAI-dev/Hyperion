@@ -113,6 +113,11 @@
   gap: var(--s-2);
 }
 
+/* A legend is indented by the browser; it lines up with the field labels instead. */
+.fieldset > legend {
+  padding: 0;
+}
+
 .form-narrow {
   max-width: 40rem;
   margin-bottom: var(--s-6);
@@ -154,6 +159,11 @@
 
 .table tr[data-muted] td {
   color: var(--ink-3);
+}
+
+/* A list of short conditions that may wrap between items but never inside one. */
+.phrase {
+  white-space: nowrap;
 }
 
 @media (max-width: 40rem) {
