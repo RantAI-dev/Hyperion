@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 
 use hyperion_core::{CaseInput, CaseSpec, SuiteDefaults, SuiteSpec};
 use hyperion_db::DbError;
+use hyperion_db::page::PageRequest;
 use hyperion_db::repo::{cases, suites, targets};
 use hyperion_db::testing::{TestDb, seed_org};
 use serde_json::json;
@@ -262,6 +263,82 @@ async fn to_spec_round_trips_and_ancestors_come_root_first() {
         let result = suites::ancestors(&mut tx, org_id, mid.id).await;
         assert!(matches!(result, Err(DbError::Conflict(_))));
     }
+
+    test.drop_db().await;
+}
+
+#[tokio::test]
+async fn list_includes_inherited_platform_suites() {
+    let test = TestDb::new().await;
+    let db = &test.db;
+    let (org_id, project_id) = seed_org(db, "org").await;
+    let defaults = SuiteDefaults::default();
+
+    let platform = suites::create_platform(
+        db,
+        &suites::NewSuite {
+            org_id: None,
+            project_id: None,
+            target_id: None,
+            parent_suite_id: None,
+            level: "platform",
+            key: "platform",
+            name: "Platform",
+            description: "",
+            defaults: &defaults,
+            triggers: &[],
+            gate: &json!({}),
+            is_auto_attached: true,
+            source: "code",
+        },
+    )
+    .await
+    .unwrap();
+
+    let own = {
+        let mut tx = db.tenant(org_id).await.unwrap();
+        let own = suites::create(
+            &mut tx,
+            &suites::NewSuite {
+                org_id: Some(org_id),
+                project_id: None,
+                target_id: None,
+                parent_suite_id: None,
+                level: "org",
+                key: "own",
+                name: "Own",
+                description: "",
+                defaults: &defaults,
+                triggers: &[],
+                gate: &json!({}),
+                is_auto_attached: false,
+                source: "ui",
+            },
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        own
+    };
+
+    let mut tx = db.tenant(org_id).await.unwrap();
+    let page = suites::list(
+        &mut tx,
+        org_id,
+        &suites::SuiteFilter {
+            project_id: Some(project_id),
+            ..suites::SuiteFilter::default()
+        },
+        &PageRequest::clamped(None, None).unwrap(),
+    )
+    .await
+    .unwrap();
+    let ids: Vec<uuid::Uuid> = page.data.iter().map(|suite| suite.id).collect();
+    assert!(ids.contains(&own.id));
+    assert!(
+        ids.contains(&platform.id),
+        "the inherited platform suite is missing"
+    );
 
     test.drop_db().await;
 }

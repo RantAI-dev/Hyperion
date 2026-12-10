@@ -77,8 +77,10 @@ impl Db {
     }
 
     /// The owner pool: platform suites and cases (`org_id NULL`), migrations and nothing else.
+    /// Crate-private so no caller can borrow an RLS-bypassing connection; the platform-suite
+    /// functions in `repo::suites` are the only public door.
     #[must_use]
-    pub fn admin_pool(&self) -> &PgPool {
+    pub(crate) fn admin_pool(&self) -> &PgPool {
         &self.admin
     }
 }

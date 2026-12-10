@@ -22,10 +22,11 @@ sha2 = { workspace = true }
 hex = { workspace = true }
 
 [features]
-# The harness in `testing.rs`; on by default so this crate's own tests can use it, and other
-# crates' dev-dependencies can name it explicitly.
-default = ["testing"]
+# The harness in `testing.rs`. Off by default; a consumer opts in and this crate's own tests use
+# the self dev-dependency below.
+default = []
 testing = []
 
 [dev-dependencies]
+hyperion-db = { path = ".", features = ["testing"] }
 tokio = { workspace = true }

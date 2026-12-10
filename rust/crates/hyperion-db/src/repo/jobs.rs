@@ -89,57 +89,81 @@ pub async fn get(conn: &mut PgConnection, org_id: Uuid, id: Uuid) -> Result<Opti
     Ok(job)
 }
 
-/// Marks a job done, in its tenant's transaction.
+/// Marks a job done, in its tenant's transaction. Only the worker that holds the running lease may
+/// finish it; false means the lease was lost (requeued or cancelled) and the row did not change.
 ///
 /// # Errors
-/// `DbError::NotFound` when the job does not exist in this tenant.
-pub async fn succeed(db: &Db, org_id: Uuid, id: Uuid) -> Result<Job, DbError> {
+/// A driver error.
+pub async fn succeed(db: &Db, org_id: Uuid, id: Uuid, worker: &str) -> Result<bool, DbError> {
     let mut tx = db.tenant(org_id).await?;
-    let job = sqlx::query_as::<_, Job>(
+    let result = sqlx::query(
         "update jobs set status = 'succeeded', locked_at = null, locked_by = null
-         where org_id = $1 and id = $2 returning *",
+         where org_id = $1 and id = $2 and status = 'running' and locked_by = $3",
     )
     .bind(org_id)
     .bind(id)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or(DbError::NotFound)?;
+    .bind(worker)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
-    Ok(job)
+    Ok(result.rows_affected() > 0)
 }
 
 /// Marks a job failed, or returns it to the queue with exponential back-off while it has attempts
-/// left. Runs in the job's tenant transaction.
+/// left. Runs in the job's tenant transaction under the same lease guard as [`succeed`]; false
+/// means the lease was lost and the row did not change.
 ///
 /// # Errors
-/// `DbError::NotFound` when the job does not exist in this tenant.
+/// A driver error.
 pub async fn fail(
     db: &Db,
     org_id: Uuid,
     id: Uuid,
+    worker: &str,
     error: &str,
     retry: bool,
-) -> Result<Job, DbError> {
+) -> Result<bool, DbError> {
     let mut tx = db.tenant(org_id).await?;
-    let job = sqlx::query_as::<_, Job>(
+    let result = sqlx::query(
         "update jobs set
-           status = case when $3 and attempts < max_attempts then 'queued' else 'failed' end,
-           run_after = case when $3 and attempts < max_attempts
+           status = case when $4 and attempts < max_attempts then 'queued' else 'failed' end,
+           run_after = case when $4 and attempts < max_attempts
                             then now() + make_interval(
                               secs => (10 * power(2, greatest(attempts - 1, 0)))::double precision)
                             else run_after end,
-           locked_at = null, locked_by = null, last_error = $4
-         where org_id = $1 and id = $2 returning *",
+           locked_at = null, locked_by = null, last_error = $5
+         where org_id = $1 and id = $2 and status = 'running' and locked_by = $3",
     )
     .bind(org_id)
     .bind(id)
+    .bind(worker)
     .bind(retry)
     .bind(error)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or(DbError::NotFound)?;
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
-    Ok(job)
+    Ok(result.rows_affected() > 0)
+}
+
+/// Extends the lease of a running job. Call it more often than the `stale_seconds` passed to
+/// [`requeue_stale`], or another worker will be allowed to take the job. False means the lease is
+/// no longer this worker's.
+///
+/// # Errors
+/// A driver error.
+pub async fn heartbeat(db: &Db, org_id: Uuid, id: Uuid, worker: &str) -> Result<bool, DbError> {
+    let mut tx = db.tenant(org_id).await?;
+    let result = sqlx::query(
+        "update jobs set locked_at = now()
+         where org_id = $1 and id = $2 and status = 'running' and locked_by = $3",
+    )
+    .bind(org_id)
+    .bind(id)
+    .bind(worker)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(result.rows_affected() > 0)
 }
 
 /// Cancels every queued or running job that belongs to a run.

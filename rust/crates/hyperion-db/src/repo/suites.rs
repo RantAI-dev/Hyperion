@@ -7,10 +7,10 @@ use hyperion_core::{CasePolicy, SuiteDefaults, SuiteSpec, TriggerKind};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
-use sqlx::PgPool;
 use sqlx::types::Json;
 use uuid::Uuid;
 
+use crate::Db;
 use crate::error::DbError;
 use crate::models::suite::{CaseRecord, Suite};
 use crate::page::{Cursor, Page, PageRequest, build};
@@ -126,7 +126,8 @@ pub async fn by_key(
     Ok(suite)
 }
 
-/// One page of the tenant's suites, newest first.
+/// One page of the suites the tenant may read: its own plus the inherited platform suites, newest
+/// first.
 ///
 /// # Errors
 /// A driver error.
@@ -139,8 +140,8 @@ pub async fn list(
     let (after_at, after_id) = request.after();
     let rows = sqlx::query_as::<_, Suite>(
         "select * from suites
-         where org_id = $1
-           and ($2::uuid is null or project_id = $2)
+         where (org_id = $1 or org_id is null)
+           and ($2::uuid is null or project_id = $2 or project_id is null)
            and ($3::uuid is null or target_id = $3)
            and ($4::text is null or level = $4)
            and ($5::timestamptz is null or (created_at, id) < ($5, $6::uuid))
@@ -299,8 +300,8 @@ pub async fn upsert_from_spec(
 ///
 /// # Errors
 /// `DbError::Conflict` when the key is taken.
-pub async fn create_platform(pool: &PgPool, new: &NewSuite<'_>) -> Result<Suite, DbError> {
-    let mut conn = pool.acquire().await?;
+pub async fn create_platform(db: &Db, new: &NewSuite<'_>) -> Result<Suite, DbError> {
+    let mut conn = db.admin_pool().acquire().await?;
     create(&mut conn, new).await
 }
 
@@ -309,10 +310,10 @@ pub async fn create_platform(pool: &PgPool, new: &NewSuite<'_>) -> Result<Suite,
 /// # Errors
 /// `DbError::Conflict` when the key is taken.
 pub async fn upsert_platform_from_spec(
-    pool: &PgPool,
+    db: &Db,
     spec: &SuiteSpec,
 ) -> Result<(Suite, bool), DbError> {
-    let mut conn = pool.acquire().await?;
+    let mut conn = db.admin_pool().acquire().await?;
     upsert_from_spec(&mut conn, None, None, None, "platform", spec, "code").await
 }
 

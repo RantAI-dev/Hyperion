@@ -332,42 +332,29 @@ async fn projects_credentials_secrets_audit_and_caches() {
         assert_eq!(page.data.len(), 1);
         assert_eq!(page.data[0].action, "suite.updated");
 
-        idempotency::put(
-            &mut tx,
-            org_id,
-            "key-1",
-            "hash-1",
-            201,
-            &json!({ "id": "a" }),
-        )
-        .await
-        .unwrap();
-        let stored = idempotency::get(&mut tx, org_id, "key-1")
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(stored.response_status, 201);
-        idempotency::put(
-            &mut tx,
-            org_id,
-            "key-1",
-            "hash-2",
-            200,
-            &json!({ "id": "b" }),
-        )
-        .await
-        .unwrap();
-        let replaced = idempotency::get(&mut tx, org_id, "key-1")
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(replaced.request_hash, "hash-2");
+        assert!(matches!(
+            idempotency::begin(&mut tx, org_id, "key-1", "hash-1")
+                .await
+                .unwrap(),
+            idempotency::Begin::Reserved
+        ));
         assert!(
-            idempotency::get(&mut tx, org_id, "missing")
+            idempotency::complete(&mut tx, org_id, "key-1", 201, &json!({ "id": "a" }))
                 .await
                 .unwrap()
-                .is_none()
         );
+        assert!(matches!(
+            idempotency::begin(&mut tx, org_id, "key-1", "hash-1")
+                .await
+                .unwrap(),
+            idempotency::Begin::Replay { status: 201, .. }
+        ));
+        assert!(matches!(
+            idempotency::begin(&mut tx, org_id, "key-1", "hash-2")
+                .await
+                .unwrap(),
+            idempotency::Begin::Conflict
+        ));
 
         response_cache::put(&mut tx, org_id, "cache-1", &json!({ "text": "hi" }), 60)
             .await

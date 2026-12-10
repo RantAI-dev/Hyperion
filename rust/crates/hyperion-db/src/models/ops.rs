@@ -59,8 +59,9 @@ pub struct IdempotencyKey {
     pub org_id: Uuid,
     pub key: String,
     pub request_hash: String,
-    pub response_status: i32,
-    pub response_body: Value,
+    /// `None` while the row is a reservation held by an in-flight request.
+    pub response_status: Option<i32>,
+    pub response_body: Option<Value>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

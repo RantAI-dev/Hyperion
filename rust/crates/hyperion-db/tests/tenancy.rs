@@ -335,7 +335,7 @@ async fn platform_suites_are_readable_but_not_writable_by_a_tenant() {
 
     let defaults = SuiteDefaults::default();
     let platform = suites::create_platform(
-        db.admin_pool(),
+        db,
         &suites::NewSuite {
             org_id: None,
             project_id: None,
