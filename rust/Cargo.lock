@@ -1427,6 +1427,7 @@ dependencies = [
  "chrono",
  "hex",
  "hyperion-core",
+ "hyperion-db",
  "serde",
  "serde_json",
  "sha2 0.10.9",

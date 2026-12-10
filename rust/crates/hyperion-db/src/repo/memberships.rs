@@ -1,0 +1,118 @@
+//! Membership of an org and the role that decides what a person may do there.
+use sqlx::PgConnection;
+use uuid::Uuid;
+
+use crate::error::DbError;
+use crate::models::identity::{Member, Membership};
+
+/// Roles, most powerful first.
+pub const OWNER: &str = "owner";
+
+/// Adds a user to an org.
+///
+/// # Errors
+/// `DbError::Conflict` when the user is already a member.
+pub async fn add(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    user_id: Uuid,
+    role: &str,
+) -> Result<Membership, DbError> {
+    let membership = sqlx::query_as::<_, Membership>(
+        "insert into memberships (id, org_id, user_id, role) values ($1, $2, $3, $4)
+         returning *",
+    )
+    .bind(Uuid::now_v7())
+    .bind(org_id)
+    .bind(user_id)
+    .bind(role)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(membership)
+}
+
+/// The user's role in the org, if they are a member.
+///
+/// # Errors
+/// A driver error.
+pub async fn role_of(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    user_id: Uuid,
+) -> Result<Option<String>, DbError> {
+    let role = sqlx::query_scalar::<_, String>(
+        "select role from memberships where org_id = $1 and user_id = $2",
+    )
+    .bind(org_id)
+    .bind(user_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(role)
+}
+
+/// Members of an org with the email and name the team screen shows.
+///
+/// # Errors
+/// A driver error.
+pub async fn list(conn: &mut PgConnection, org_id: Uuid) -> Result<Vec<Member>, DbError> {
+    let members = sqlx::query_as::<_, Member>(
+        "select m.id, m.user_id, m.role, u.email, u.name, m.created_at
+         from memberships m join users u on u.id = m.user_id
+         where m.org_id = $1
+         order by m.created_at, m.id",
+    )
+    .bind(org_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(members)
+}
+
+/// Changes a member's role.
+///
+/// # Errors
+/// `DbError::NotFound` when the membership does not exist.
+pub async fn update_role(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    user_id: Uuid,
+    role: &str,
+) -> Result<Membership, DbError> {
+    let membership = sqlx::query_as::<_, Membership>(
+        "update memberships set role = $3 where org_id = $1 and user_id = $2 returning *",
+    )
+    .bind(org_id)
+    .bind(user_id)
+    .bind(role)
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or(DbError::NotFound)?;
+    Ok(membership)
+}
+
+/// Removes a member, unless they are the last owner of the org.
+///
+/// # Errors
+/// `DbError::Conflict("last_owner")` when the org would be left without an owner; `NotFound` when
+/// the membership does not exist.
+pub async fn remove(conn: &mut PgConnection, org_id: Uuid, user_id: Uuid) -> Result<(), DbError> {
+    let role = role_of(&mut *conn, org_id, user_id)
+        .await?
+        .ok_or(DbError::NotFound)?;
+    if role == OWNER {
+        let owners = sqlx::query_scalar::<_, i64>(
+            "select count(*) from memberships where org_id = $1 and role = 'owner'",
+        )
+        .bind(org_id)
+        .fetch_one(&mut *conn)
+        .await?;
+        if owners <= 1 {
+            return Err(DbError::Conflict("last_owner".to_owned()));
+        }
+    }
+    sqlx::query("delete from memberships where org_id = $1 and user_id = $2")
+        .bind(org_id)
+        .bind(user_id)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}

@@ -21,5 +21,12 @@ tokio = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 
+[features]
+# The harness in `testing.rs`. Off by default; a consumer opts in and this crate's own tests use
+# the self dev-dependency below.
+default = []
+testing = []
+
 [dev-dependencies]
+hyperion-db = { path = ".", features = ["testing"] }
 tokio = { workspace = true }
