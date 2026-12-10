@@ -40,6 +40,7 @@ export function projectRoutes(parent: AnyRoute) {
     route("/playground", playground, "PlaygroundPage"),
     route("/suites", suites, "SuitesPage"),
     route("/suites/new", suites, "NewSuitePage"),
+    route("/suites/import", suites, "ImportSuitePage"),
     route("/suites/$suiteId", suites, "SuitePage"),
     route("/traces", traces, "TracesPage"),
     route("/traces/$traceId", traces, "TracePage"),

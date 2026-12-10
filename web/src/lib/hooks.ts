@@ -1,5 +1,6 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { useParams } from "@tanstack/react-router";
+import { useEffect, useState } from "react";
 import { api } from "./api";
 import type { Page } from "./types";
 
@@ -34,4 +35,14 @@ export function usePaged<T>(
     ...q,
     rows: q.data?.pages.flatMap((p) => p.data) ?? [],
   };
+}
+
+/** `value`, once it has stopped changing for `delayMs`: a request per pause, not per keystroke. */
+export function useDebounced<T>(value: T, delayMs = 400): T {
+  const [settled, setSettled] = useState(value);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSettled(value), delayMs);
+    return () => window.clearTimeout(timer);
+  }, [value, delayMs]);
+  return settled;
 }

@@ -36,9 +36,14 @@ export function SuitesPage() {
         title="Suites"
         description="Test cases and the checks on each answer. Platform and organisation suites are inherited by every agent below them; a required case cannot be switched off by an agent."
         actions={
-          <Link to={`${base}/suites/new`} className="btn btn-primary">
-            New suite
-          </Link>
+          <>
+            <Link to={`${base}/suites/import`} className="btn">
+              Import tests
+            </Link>
+            <Link to={`${base}/suites/new`} className="btn btn-primary">
+              New suite
+            </Link>
+          </>
         }
       />
       <div className="toolbar">
@@ -70,8 +75,9 @@ export function SuitesPage() {
             </Link>
           }
         >
-          Write cases here, or keep them in your repository as YAML and push them with{" "}
-          <code>hyperion suite push</code>. Both edit the same suite.
+          Write cases here, keep them in your repository as YAML and push them with{" "}
+          <code>hyperion suite push</code>, or{" "}
+          <Link to={`${base}/suites/import`}>import a promptfoo or DeepEval file</Link>.
         </Empty>
       ) : (
         <div className="table-wrap">
