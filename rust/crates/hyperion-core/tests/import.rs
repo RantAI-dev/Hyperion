@@ -9,19 +9,15 @@ use std::path::{Path, PathBuf};
 
 use hyperion_core::{from_deepeval, from_promptfoo};
 
-fn fixture(name: &str) -> String {
-    let manifest = std::env::var("CARGO_MANIFEST_DIR").unwrap();
-    let path = Path::new(&manifest)
-        .join("tests/fixtures/import")
-        .join(name);
-    std::fs::read_to_string(path).unwrap()
-}
-
 fn fixture_path(name: &str) -> PathBuf {
     let manifest = std::env::var("CARGO_MANIFEST_DIR").unwrap();
     Path::new(&manifest)
         .join("tests/fixtures/import")
         .join(name)
+}
+
+fn fixture(name: &str) -> String {
+    std::fs::read_to_string(fixture_path(name)).unwrap()
 }
 
 #[test]
@@ -48,13 +44,12 @@ fn promptfoo_full_fixture_validates() {
         report.suite.cases[0].input,
         hyperion_core::suite::CaseInput::Text("Hello {{ name }}, order {{ orderId }}".to_owned())
     );
-    // factuality and context-recall set expected; factuality wins last.
+    // factuality sets expected first; the conflicting context-recall value warns and does not
+    // overwrite it.
     assert_eq!(
         report.suite.cases[0].expected.as_deref(),
         Some("Order ORD-1 is on its way.")
     );
-    // contains-json and levenshtein each warn once.
-    assert_eq!(report.warnings.len(), 2);
     assert!(
         report
             .warnings
@@ -67,6 +62,12 @@ fn promptfoo_full_fixture_validates() {
             .iter()
             .any(|w| w.message.contains("levenshtein"))
     );
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.message.contains("different expected value"))
+    );
 }
 
 #[test]
@@ -77,9 +78,17 @@ fn promptfoo_unsupported_fixture_warns_and_skips() {
     assert_eq!(report.suite.cases.len(), 1);
     // Only the supported contains survives.
     assert_eq!(report.suite.cases[0].assert.len(), 1);
-    assert_eq!(report.warnings.len(), 5);
-    for warning in &report.warnings {
-        assert!(warning.path.starts_with("/tests/0/assert"));
+    for kind in [
+        "javascript",
+        "python",
+        "webhook",
+        "select-best",
+        "something-unknown",
+    ] {
+        assert!(
+            report.warnings.iter().any(|w| w.message.contains(kind)),
+            "expected a warning for {kind}"
+        );
     }
     assert_eq!(
         report.suite.target,
@@ -88,14 +97,10 @@ fn promptfoo_unsupported_fixture_warns_and_skips() {
 }
 
 #[test]
-fn promptfoo_tests_as_path_warns_and_skips() {
+fn promptfoo_tests_as_path_is_an_error() {
     let yaml = fixture("promptfoo-tests-path.yaml");
-    let report = from_promptfoo(&yaml, "promptfoo-path").unwrap();
-    report.suite.validate().unwrap();
-    assert!(report.suite.cases.is_empty());
-    assert_eq!(report.warnings.len(), 1);
-    assert_eq!(report.warnings[0].path, "/tests");
-    assert!(report.warnings[0].message.contains("cannot be followed"));
+    let err = from_promptfoo(&yaml, "promptfoo-path").unwrap_err();
+    assert!(err.to_string().contains("no cases"), "got: {err}");
 }
 
 #[test]
@@ -117,7 +122,12 @@ tests:
         report.suite.cases[0].input,
         hyperion_core::suite::CaseInput::Text("Hello there".to_owned())
     );
-    assert_eq!(report.warnings.len(), 1);
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.message.contains("no single prompt template"))
+    );
 }
 
 #[test]
@@ -126,8 +136,8 @@ fn promptfoo_garbage_never_panics() {
     assert!(from_promptfoo("not: [valid", "k").is_err());
     assert!(from_promptfoo("just a string", "k").is_err());
     assert!(from_promptfoo("{invalid", "k").is_err());
-    // A valid YAML mapping with no tests is still Ok (empty suite validates).
-    assert!(from_promptfoo("description: hi\n", "k").is_ok());
+    // A valid YAML mapping with no cases vitiates nothing: importing it is an error.
+    assert!(from_promptfoo("description: hi\n", "k").is_err());
 }
 
 #[test]
@@ -144,7 +154,15 @@ fn deepeval_fixture_validates() {
         vec!["Refund policy: 14 days", "Policy document"]
     );
     assert_eq!(report.suite.cases[0].assert.len(), 1);
+    assert!(matches!(
+        report.suite.cases[0].assert[0].kind,
+        hyperion_core::assertion::AssertionKind::ToolCalled { ref name, .. } if name == "search_policy"
+    ));
     assert_eq!(report.suite.cases[1].assert.len(), 1);
+    assert!(matches!(
+        report.suite.cases[1].assert[0].kind,
+        hyperion_core::assertion::AssertionKind::ToolCalled { ref name, .. } if name == "get_order_status"
+    ));
     assert!(
         report
             .warnings
@@ -152,11 +170,7 @@ fn deepeval_fixture_validates() {
             .any(|w| w.message.contains("metrics are not part"))
     );
     // Every fixture suite must pass validate.
-    for name in [
-        "promptfoo-full.yaml",
-        "promptfoo-unsupported.yaml",
-        "promptfoo-tests-path.yaml",
-    ] {
+    for name in ["promptfoo-full.yaml", "promptfoo-unsupported.yaml"] {
         let yaml = fixture(name);
         let report = from_promptfoo(&yaml, "check").unwrap();
         report.suite.validate().unwrap();

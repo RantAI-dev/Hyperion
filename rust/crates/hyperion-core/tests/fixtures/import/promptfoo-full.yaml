@@ -52,7 +52,7 @@ tests:
       - type: answer-relevance
       - type: context-faithfulness
       - type: context-recall
-        value: Order ORD-1 is on its way.
+        value: Order ORD-1 shipped on Monday.
       - type: context-relevance
       - type: is-refusal
       - type: not-contains

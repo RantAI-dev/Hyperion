@@ -5,6 +5,7 @@ pub mod promptfoo;
 pub use deepeval::from_deepeval;
 pub use promptfoo::from_promptfoo;
 
+use crate::assertion::{Assertion, AssertionKind};
 use crate::suite::{SuiteSpec, is_kebab_key};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,10 +22,22 @@ pub struct ImportReport {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ImportError {
-    #[error("could not parse the source file: {0}")]
-    Parse(String),
+    #[error("could not parse the source file: {reason}")]
+    Parse { reason: String, detail: String },
     #[error("the imported suite is not valid: {0}")]
     Invalid(String),
+}
+
+impl ImportError {
+    /// The parser's own message, for logs only. It may quote the uploaded file, so it never
+    /// appears in `Display`.
+    #[must_use]
+    pub fn detail(&self) -> Option<&str> {
+        match self {
+            Self::Parse { detail, .. } => Some(detail),
+            Self::Invalid(_) => None,
+        }
+    }
 }
 
 pub(crate) fn slugify(description: &str) -> String {
@@ -112,37 +125,23 @@ fn is_simple_var(s: &str) -> bool {
         .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '-')
 }
 
+/// Maps a promptfoo provider id to a Hyperion target. Accepts the usual
+/// `openai:chat:<model>`, the `anthropic:messages:<model>` form and the shorthand
+/// `openai:<model>` / `anthropic:<model>`.
 pub(crate) fn provider_target(provider_id: &str) -> Option<serde_json::Value> {
     let parts: Vec<&str> = provider_id.split(':').collect();
     let first = parts.first()?;
-    if *first == "openai" {
-        if parts.len() == 3 && parts.get(1) == Some(&"chat") {
-            let model = parts.get(2)?;
-            if model.is_empty() {
-                return None;
-            }
-            return Some(serde_json::json!({"kind": "openai", "model": model}));
-        }
-        if parts.len() == 2 {
-            let model = parts.get(1)?;
-            if model.is_empty() {
-                return None;
-            }
-            return Some(serde_json::json!({"kind": "openai", "model": model}));
-        }
+    let model = match (*first, parts.len()) {
+        ("openai", 3) if parts.get(1) == Some(&"chat") => parts.get(2)?,
+        ("openai", 2) => parts.get(1)?,
+        ("anthropic", 3) if parts.get(1) == Some(&"messages") => parts.get(2)?,
+        ("anthropic", 2) => parts.get(1)?,
+        _ => return None,
+    };
+    if model.is_empty() {
         return None;
     }
-    if *first == "anthropic" {
-        if parts.len() == 3 && parts.get(1) == Some(&"messages") {
-            let model = parts.get(2)?;
-            if model.is_empty() {
-                return None;
-            }
-            return Some(serde_json::json!({"kind": "anthropic", "model": model}));
-        }
-        return None;
-    }
-    None
+    Some(serde_json::json!({"kind": first, "model": model}))
 }
 
 pub(crate) fn value_to_string(value: &serde_json::Value) -> Option<String> {
@@ -155,13 +154,57 @@ pub(crate) fn value_to_string(value: &serde_json::Value) -> Option<String> {
 }
 
 pub(crate) fn parse_yaml_value(yaml: &str) -> Result<serde_json::Value, ImportError> {
-    serde_norway::from_str::<serde_json::Value>(yaml).map_err(|e| ImportError::Parse(e.to_string()))
+    serde_norway::from_str::<serde_json::Value>(yaml).map_err(|e| ImportError::Parse {
+        reason: "the file is not valid YAML or JSON".to_owned(),
+        detail: e.to_string(),
+    })
+}
+
+pub(crate) fn base_assertion(
+    kind: AssertionKind,
+    threshold: Option<f64>,
+    negate: bool,
+    weight: Option<f64>,
+    metric: Option<String>,
+) -> Assertion {
+    Assertion {
+        kind,
+        metric,
+        threshold,
+        negate,
+        weight,
+    }
+}
+
+/// Requires a string-ish value, warning and skipping the assertion when it is missing.
+pub(crate) fn require_string(
+    value: Option<&serde_json::Value>,
+    path: &str,
+    type_name: &str,
+    case_label: &str,
+    warnings: &mut Vec<ImportWarning>,
+) -> Option<String> {
+    let Some(value) = value.and_then(value_to_string) else {
+        warnings.push(ImportWarning {
+            path: path.to_owned(),
+            message: format!(
+                "assertion type \"{type_name}\" in case \"{case_label}\" needs a value and was skipped"
+            ),
+        });
+        return None;
+    };
+    Some(value)
 }
 
 pub(crate) fn finish(
     suite: SuiteSpec,
     warnings: Vec<ImportWarning>,
 ) -> Result<ImportReport, ImportError> {
+    if suite.cases.is_empty() {
+        return Err(ImportError::Invalid(
+            "no cases could be imported; an empty suite would pass a gate vacuously".to_owned(),
+        ));
+    }
     suite
         .validate()
         .map_err(|e| ImportError::Invalid(e.to_string()))?;
@@ -212,8 +255,22 @@ mod tests {
             provider_target("anthropic:messages:claude-3"),
             Some(serde_json::json!({"kind":"anthropic","model":"claude-3"}))
         );
-        assert!(provider_target("anthropic:claude-3").is_none());
+        assert_eq!(
+            provider_target("anthropic:claude-3"),
+            Some(serde_json::json!({"kind":"anthropic","model":"claude-3"}))
+        );
         assert!(provider_target("openai:other:gpt").is_none());
         assert!(provider_target("wrong:x").is_none());
+    }
+
+    #[test]
+    fn parse_error_hides_parser_text_from_display() {
+        let err = parse_yaml_value("not: [valid").unwrap_err();
+        let shown = err.to_string();
+        assert!(
+            !shown.contains("not:"),
+            "display leaked parser text: {shown}"
+        );
+        assert!(err.detail().is_some());
     }
 }

@@ -6,10 +6,21 @@ use serde_json::Value;
 use crate::assertion::{Assertion, AssertionKind};
 use crate::suite::{CaseInput, CasePolicy, CaseSpec, SuiteDefaults, SuiteSpec};
 
-use super::{ImportError, ImportReport, ImportWarning, finish, value_to_string};
+use super::{ImportError, ImportReport, ImportWarning, base_assertion, case_key, finish};
+
+const IGNORED_FIELDS: &[&str] = &[
+    "actual_output",
+    "tools_called",
+    "comments",
+    "additional_metadata",
+    "dataset_alias",
+];
 
 pub fn from_deepeval(json: &str, suite_key: &str) -> Result<ImportReport, ImportError> {
-    let root: Value = serde_json::from_str(json).map_err(|e| ImportError::Parse(e.to_string()))?;
+    let root: Value = serde_json::from_str(json).map_err(|e| ImportError::Parse {
+        reason: "the file is not valid JSON".to_owned(),
+        detail: e.to_string(),
+    })?;
 
     let mut warnings: Vec<ImportWarning> = Vec::new();
     warnings.push(ImportWarning {
@@ -17,12 +28,18 @@ pub fn from_deepeval(json: &str, suite_key: &str) -> Result<ImportReport, Import
         message: "metrics are not part of the dataset file and must be added to the imported suite"
             .to_owned(),
     });
+    warnings.push(ImportWarning {
+        path: String::new(),
+        message: "DeepEval tool-correctness data maps to one tool_called assertion per tool name; full correctness (call order, arguments) is not checked".to_owned(),
+    });
 
     let mut cases = Vec::new();
+    let mut seen = BTreeSet::new();
     match &root {
         Value::Array(items) => {
             for (i, raw) in items.iter().enumerate() {
-                if let Some(case) = convert_item(raw, &format!("/{i}"), i, &mut warnings) {
+                if let Some(case) = convert_item(raw, &format!("/{i}"), i, &mut warnings, &mut seen)
+                {
                     cases.push(case);
                 }
             }
@@ -33,7 +50,9 @@ pub fn from_deepeval(json: &str, suite_key: &str) -> Result<ImportReport, Import
                     for (i, raw) in items.iter().enumerate() {
                         let path = format!("/{section}/{i}");
                         let global_index = cases.len();
-                        if let Some(case) = convert_item(raw, &path, global_index, &mut warnings) {
+                        if let Some(case) =
+                            convert_item(raw, &path, global_index, &mut warnings, &mut seen)
+                        {
                             cases.push(case);
                         }
                     }
@@ -68,6 +87,7 @@ fn convert_item(
     path: &str,
     index: usize,
     warnings: &mut Vec<ImportWarning>,
+    seen: &mut BTreeSet<String>,
 ) -> Option<CaseSpec> {
     let map = match raw.as_object() {
         Some(m) => m,
@@ -80,16 +100,44 @@ fn convert_item(
         }
     };
     let input = match string_field(map, &["input", "Input"]) {
-        Some(s) => s,
-        None => {
+        StringField::Found(s) => s,
+        StringField::Missing => {
             warnings.push(ImportWarning {
                 path: format!("{path}/input"),
                 message: "dataset entry has no input; skipped".to_owned(),
             });
             return None;
         }
+        StringField::NonString => {
+            warnings.push(ImportWarning {
+                path: format!("{path}/input"),
+                message: "dataset entry input is not a string; skipped".to_owned(),
+            });
+            return None;
+        }
     };
-    let expected = string_field(map, &["expected_output", "expectedOutput"]);
+    let expected = match string_field(map, &["expected_output", "expectedOutput"]) {
+        StringField::Found(s) => Some(s),
+        StringField::NonString => {
+            warnings.push(ImportWarning {
+                path: format!("{path}/expected_output"),
+                message: "dataset entry expected_output is not a string; ignored".to_owned(),
+            });
+            None
+        }
+        StringField::Missing => None,
+    };
+    for ignored in IGNORED_FIELDS {
+        if map.contains_key(*ignored) {
+            warnings.push(ImportWarning {
+                path: format!("{path}/{ignored}"),
+                message: format!(
+                    "dataset field \"{ignored}\" does not map to Hyperion and was ignored"
+                ),
+            });
+        }
+    }
+
     let mut context: Vec<String> = Vec::new();
     collect_context(map, &["context"], &mut context);
     let mut retrieval: Vec<String> = Vec::new();
@@ -98,29 +146,35 @@ fn convert_item(
         &["retrieval_context", "retrievalContext"],
         &mut retrieval,
     );
+    let retrieval_non_empty = retrieval.iter().any(|entry| !context.contains(entry));
     for entry in retrieval {
         if !context.contains(&entry) {
             context.push(entry);
         }
     }
-
-    let mut assertions = Vec::new();
-    let tools = string_list_field(map, &["expected_tools", "expectedTools"]);
-    for name in tools {
-        assertions.push(Assertion {
-            kind: AssertionKind::ToolCalled {
-                name,
-                min_times: None,
-            },
-            metric: None,
-            threshold: None,
-            negate: false,
-            weight: None,
+    if retrieval_non_empty {
+        warnings.push(ImportWarning {
+            path: format!("{path}/retrieval_context"),
+            message: "context and retrieval_context were merged into one context list; Hyperion keeps a single context per case".to_owned(),
         });
     }
 
+    let mut assertions: Vec<Assertion> = Vec::new();
+    for name in tool_names(map, &["expected_tools", "expectedTools"]) {
+        assertions.push(base_assertion(
+            AssertionKind::ToolCalled {
+                name,
+                min_times: None,
+            },
+            None,
+            false,
+            None,
+            None,
+        ));
+    }
+
     Some(CaseSpec {
-        key: format!("case-{}", index + 1),
+        key: case_key(None, index, seen),
         description: None,
         input: CaseInput::Text(input),
         vars: BTreeMap::new(),
@@ -134,18 +188,23 @@ fn convert_item(
     })
 }
 
-fn string_field(map: &serde_json::Map<String, Value>, keys: &[&str]) -> Option<String> {
+enum StringField {
+    Found(String),
+    Missing,
+    NonString,
+}
+
+fn string_field(map: &serde_json::Map<String, Value>, keys: &[&str]) -> StringField {
     for key in keys {
         if let Some(v) = map.get(*key) {
-            if let Some(s) = v.as_str() {
-                return Some(s.to_owned());
-            }
-            if let Some(s) = value_to_string(v) {
-                return Some(s);
+            match v {
+                Value::String(s) => return StringField::Found(s.clone()),
+                Value::Null => return StringField::Missing,
+                _ => return StringField::NonString,
             }
         }
     }
-    None
+    StringField::Missing
 }
 
 fn collect_context(map: &serde_json::Map<String, Value>, keys: &[&str], out: &mut Vec<String>) {
@@ -161,10 +220,10 @@ fn collect_context(map: &serde_json::Map<String, Value>, keys: &[&str], out: &mu
             }
             Value::Array(items) => {
                 for item in items {
-                    if let Some(s) = value_to_string(item)
-                        && !out.contains(&s)
+                    if let Value::String(s) = item
+                        && !out.contains(s)
                     {
-                        out.push(s);
+                        out.push(s.clone());
                     }
                 }
             }
@@ -173,7 +232,7 @@ fn collect_context(map: &serde_json::Map<String, Value>, keys: &[&str], out: &mu
     }
 }
 
-fn string_list_field(map: &serde_json::Map<String, Value>, keys: &[&str]) -> Vec<String> {
+fn tool_names(map: &serde_json::Map<String, Value>, keys: &[&str]) -> Vec<String> {
     for key in keys {
         let Some(v) = map.get(*key) else {
             continue;
@@ -184,22 +243,22 @@ fn string_list_field(map: &serde_json::Map<String, Value>, keys: &[&str]) -> Vec
                 let mut out = Vec::new();
                 let mut seen = BTreeSet::new();
                 for item in items {
-                    if let Some(s) = value_to_string(item) {
-                        if seen.insert(s.clone()) {
-                            // keep dataset order, drop duplicates
-                        }
-                        out.push(s);
+                    let name = match item {
+                        Value::String(s) => Some(s.clone()),
+                        // DeepEval allows objects such as {"name": "search", ...}.
+                        Value::Object(entry) => entry
+                            .get("name")
+                            .and_then(|n| n.as_str())
+                            .map(str::to_owned),
+                        _ => None,
+                    };
+                    if let Some(name) = name
+                        && seen.insert(name.clone())
+                    {
+                        out.push(name);
                     }
                 }
-                // Deduplicate preserving order
-                let mut deduped = Vec::new();
-                let mut uniq = BTreeSet::new();
-                for s in out {
-                    if uniq.insert(s.clone()) {
-                        deduped.push(s);
-                    }
-                }
-                return deduped;
+                return out;
             }
             _ => {}
         }
@@ -250,6 +309,46 @@ mod tests {
     }
 
     #[test]
+    fn expected_tools_objects_read_their_name() {
+        let json = r#"{"goldens": [{"input": "q", "expected_tools": [{"name": "search", "rules": []}, {"name": "lookup"}, "fetch"]}]}"#;
+        let report = from_deepeval(json, "k").unwrap();
+        let names: Vec<&str> = report.suite.cases[0]
+            .assert
+            .iter()
+            .map(|a| match &a.kind {
+                AssertionKind::ToolCalled { name, .. } => name.as_str(),
+                _ => "",
+            })
+            .collect();
+        assert_eq!(names, vec!["search", "lookup", "fetch"]);
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.message.contains("tool_called"))
+        );
+    }
+
+    #[test]
+    fn ignored_and_non_string_fields_warn() {
+        let json = r#"{"goldens": [{"input": "q", "actual_output": "a", "expected_output": 42, "context": "c"}]}"#;
+        let report = from_deepeval(json, "k").unwrap();
+        assert!(report.suite.cases[0].expected.is_none());
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.message.contains("actual_output"))
+        );
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.message.contains("expected_output is not a string"))
+        );
+    }
+
+    #[test]
     fn accepts_test_cases_array() {
         let json = r#"{"test_cases": [{"input": "q", "expected_output": "a"}]}"#;
         let report = from_deepeval(json, "k").unwrap();
@@ -269,6 +368,12 @@ mod tests {
         let report = from_deepeval(json, "k").unwrap();
         assert_eq!(report.suite.cases.len(), 1);
         assert!(report.warnings.iter().any(|w| w.path == "/goldens/0/input"));
+    }
+
+    #[test]
+    fn zero_cases_is_an_error() {
+        let err = from_deepeval(r#"{"goldens": [{"expected_output": "a"}]}"#, "k").unwrap_err();
+        assert!(err.to_string().contains("no cases"));
     }
 
     #[test]

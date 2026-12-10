@@ -25,7 +25,7 @@
       "description": "Human-readable suite name."
     },
     "description": {
-      "type": "string",
+      "type": ["string", "null"],
       "description": "Longer description of the suite."
     },
     "extends": {
@@ -132,7 +132,7 @@
           "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
           "description": "Stable identifier within the suite."
         },
-        "description": { "type": "string" },
+        "description": { "type": ["string", "null"] },
         "input": {
           "description": "Single user message or full conversation.",
           "anyOf": [
@@ -236,6 +236,7 @@
           "properties": {
             "type": { "const": "contains_any" },
             "values": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+            "caseSensitive": { "type": "boolean", "default": false, "description": "Match with exact case (default: any case)." },
             "metric": { "type": "string" },
             "threshold": { "type": "number", "minimum": 0, "maximum": 1 },
             "negate": { "type": "boolean", "default": false },
@@ -249,6 +250,7 @@
           "properties": {
             "type": { "const": "contains_all" },
             "values": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+            "caseSensitive": { "type": "boolean", "default": false, "description": "Match with exact case (default: any case)." },
             "metric": { "type": "string" },
             "threshold": { "type": "number", "minimum": 0, "maximum": 1 },
             "negate": { "type": "boolean", "default": false },
