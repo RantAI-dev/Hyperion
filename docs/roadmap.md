@@ -11,7 +11,7 @@ parallel. Status is updated by the lead when a slice merges to `main`.
 | **M3 Observe** | OTLP/HTTP ingest (protobuf + JSON), GenAI semconv normalisation, cost table, traces/sessions API, trace → case, feedback ingest, online evaluators, PII redaction | A thumbs-down posted for a trace becomes a case in under a minute |
 | **M4 Red team + Embed** | Attack plugins x strategies, EN + ID corpora, scan runs, findings; embed keys, JWT scope enforcement, `<hyperion-*>` components, provisioning API | A host page shows per-agent quality with one script tag and a token |
 | **M5 Depth** | Datasets (versioned, CSV/JSONL import/export), prompts + versions + labels, judge calibration + agreement, annotation queues, SLOs + alerts, playground + trace replay, audit log, encrypted secrets | Judge–human agreement shown per judge |
-| **M6 Later** | ClickHouse trace store, OIDC SSO, Python SDK, runtime guard API | — |
+| **M6 Later** | ClickHouse trace store, OIDC SSO, Python SDK | — |
 
 ## Slices
 
@@ -37,6 +37,9 @@ reviewed, merged into `main` by the lead and pushed.
 | M4-ui | `packages/embed` components, red-team screens | `packages/embed/`, `web/` | done |
 | M5-* | Datasets, prompts, judges, annotation, alerts, audit, secrets | api, worker, web | done |
 | M5-ui | Production scoring, playground, trace replay, audit log | `web/` | done |
+| M6-a | One binary: `migrate`, `serve --with-worker`, `worker`, probes, shared key loader, container | `rust/crates/hyperion-cli/`, `hyperion-db/src/crypto.rs`, `Dockerfile`, `compose.yaml` | done |
+| M6-b | Guard: runtime policies, prompt-injection rule (EN/ID), decision API, web page | core, db, api, sdk, `web/` | in progress |
+| M6-c | API fixes from the web/API contract audit | api, worker, sdk | in progress |
 
 ## Later work
 

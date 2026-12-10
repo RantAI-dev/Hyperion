@@ -6,8 +6,8 @@ use hyperion_providers::SecretResolver;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-use crate::crypto::Cipher;
 use crate::error::JobError;
+use hyperion_db::crypto::Cipher;
 
 /// Project secrets first, then the process environment, which keeps a local deployment working
 /// without storing its provider key twice.
