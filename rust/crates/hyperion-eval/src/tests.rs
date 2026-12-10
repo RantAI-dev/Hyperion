@@ -27,7 +27,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 use crate::observer::{NoopObserver, RunObserver};
 use crate::plan::{RunPlan, estimate};
 use crate::report::finish;
-use crate::runner::Runner;
+use crate::runner::{Runner, trial_cost};
 
 const TARGET_MODEL: &str = "gpt-4o-mini";
 const JUDGE_MODEL: &str = "gpt-4o";
@@ -448,6 +448,114 @@ async fn the_budget_reserves_in_flight_trials_at_concurrency_eight() {
     assert_eq!(report.status, RunStatus::Failed);
     assert_eq!(report.error.as_deref(), Some("budget_exceeded"));
     server.verify().await;
+}
+
+/// An HTTP target the plan cannot price, whose response names a priced model and its usage, so
+/// each trial has a real cost the runner only learns after the first call.
+fn unpriced_target(uri: &str) -> Arc<dyn Target> {
+    let config = TargetConfig::Http(HttpTargetConfig {
+        method: "POST".to_owned(),
+        url: format!("{uri}/turn"),
+        headers: BTreeMap::new(),
+        body: Some(json!({"input": "{{ input }}"})),
+        response: ResponseMapping {
+            text: "/output".to_owned(),
+            tool_calls: None,
+            context: None,
+            tokens_input: Some("/usage/input".to_owned()),
+            tokens_output: Some("/usage/output".to_owned()),
+            model: Some("/model".to_owned()),
+        },
+        retry_on_5xx: false,
+    });
+    build_target(
+        &config,
+        &MapSecrets::default(),
+        client(),
+        EgressPolicy::default(),
+        prices(),
+    )
+    .unwrap()
+}
+
+async fn mock_turn(server: &MockServer, input: &str, tokens: u64) {
+    Mock::given(method("POST"))
+        .and(path("/turn"))
+        .and(body_partial_json(json!({"input": input})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "output": "Refund within 14 days.",
+            "model": TARGET_MODEL,
+            "usage": {"input": tokens, "output": tokens}
+        })))
+        .mount(server)
+        .await;
+}
+
+fn refund_case(key: &str, input: &str) -> CaseSpec {
+    case(key, input, vec![icontains("refund")])
+}
+
+#[tokio::test]
+async fn an_unpriced_target_runs_one_trial_alone_before_trusting_an_estimate() {
+    let server = MockServer::start().await;
+    mock_turn(&server, "q", 10_000).await;
+    let cases: Vec<CaseSpec> = (0..8).map(|n| refund_case(&format!("c{n}"), "q")).collect();
+    let runner = Runner::new(unpriced_target(&server.uri()), None, prices());
+
+    let free = runner
+        .run(&plan_for(suite(cases.clone())), &NoopObserver)
+        .await
+        .unwrap();
+    let one = free.trials.first().map(trial_cost).unwrap().0;
+    assert!(
+        one > 0,
+        "the target must cost something for this test to mean anything"
+    );
+
+    let mut plan = plan_for(suite(cases));
+    plan.budget_micro_usd = Some(one + one / 2);
+    plan.concurrency = Some(8);
+    let report = runner.run(&plan, &NoopObserver).await.unwrap();
+    // With an estimate of zero all eight would have started at once.
+    assert_eq!(report.trials.len(), 1);
+    assert_eq!(report.error.as_deref(), Some("budget_exceeded"));
+}
+
+#[tokio::test]
+async fn waiting_for_a_reservation_is_not_a_budget_stop() {
+    let server = MockServer::start().await;
+    mock_turn(&server, "dear", 20_000).await;
+    mock_turn(&server, "cheap", 100).await;
+    let cases = vec![
+        refund_case("a-dear", "dear"),
+        refund_case("b-cheap", "cheap"),
+        refund_case("c-cheap", "cheap"),
+    ];
+    let runner = Runner::new(unpriced_target(&server.uri()), None, prices());
+    let free = runner
+        .run(&plan_for(suite(cases.clone())), &NoopObserver)
+        .await
+        .unwrap();
+    let cost_of = |key: &str| {
+        free.trials
+            .iter()
+            .find(|trial| trial.case_key == key)
+            .map(trial_cost)
+            .unwrap()
+            .0
+    };
+    let (dear, cheap) = (cost_of("a-dear"), cost_of("b-cheap"));
+    assert!(dear > 2 * cheap);
+
+    // After the dear trial the estimate is `dear`: the third trial must wait for the second's
+    // reservation to be released, and then it fits.
+    let mut plan = plan_for(suite(cases));
+    plan.budget_micro_usd = Some(2 * dear + 2 * cheap);
+    plan.concurrency = Some(2);
+    let report = runner.run(&plan, &NoopObserver).await.unwrap();
+    assert_eq!(report.trials.len(), 3);
+    assert_eq!(report.error, None);
+    assert_eq!(report.status, RunStatus::Succeeded);
 }
 
 struct CancelAfter {

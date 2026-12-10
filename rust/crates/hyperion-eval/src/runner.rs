@@ -67,9 +67,11 @@ impl Runner {
     /// A target or judge error becomes the trial's `error`; the run continues. Before a trial
     /// starts, its estimated cost is reserved against the budget: it starts only when the cost of
     /// finished trials, the estimates of in-flight trials and its own estimate all fit. A trial
-    /// that already began is always allowed to finish and be counted, so the run can overshoot by
-    /// at most one in-flight trial that costs more than its estimate. A cancelled observer stops
-    /// new trials the same way.
+    /// that already began is always allowed to finish and be counted, so the run overshoots only by
+    /// what in-flight trials cost beyond their estimates. When the target cannot be priced, one
+    /// trial runs alone first and its cost becomes the estimate. A trial that waits for in-flight
+    /// reservations is not a budget stop; the run fails with `budget_exceeded` only when nothing
+    /// is in flight and the next trial still does not fit. A cancelled observer stops new trials.
     ///
     /// # Errors
     /// `Config` when a trial task panics, `Render` when a case template is wrong, and whatever
@@ -112,11 +114,21 @@ impl Runner {
                     cancelled = true;
                     break;
                 }
+                if budget.is_some() && per_trial_estimate.is_none() && done == 0 && !join.is_empty()
+                {
+                    // Nothing can be priced yet: let one trial finish so its cost becomes the
+                    // estimate, instead of starting a full batch on an estimate of zero.
+                    break;
+                }
                 let estimate = per_trial_estimate.unwrap_or(largest_actual);
                 if let Some(limit) = budget
                     && spent.0.saturating_add(reserved).saturating_add(estimate) > limit
                 {
-                    over_budget = true;
+                    // Waiting on in-flight trials may free a reservation; the budget is spent only
+                    // when nothing is in flight and the next trial still does not fit.
+                    if join.is_empty() {
+                        over_budget = true;
+                    }
                     break;
                 }
                 let permit = Arc::clone(&semaphore).acquire_owned().await.map_err(|_| {
@@ -322,7 +334,7 @@ fn failed_trial(case: &CaseSpec, index: u32, error: String) -> TrialResult {
     }
 }
 
-fn trial_cost(trial: &TrialResult) -> MicroUsd {
+pub(crate) fn trial_cost(trial: &TrialResult) -> MicroUsd {
     let target = trial
         .output
         .as_ref()
