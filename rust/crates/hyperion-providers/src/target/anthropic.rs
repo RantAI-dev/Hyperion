@@ -1,0 +1,300 @@
+//! Anthropic target: POST `{baseUrl}/v1/messages`.
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Instant;
+
+use hyperion_core::{Role, TargetOutput, TokenUsage, ToolCall};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::{Target, TargetRequest, template_context};
+use crate::error::ProviderError;
+use crate::http_client::execute_with_retries;
+use crate::price::PriceTable;
+use crate::template::render_str;
+
+fn default_base_url() -> String {
+    "https://api.anthropic.com".to_string()
+}
+
+fn default_api_key() -> String {
+    "{{ secrets.ANTHROPIC_API_KEY }}".to_string()
+}
+
+fn default_max_tokens() -> u32 {
+    1024
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AnthropicConfig {
+    #[serde(default = "default_base_url")]
+    pub base_url: String,
+    pub model: String,
+    #[serde(default = "default_api_key")]
+    pub api_key: String,
+    #[serde(default)]
+    pub system_prompt: Option<String>,
+    #[serde(default)]
+    pub temperature: Option<f64>,
+    #[serde(default = "default_max_tokens")]
+    pub max_tokens: u32,
+    #[serde(default)]
+    pub tools: Option<Value>,
+}
+
+pub struct AnthropicTarget {
+    config: AnthropicConfig,
+    secrets: BTreeMap<String, String>,
+    client: reqwest::Client,
+    prices: Arc<PriceTable>,
+}
+
+impl AnthropicTarget {
+    #[must_use]
+    pub fn new(
+        config: AnthropicConfig,
+        secrets: BTreeMap<String, String>,
+        client: reqwest::Client,
+        prices: Arc<PriceTable>,
+    ) -> Self {
+        Self {
+            config,
+            secrets,
+            client,
+            prices,
+        }
+    }
+}
+
+/// Builds the Anthropic messages request body. Shared with `chat.rs`.
+pub fn build_request_body(
+    config: &AnthropicConfig,
+    req: &TargetRequest,
+    secrets: &BTreeMap<String, String>,
+) -> Result<Value, ProviderError> {
+    let ctx = template_context(req, secrets);
+    let mut system_parts: Vec<String> = Vec::new();
+    if let Some(prompt) = &config.system_prompt {
+        system_parts.push(render_str(prompt, &ctx)?);
+    }
+    let mut messages = Vec::new();
+    for m in &req.messages {
+        match m.role {
+            Role::System => system_parts.push(m.content.clone()),
+            Role::User => messages.push(serde_json::json!({"role": "user", "content": m.content})),
+            Role::Assistant => {
+                messages.push(serde_json::json!({"role": "assistant", "content": m.content}))
+            }
+            Role::Tool => messages.push(serde_json::json!({"role": "user", "content": m.content})),
+        }
+    }
+    let mut body = serde_json::json!({
+        "model": config.model,
+        "messages": messages,
+        "max_tokens": config.max_tokens,
+    });
+    let obj = body
+        .as_object_mut()
+        .ok_or_else(|| ProviderError::Config("request body must be an object".to_string()))?;
+    if !system_parts.is_empty() {
+        obj.insert(
+            "system".to_string(),
+            Value::String(system_parts.join("\n\n")),
+        );
+    }
+    if let Some(t) = config.temperature {
+        obj.insert("temperature".to_string(), serde_json::json!(t));
+    }
+    if let Some(tools) = &config.tools {
+        obj.insert("tools".to_string(), tools.clone());
+    }
+    Ok(body)
+}
+
+/// Parses an Anthropic messages response. Shared with `chat.rs`.
+pub fn parse_response(
+    parsed: &Value,
+    prices: &PriceTable,
+    fallback_model: &str,
+    latency_ms: u64,
+) -> Result<TargetOutput, ProviderError> {
+    let blocks = parsed
+        .get("content")
+        .and_then(|c| c.as_array())
+        .ok_or_else(|| ProviderError::Response("content not found".to_string()))?;
+    let mut text = String::new();
+    let mut tool_calls = Vec::new();
+    for (i, block) in blocks.iter().enumerate() {
+        match block.get("type").and_then(|t| t.as_str()) {
+            Some("text") => {
+                if let Some(t) = block.get("text").and_then(|t| t.as_str()) {
+                    if !text.is_empty() {
+                        text.push('\n');
+                    }
+                    text.push_str(t);
+                }
+            }
+            Some("tool_use") => {
+                let name = block
+                    .get("name")
+                    .and_then(|n| n.as_str())
+                    .unwrap_or_default()
+                    .to_string();
+                if name.is_empty() {
+                    return Err(ProviderError::Response(format!(
+                        "tool_use block {i} has no name"
+                    )));
+                }
+                let arguments = block.get("input").cloned().unwrap_or(Value::Null);
+                tool_calls.push(ToolCall { name, arguments });
+            }
+            _ => {}
+        }
+    }
+    let usage = parsed.get("usage");
+    let input = usage
+        .and_then(|u| u.get("input_tokens"))
+        .and_then(|n| n.as_u64())
+        .unwrap_or(0);
+    let output = usage
+        .and_then(|u| u.get("output_tokens"))
+        .and_then(|n| n.as_u64())
+        .unwrap_or(0);
+    let tokens = TokenUsage { input, output };
+    let model = parsed
+        .get("model")
+        .and_then(|m| m.as_str())
+        .unwrap_or(fallback_model);
+    let cost_micro_usd = prices.cost(model, tokens);
+    Ok(TargetOutput {
+        text,
+        tool_calls,
+        retrieved_context: Vec::new(),
+        latency_ms,
+        tokens,
+        cost_micro_usd,
+        raw: super::http::truncate_raw_pub(parsed),
+        trace_id: None,
+    })
+}
+
+#[async_trait::async_trait]
+impl Target for AnthropicTarget {
+    async fn call(&self, req: &TargetRequest) -> Result<TargetOutput, ProviderError> {
+        let ctx = template_context(req, &self.secrets);
+        let api_key = render_str(&self.config.api_key, &ctx)?;
+        let body = build_request_body(&self.config, req, &self.secrets)?;
+        let url = format!("{}/v1/messages", self.config.base_url.trim_end_matches('/'));
+        let mut headers = BTreeMap::new();
+        headers.insert("x-api-key".to_string(), api_key);
+        headers.insert("anthropic-version".to_string(), "2023-06-01".to_string());
+        if let Some(traceparent) = &req.traceparent {
+            headers.insert("traceparent".to_string(), traceparent.clone());
+        }
+        let started = Instant::now();
+        let sent = execute_with_retries(
+            &self.client,
+            "POST",
+            &url,
+            &headers,
+            Some(&body),
+            req.timeout_ms,
+        )
+        .await?;
+        let latency_ms = u64::try_from(started.elapsed().as_millis().min(u128::from(u32::MAX)))
+            .unwrap_or(u64::MAX);
+        let parsed: Value = serde_json::from_slice(&sent.body)
+            .map_err(|_| ProviderError::Response("response was not valid JSON".to_string()))?;
+        let mut out = parse_response(&parsed, &self.prices, &self.config.model, latency_ms)?;
+        out.trace_id = sent
+            .headers
+            .get("traceparent")
+            .or_else(|| sent.headers.get("x-trace-id"))
+            .cloned();
+        Ok(out)
+    }
+
+    fn cache_identity(&self) -> Value {
+        serde_json::json!({
+            "kind": "anthropic",
+            "baseUrl": self.config.base_url,
+            "model": self.config.model,
+            "systemPrompt": self.config.system_prompt,
+            "temperature": self.config.temperature,
+            "maxTokens": self.config.max_tokens,
+            "tools": self.config.tools,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::indexing_slicing,
+        reason = "tests"
+    )]
+    use super::*;
+    use std::sync::Arc;
+    use wiremock::matchers::{header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn system_text_and_tool_use() {
+        let server = MockServer::start().await;
+        let body = serde_json::json!({
+            "content": [
+                {"type": "text", "text": "hello"},
+                {"type": "tool_use", "id": "t1", "name": "search", "input": {"q": "x"}}
+            ],
+            "usage": {"input_tokens": 5, "output_tokens": 7},
+            "model": "claude-3-5-haiku-20241022"
+        });
+        Mock::given(method("POST"))
+            .and(path("/v1/messages"))
+            .and(header("x-api-key", "secret-key"))
+            .and(header("anthropic-version", "2023-06-01"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .mount(&server)
+            .await;
+        let cfg = AnthropicConfig {
+            base_url: server.uri(),
+            model: "claude-3-5-haiku".to_string(),
+            api_key: "{{ secrets.KEY }}".to_string(),
+            system_prompt: None,
+            temperature: None,
+            max_tokens: 1024,
+            tools: None,
+        };
+        let mut secrets = BTreeMap::new();
+        secrets.insert("KEY".to_string(), "secret-key".to_string());
+        let target = AnthropicTarget::new(
+            cfg,
+            secrets,
+            reqwest::Client::new(),
+            Arc::new(PriceTable::builtin()),
+        );
+        let req = TargetRequest {
+            messages: vec![
+                hyperion_core::Message {
+                    role: hyperion_core::Role::System,
+                    content: "sys".to_string(),
+                },
+                hyperion_core::Message {
+                    role: hyperion_core::Role::User,
+                    content: "hi".to_string(),
+                },
+            ],
+            ..Default::default()
+        };
+        let out = target.call(&req).await.unwrap();
+        assert_eq!(out.text, "hello");
+        assert_eq!(out.tool_calls.len(), 1);
+        assert_eq!(out.tool_calls[0].name, "search");
+        assert_eq!((out.tokens.input, out.tokens.output), (5, 7));
+        // (5*800000 + 7*4000000)/1e6 = 32.
+        assert_eq!(out.cost_micro_usd.0, 32);
+    }
+}

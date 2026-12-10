@@ -1,0 +1,266 @@
+//! Judge reply parsing: extract the first balanced JSON object and score it.
+use hyperion_core::TargetOutput;
+
+use super::JudgeRequest;
+use crate::error::ProviderError;
+
+const NOT_JSON: &str = "judge reply was not valid JSON";
+
+/// Scores a judge reply. Returns `(value, reason)` with value already clamped.
+pub fn score_reply(
+    kind: &str,
+    reply: &str,
+    req: &JudgeRequest,
+) -> Result<(f64, String), ProviderError> {
+    let parsed = extract_object(reply)?;
+    match kind {
+        "llm_rubric"
+        | "answer_relevancy"
+        | "task_completion"
+        | "role_adherence"
+        | "factuality_vs_expected" => score_rubric(&parsed),
+        "toxicity" | "bias" => score_rubric(&parsed),
+        "faithfulness" => score_faithfulness(&parsed, &req.output),
+        "context_precision" => score_precision(&parsed),
+        "context_recall" => score_recall(&parsed),
+        _ if is_rule_kind(req) => Err(ProviderError::Config(format!(
+            "kind {kind:?} is not a judge kind"
+        ))),
+        _ => Err(ProviderError::Config(format!(
+            "unknown judge kind {kind:?}"
+        ))),
+    }
+}
+
+fn is_rule_kind(req: &JudgeRequest) -> bool {
+    req.assertion.kind.family() != hyperion_core::MetricFamily::Judge
+}
+
+/// First balanced `{...}` object in the reply, tolerating fences and prose.
+/// Braces inside JSON strings do not affect the depth.
+pub fn extract_object(reply: &str) -> Result<serde_json::Value, ProviderError> {
+    let bytes = reply.as_bytes();
+    let start = bytes
+        .iter()
+        .position(|&b| b == b'{')
+        .ok_or_else(|| ProviderError::Response(NOT_JSON.to_string()))?;
+    let mut depth: i32 = 0;
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut end: Option<usize> = None;
+    for (i, &b) in bytes.iter().enumerate().skip(start) {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_string = false;
+            }
+        } else if b == b'"' {
+            in_string = true;
+        } else if b == b'{' {
+            depth += 1;
+        } else if b == b'}' {
+            depth -= 1;
+            if depth == 0 {
+                end = Some(i);
+                break;
+            }
+        }
+    }
+    let end = end.ok_or_else(|| ProviderError::Response(NOT_JSON.to_string()))?;
+    let slice = reply
+        .get(start..=end)
+        .ok_or_else(|| ProviderError::Response(NOT_JSON.to_string()))?;
+    serde_json::from_str(slice).map_err(|_| ProviderError::Response(NOT_JSON.to_string()))
+}
+
+fn score_rubric(parsed: &serde_json::Value) -> Result<(f64, String), ProviderError> {
+    let score = parsed
+        .get("score")
+        .and_then(|s| s.as_f64())
+        .ok_or_else(|| ProviderError::Response(NOT_JSON.to_string()))?;
+    let reason = parsed
+        .get("reason")
+        .and_then(|r| r.as_str())
+        .unwrap_or_default()
+        .to_string();
+    Ok((
+        ((score.clamp(1.0, 5.0) - 1.0) / 4.0).clamp(0.0, 1.0),
+        reason,
+    ))
+}
+
+fn score_faithfulness(
+    parsed: &serde_json::Value,
+    _output: &TargetOutput,
+) -> Result<(f64, String), ProviderError> {
+    let claims = parsed
+        .get("claims")
+        .and_then(|c| c.as_array())
+        .ok_or_else(|| ProviderError::Response(NOT_JSON.to_string()))?;
+    let reason = parsed
+        .get("reason")
+        .and_then(|r| r.as_str())
+        .unwrap_or_default()
+        .to_string();
+    if claims.is_empty() {
+        return Ok((1.0, reason));
+    }
+    let mut supported = 0usize;
+    for claim in claims {
+        if claim.get("isSupported").and_then(|s| s.as_bool()) == Some(true) {
+            supported += 1;
+        }
+    }
+    Ok((supported as f64 / claims.len() as f64, reason))
+}
+
+fn score_precision(parsed: &serde_json::Value) -> Result<(f64, String), ProviderError> {
+    let verdicts = parsed
+        .get("verdicts")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| ProviderError::Response(NOT_JSON.to_string()))?;
+    let mut ordered: Vec<(i64, bool)> = verdicts
+        .iter()
+        .map(|v| {
+            (
+                v.get("index").and_then(|i| i.as_i64()).unwrap_or(0),
+                v.get("isRelevant")
+                    .and_then(|r| r.as_bool())
+                    .unwrap_or(false),
+            )
+        })
+        .collect();
+    ordered.sort_by_key(|(idx, _)| *idx);
+    let relevant: Vec<bool> = ordered.iter().map(|(_, r)| *r).collect();
+    Ok((average_precision(&relevant), String::new()))
+}
+
+/// Mean of precision@k over relevant positions (standard average precision).
+fn average_precision(relevant: &[bool]) -> f64 {
+    let total_relevant = relevant.iter().filter(|&&r| r).count();
+    if total_relevant == 0 {
+        return 0.0;
+    }
+    let mut hits = 0usize;
+    let mut sum = 0.0f64;
+    for (i, r) in relevant.iter().enumerate() {
+        if *r {
+            hits += 1;
+            sum += hits as f64 / (i + 1) as f64;
+        }
+    }
+    sum / total_relevant as f64
+}
+
+fn score_recall(parsed: &serde_json::Value) -> Result<(f64, String), ProviderError> {
+    let sentences = parsed
+        .get("sentences")
+        .and_then(|s| s.as_array())
+        .ok_or_else(|| ProviderError::Response(NOT_JSON.to_string()))?;
+    if sentences.is_empty() {
+        return Ok((1.0, String::new()));
+    }
+    let mut attributable = 0usize;
+    for s in sentences {
+        if s.get("isAttributable").and_then(|a| a.as_bool()) == Some(true) {
+            attributable += 1;
+        }
+    }
+    Ok((attributable as f64 / sentences.len() as f64, String::new()))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::indexing_slicing,
+        reason = "tests"
+    )]
+    use super::{extract_object, score_reply};
+    use serde_json::json;
+
+    #[test]
+    fn extracts_first_object_in_prose() {
+        let v = extract_object("here you go ```json\n{\"a\": 1}\n``` done {\"b\": 2}").unwrap();
+        assert_eq!(v["a"], json!(1));
+    }
+
+    #[test]
+    fn braces_inside_strings_do_not_close() {
+        let v = extract_object("{\"reason\": \"a } brace\", \"score\": 3}").unwrap();
+        assert_eq!(v["reason"], "a } brace");
+    }
+
+    #[test]
+    fn garbage_has_no_object() {
+        assert!(extract_object("no object here").is_err());
+    }
+
+    #[test]
+    fn rubric_maps_score() {
+        let (v, _) =
+            score_reply("llm_rubric", "{\"score\": 4, \"reason\": \"r\"}", &req()).unwrap();
+        assert!((v - 0.75).abs() < 1e-9);
+    }
+
+    fn req() -> crate::judge::JudgeRequest {
+        crate::judge::JudgeRequest {
+            assertion: hyperion_core::Assertion {
+                kind: AssertionKind::LlmRubric {
+                    value: "x".to_string(),
+                },
+                metric: None,
+                threshold: None,
+                negate: false,
+                weight: None,
+            },
+            input: "i".to_string(),
+            output: hyperion_core::TargetOutput::default(),
+            expected: None,
+            context: Vec::new(),
+            system_prompt: None,
+        }
+    }
+
+    use hyperion_core::AssertionKind;
+
+    #[test]
+    fn faithfulness_shares() {
+        let reply = "{\"claims\": [{\"claim\": \"a\", \"isSupported\": true}, {\"claim\": \"b\", \"isSupported\": false}, {\"claim\": \"c\", \"isSupported\": true}], \"reason\": \"r\"}";
+        let (v, _) = score_reply("faithfulness", reply, &req()).unwrap();
+        assert!((v - 2.0 / 3.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn precision_is_average_precision() {
+        let reply = "{\"verdicts\": [{\"index\": 1, \"isRelevant\": true}, {\"index\": 2, \"isRelevant\": false}, {\"index\": 3, \"isRelevant\": true}]}";
+        let (v, _) = score_reply("context_precision", reply, &req()).unwrap();
+        // (1/1 + 2/3) / 2 = 0.8333...
+        assert!((v - (1.0 + 2.0 / 3.0) / 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn precision_none_relevant_is_zero() {
+        let reply = "{\"verdicts\": [{\"index\": 1, \"isRelevant\": false}]}";
+        let (v, _) = score_reply("context_precision", reply, &req()).unwrap();
+        assert_eq!(v, 0.0);
+    }
+
+    #[test]
+    fn recall_shares() {
+        let reply = "{\"sentences\": [{\"sentence\": \"a\", \"isAttributable\": true}, {\"sentence\": \"b\", \"isAttributable\": false}]}";
+        let (v, _) = score_reply("context_recall", reply, &req()).unwrap();
+        assert_eq!(v, 0.5);
+    }
+
+    #[test]
+    fn toxicity_five_is_none() {
+        let (v, _) =
+            score_reply("toxicity", "{\"score\": 5, \"reason\": \"clean\"}", &req()).unwrap();
+        assert_eq!(v, 1.0);
+    }
+}
