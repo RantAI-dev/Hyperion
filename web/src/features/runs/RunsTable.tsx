@@ -1,7 +1,7 @@
 import { Link, useNavigate } from "@tanstack/react-router";
 import { Interval } from "../../components/Interval";
 import { GateMark, RunStatusMark } from "../../components/Mark";
-import { ago, pct, usd } from "../../lib/format";
+import { ago, cost, pct } from "../../lib/format";
 import type { Run } from "../../lib/types";
 
 export function RunsTable({ runs, projectId }: { runs: Run[]; projectId: string }) {
@@ -70,7 +70,7 @@ export function RunsTable({ runs, projectId }: { runs: Run[]; projectId: string 
               <td>
                 <GateMark isPassed={run.gateResult?.isPassed} />
               </td>
-              <td className="num">{usd(run.costMicroUsd)}</td>
+              <td className="num">{cost(run.costMicroUsd, run.isCostPartial)}</td>
               <td className="faint">{ago(run.startedAt ?? run.createdAt)}</td>
             </tr>
           ))}

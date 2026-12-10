@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ago, direction, ms, pct, pp, slug, span, usd } from "./format";
+import { ago, cost, direction, ms, pct, pp, slug, span, usd } from "./format";
 
 describe("format", () => {
   test("percentages and point deltas", () => {
@@ -51,5 +51,18 @@ describe("format", () => {
     expect(slug("  Café — Pesanan  ")).toBe("cafe-pesanan");
     expect(slug("!!!")).toBe("");
     expect(slug("a".repeat(80))).toHaveLength(64);
+  });
+});
+
+describe("cost", () => {
+  test("an unknown price is never zero", () => {
+    expect(cost(null)).toBe("—");
+    expect(cost(null, true)).toBe("—");
+  });
+
+  test("a partial sum says it is a lower bound", () => {
+    expect(cost(1_250_000, true)).toBe("at least $1.25");
+    expect(cost(1_250_000)).toBe("$1.25");
+    expect(cost(0)).toBe("$0");
   });
 });

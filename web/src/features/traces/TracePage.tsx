@@ -7,7 +7,7 @@ import { Empty, ErrorCallout, SkeletonRows } from "../../components/Feedback";
 import { Mark, PassMark } from "../../components/Mark";
 import { PageHead, Section } from "../../components/Page";
 import { api } from "../../lib/api";
-import { ago, count, ms, usd, when } from "../../lib/format";
+import { ago, cost, count, ms, usd, when } from "../../lib/format";
 import { useProjectId } from "../../lib/hooks";
 import type { Span, TraceDetail } from "../../lib/types";
 import { ReplayDialog } from "./ReplayDialog";
@@ -42,7 +42,7 @@ export function TracePage() {
         description={
           <>
             {when(t.startedAt)}, {ms(t.durationMs)}, {count(t.tokensInput + t.tokensOutput)} tokens,{" "}
-            {t.isCostPartial ? `at least ${usd(t.costMicroUsd)}` : usd(t.costMicroUsd)}
+            {cost(t.costMicroUsd, t.isCostPartial)}
             {t.status === "error" ? (
               <>
                 {" "}

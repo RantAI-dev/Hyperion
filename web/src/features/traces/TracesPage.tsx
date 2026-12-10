@@ -5,7 +5,7 @@ import { Empty, ErrorCallout, SkeletonRows } from "../../components/Feedback";
 import { LoadMore } from "../../components/LoadMore";
 import { Mark } from "../../components/Mark";
 import { PageHead } from "../../components/Page";
-import { ago, count, ms, truncate, usd } from "../../lib/format";
+import { ago, cost, count, ms, truncate } from "../../lib/format";
 import { usePaged, useProjectId } from "../../lib/hooks";
 import type { SessionRow, Trace } from "../../lib/types";
 
@@ -178,7 +178,7 @@ function TraceList({ projectId }: { projectId: string }) {
                   </td>
                   <td className="num">{ms(t.durationMs)}</td>
                   <td className="num">{count(t.tokensInput + t.tokensOutput)}</td>
-                  <td className="num">{usd(t.costMicroUsd)}</td>
+                  <td className="num">{cost(t.costMicroUsd, t.isCostPartial)}</td>
                   <td className="faint">{ago(t.startedAt)}</td>
                 </tr>
               ))}

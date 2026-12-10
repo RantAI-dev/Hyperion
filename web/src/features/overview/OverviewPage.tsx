@@ -6,7 +6,7 @@ import { Interval } from "../../components/Interval";
 import { GateMark, Mark } from "../../components/Mark";
 import { PageHead, Section } from "../../components/Page";
 import { api } from "../../lib/api";
-import { ago, count, direction, pp, usd } from "../../lib/format";
+import { ago, cost, count, direction, pp } from "../../lib/format";
 import { useProjectId } from "../../lib/hooks";
 import { useProject } from "../../lib/session";
 import type { Overview } from "../../lib/types";
@@ -40,8 +40,16 @@ export function OverviewPage() {
         <strong className={data.feedbackNegativeLast24h > 0 ? "is-bad" : undefined}>
           {count(data.feedbackNegativeLast24h)}
         </strong>{" "}
-        thumbs-down, <strong>{usd(data.costMicroUsdLast24h)}</strong> spent on model calls in
-        production.
+        thumbs-down,{" "}
+        {data.costMicroUsdLast24h === null ? (
+          "and no model call with a known price."
+        ) : (
+          <>
+            <strong>{cost(data.costMicroUsdLast24h, data.isCostPartialLast24h)}</strong> spent on
+            model calls in production
+            {data.isCostPartialLast24h ? ", not counting models with no price" : ""}.
+          </>
+        )}
       </p>
 
       <Section

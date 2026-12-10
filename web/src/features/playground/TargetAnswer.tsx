@@ -21,7 +21,7 @@ export function TargetAnswer({
         <span>
           {count(output.tokens.input)} in, {count(output.tokens.output)} out tokens
         </span>
-        <span>{usd(output.costMicroUsd)}</span>
+        <span>{output.costMicroUsd === null ? "Cost unknown" : usd(output.costMicroUsd)}</span>
         {output.traceId ? (
           <Link to={`/p/${projectId}/traces/${output.traceId}`}>Open its trace</Link>
         ) : null}

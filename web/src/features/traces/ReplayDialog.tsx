@@ -4,7 +4,7 @@ import { Dialog } from "../../components/Dialog";
 import { ErrorCallout } from "../../components/Feedback";
 import { Field } from "../../components/Field";
 import { api } from "../../lib/api";
-import { ago, ms, usd } from "../../lib/format";
+import { ago, cost, ms } from "../../lib/format";
 import type { Page, Target, TargetOutput, TargetVersion, TraceDetail } from "../../lib/types";
 import { TargetAnswer } from "../playground";
 
@@ -124,7 +124,11 @@ export function ReplayDialog({
                 Recorded{trace.targetVersion !== null ? `, v${trace.targetVersion}` : ""}
               </strong>
               <span>{ms(trace.durationMs)}</span>
-              <span>{usd(trace.costMicroUsd)}</span>
+              <span>
+                {trace.costMicroUsd === null
+                  ? "Cost unknown"
+                  : cost(trace.costMicroUsd, trace.isCostPartial)}
+              </span>
             </p>
             {trace.output ? (
               <div className="answer-text">{trace.output}</div>

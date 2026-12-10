@@ -32,6 +32,15 @@ export function usd(micro: number | null | undefined): string {
   return `$${Math.round(dollars).toLocaleString("en")}`;
 }
 
+/**
+ * A summed cost. `null` is an unknown price, never zero; a partial sum left out an unpriced
+ * model, so it is a lower bound and says so.
+ */
+export function cost(micro: number | null | undefined, isPartial = false): string {
+  if (micro === null || micro === undefined) return "—";
+  return isPartial ? `at least ${usd(micro)}` : usd(micro);
+}
+
 export function ms(value: number | null | undefined): string {
   if (value === null || value === undefined) return "—";
   if (value < 1000) return `${Math.round(value)} ms`;

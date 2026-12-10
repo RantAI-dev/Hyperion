@@ -9,7 +9,7 @@ import { GateMark, Mark, PassMark, RunStatusMark } from "../../components/Mark";
 import { PageHead, Section } from "../../components/Page";
 import { useToast } from "../../components/Toast";
 import { ApiError, api } from "../../lib/api";
-import { ago, direction, ms, pct, pp, usd, when } from "../../lib/format";
+import { ago, cost, direction, ms, pct, pp, usd, when } from "../../lib/format";
 import { useProjectId } from "../../lib/hooks";
 import type { CaseChange, ComparisonReport, Run, Trial } from "../../lib/types";
 import { triggerLabel } from "./RunsTable";
@@ -143,7 +143,7 @@ export function RunPage() {
               <dd>{ms(s?.latencyP95Ms)}</dd>
               <dt>Cost</dt>
               <dd>
-                {usd(r.costMicroUsd)}
+                {cost(r.costMicroUsd, r.isCostPartial)}
                 {r.budgetMicroUsd ? (
                   <span className="faint"> of {usd(r.budgetMicroUsd)} budget</span>
                 ) : null}
@@ -208,7 +208,7 @@ function Progress({ run }: { run: Run }) {
           ? "Waiting for a worker"
           : `${run.progressDone} of ${run.progressTotal} trials`}
         {run.costMicroUsd !== null && run.costMicroUsd > 0
-          ? `, ${usd(run.costMicroUsd)} so far${run.isCostPartial ? " (partial)" : ""}`
+          ? `, ${cost(run.costMicroUsd, run.isCostPartial)} so far`
           : ""}
       </span>
     </div>

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ago, ms, pct, pp, usd } from "../lib/format";
+import { ago, cost, ms, pct, pp } from "../lib/format";
 
 /** One observation column: a published version and the run that measured it. */
 export interface ChartColumn {
@@ -12,6 +12,7 @@ export interface ChartColumn {
   ciLow: number | null;
   ciHigh: number | null;
   costMicroUsd: number | null;
+  isCostPartial: boolean;
   latencyP95Ms: number | null;
   regressed: number;
   isRunning: boolean;
@@ -280,7 +281,7 @@ export function VersionChart({
                       </span>
                     )}
                   </span>
-                  <span className="vchart-cell">{usd(c.costMicroUsd)}</span>
+                  <span className="vchart-cell">{cost(c.costMicroUsd, c.isCostPartial)}</span>
                   <span className="vchart-cell">{ms(c.latencyP95Ms)}</span>
                   <span className="vchart-cell faint" title={c.publishedAt}>
                     {ago(c.publishedAt)}

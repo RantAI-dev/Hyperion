@@ -10,7 +10,7 @@ import { PageHead, Section } from "../../components/Page";
 import { useToast } from "../../components/Toast";
 import { type ChartColumn, VersionChart } from "../../components/VersionChart";
 import { ApiError, api, idempotencyKey } from "../../lib/api";
-import { ms, usd, when } from "../../lib/format";
+import { cost, ms, when } from "../../lib/format";
 import { useProjectId } from "../../lib/hooks";
 import type { Run, Suite, Target, TargetVersion, VersionQuality } from "../../lib/types";
 import { configFromDraft, draftFromTarget, TargetFields } from "./TargetForm";
@@ -138,6 +138,7 @@ function QualityTab({ target, base }: { target: Target; base: string }) {
       ciLow: run?.ciLow ?? null,
       ciHigh: run?.ciHigh ?? null,
       costMicroUsd: run?.costMicroUsd ?? null,
+      isCostPartial: run?.isCostPartial ?? false,
       latencyP95Ms: run?.latencyP95Ms ?? null,
       regressed: run?.regressed ?? 0,
       isRunning: run?.status === "running" || run?.status === "queued",
@@ -238,7 +239,7 @@ function VersionDetail({ quality, base }: { quality: VersionQuality; base: strin
                       <GateMark isPassed={r.gateIsPassed} />
                     </td>
                     <td className="num">{ms(r.latencyP95Ms)}</td>
-                    <td className="num">{usd(r.costMicroUsd)}</td>
+                    <td className="num">{cost(r.costMicroUsd, r.isCostPartial)}</td>
                   </tr>
                 ))}
               </tbody>
