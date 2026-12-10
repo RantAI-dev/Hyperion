@@ -15,6 +15,7 @@ use serde_json::json;
 use crate::config::WorkerConfig;
 use crate::error::JobError;
 use crate::events;
+use crate::give_up;
 
 /// How old a last evaluation may be before the ticker evaluates an SLO again.
 const SLO_DUE_SECONDS: i32 = 30;
@@ -50,17 +51,25 @@ pub async fn run_ticker(
 /// Requeues stale jobs and evaluates every enabled SLO that is due. Returns how many SLOs were
 /// evaluated.
 ///
+/// A job the requeue gives up on no longer has a handler, so what it was working on is closed here,
+/// with the same give-up hook the job loop uses. Its own transaction already committed, so each
+/// close is a transaction of its own.
+///
 /// # Errors
 /// A driver error from the queue or the monitor tables.
 pub async fn requeue_and_evaluate(db: &Db, config: &WorkerConfig) -> Result<usize, JobError> {
-    jobs::requeue_stale(db, config.stale_seconds).await?;
+    for job in jobs::requeue_stale(db, config.stale_seconds).await? {
+        if let Err(error) = give_up::on_give_up_alone(db, &job, "job_stale").await {
+            tracing::error!(job_id = %job.id, kind = %job.kind, error = %error, "could not close a job the requeue gave up on");
+        }
+    }
     evaluate_slos(db, config).await
 }
 
 /// Evaluates every enabled SLO whose last evaluation is older than the due interval.
 ///
 /// # Errors
-/// A driver error or an event that could not be queued.
+/// A driver error from the table that lists the projects.
 pub async fn evaluate_slos(db: &Db, _config: &WorkerConfig) -> Result<usize, JobError> {
     let mut system = db.system().await?;
     let project_list = traces::projects_with_slos(&mut system).await?;
@@ -68,59 +77,81 @@ pub async fn evaluate_slos(db: &Db, _config: &WorkerConfig) -> Result<usize, Job
 
     let mut evaluated = 0;
     for (org_id, project_id) in project_list {
-        let mut tx = db.tenant(org_id).await?;
-        let due = monitors::due_slos(&mut tx, org_id, project_id, SLO_DUE_SECONDS).await?;
+        let due = {
+            let mut tx = db.tenant(org_id).await?;
+            let due = monitors::due_slos(&mut tx, org_id, project_id, SLO_DUE_SECONDS).await?;
+            tx.commit().await?;
+            due
+        };
         for slo in due {
-            if !monitors::try_lock(&mut tx, slo.id).await? {
-                continue;
-            }
-            let value = traces::indicator(
-                &mut tx,
-                org_id,
-                project_id,
-                slo.target_id,
-                slo.window_minutes,
-                &slo.indicator,
-            )
-            .await?;
-            let state = state_for(&slo.comparator, slo.objective, value);
-            monitors::set_state(&mut tx, org_id, slo.id, state, value).await?;
-            match state {
-                "breached" => {
-                    if let Some(alert) =
-                        monitors::open_alert(&mut tx, org_id, project_id, slo.id, value).await?
-                    {
-                        events::emit(
-                            &mut tx,
-                            org_id,
-                            Some(project_id),
-                            "slo.breached",
-                            &slo_event(&slo, value, alert.id),
-                        )
-                        .await?;
-                    }
+            // One SLO that cannot be read or written must not stop the others: its transaction
+            // rolls back, nothing is recorded for it, and the next tick tries it again.
+            match evaluate_one(db, org_id, project_id, &slo).await {
+                Ok(true) => evaluated += 1,
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(slo_id = %slo.id, error = %error, "could not evaluate an SLO");
                 }
-                "ok" => {
-                    if let Some(alert) =
-                        monitors::resolve_open_alert(&mut tx, org_id, slo.id).await?
-                    {
-                        events::emit(
-                            &mut tx,
-                            org_id,
-                            Some(project_id),
-                            "slo.recovered",
-                            &slo_event(&slo, value, alert.id),
-                        )
-                        .await?;
-                    }
-                }
-                _ => {}
             }
-            evaluated += 1;
         }
-        tx.commit().await?;
     }
     Ok(evaluated)
+}
+
+/// One SLO in its own transaction, under its advisory lock. False means another worker holds it.
+async fn evaluate_one(
+    db: &Db,
+    org_id: uuid::Uuid,
+    project_id: uuid::Uuid,
+    slo: &Slo,
+) -> Result<bool, JobError> {
+    let mut tx = db.tenant(org_id).await?;
+    if !monitors::try_lock(&mut tx, slo.id).await? {
+        tx.commit().await?;
+        return Ok(false);
+    }
+    let value = traces::indicator(
+        &mut tx,
+        org_id,
+        project_id,
+        slo.target_id,
+        slo.window_minutes,
+        &slo.indicator,
+    )
+    .await?;
+    let state = state_for(&slo.comparator, slo.objective, value);
+    monitors::set_state(&mut tx, org_id, slo.id, state, value).await?;
+    match state {
+        "breached" => {
+            if let Some(alert) =
+                monitors::open_alert(&mut tx, org_id, project_id, slo.id, value).await?
+            {
+                events::emit(
+                    &mut tx,
+                    org_id,
+                    Some(project_id),
+                    "slo.breached",
+                    &slo_event(slo, value, alert.id),
+                )
+                .await?;
+            }
+        }
+        "ok" => {
+            if let Some(alert) = monitors::resolve_open_alert(&mut tx, org_id, slo.id).await? {
+                events::emit(
+                    &mut tx,
+                    org_id,
+                    Some(project_id),
+                    "slo.recovered",
+                    &slo_event(slo, value, alert.id),
+                )
+                .await?;
+            }
+        }
+        _ => {}
+    }
+    tx.commit().await?;
+    Ok(true)
 }
 
 fn state_for(comparator: &str, objective: f64, value: Option<f64>) -> &'static str {

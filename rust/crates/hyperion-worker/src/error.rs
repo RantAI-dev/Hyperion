@@ -12,6 +12,9 @@ pub struct JobError {
     pub retryable: bool,
     /// What an operator needs in the log; never stored, never returned.
     pub detail: Option<String>,
+    /// The worker no longer holds the job's lease, so the attempt changed nothing and must not be
+    /// counted as a failure.
+    pub lease_lost: bool,
 }
 
 impl JobError {
@@ -22,6 +25,7 @@ impl JobError {
             code,
             retryable: false,
             detail: None,
+            lease_lost: false,
         }
     }
 
@@ -32,6 +36,7 @@ impl JobError {
             code,
             retryable: true,
             detail: None,
+            lease_lost: false,
         }
     }
 
@@ -42,6 +47,7 @@ impl JobError {
             code: "internal",
             retryable: true,
             detail: Some(detail.into()),
+            lease_lost: false,
         }
     }
 
@@ -52,6 +58,7 @@ impl JobError {
             code: "internal",
             retryable: false,
             detail: Some(detail.into()),
+            lease_lost: false,
         }
     }
 
@@ -68,6 +75,7 @@ impl JobError {
             code: "upstream_failed",
             retryable: true,
             detail: Some(detail.into()),
+            lease_lost: false,
         }
     }
 
@@ -82,6 +90,18 @@ impl JobError {
     pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
         self.detail = Some(detail.into());
         self
+    }
+
+    /// The queue requeued this job as stale and another worker may hold it now. The handler rolled
+    /// back, so nothing it wrote survives; the loop logs it and does not count it as a failure.
+    #[must_use]
+    pub fn lease_lost() -> Self {
+        Self {
+            code: "conflict",
+            retryable: false,
+            detail: Some("the job lease was lost before the final commit".to_owned()),
+            lease_lost: true,
+        }
     }
 
     /// A job kind this build does not handle.

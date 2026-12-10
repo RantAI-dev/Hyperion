@@ -67,8 +67,8 @@ pub struct Slo {
     pub project_id: Uuid,
     pub target_id: Option<Uuid>,
     pub name: String,
-    /// `pass_rate`, `online_score:<metric>`, `error_rate`, `latency_p95_ms`,
-    /// `cost_micro_usd_per_trace`, `negative_feedback_rate`, `online_pass_rate`.
+    /// `pass_rate`, `online_metric:<metric>`, `error_rate`, `latency_p95_ms`,
+    /// `cost_per_trace_micro_usd`, `negative_feedback_rate`, `online_pass_rate`.
     pub indicator: String,
     pub comparator: String,
     pub objective: f64,

@@ -2,6 +2,7 @@
 //!
 //! The receiver verifies `X-Hyperion-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, "t.body")>`.
 //! The response body is never read into the database or a log line.
+use std::error::Error as _;
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
@@ -30,17 +31,31 @@ pub async fn handle(worker: &Worker, job: &ClaimedJob) -> Result<(), JobError> {
         .map_err(JobError::from)?
     else {
         tx.commit().await.map_err(JobError::from)?;
+        tracing::info!(
+            webhook_id = %payload.webhook_id,
+            "webhook is gone; the event had nobody to deliver to"
+        );
         return Ok(());
     };
     if !webhook.is_enabled {
         tx.commit().await.map_err(JobError::from)?;
+        tracing::info!(
+            webhook_id = %webhook.id,
+            "webhook is disabled; the event had nobody to deliver to"
+        );
         return Ok(());
     }
     let cipher = worker.cipher()?;
     let secret = cipher
         .decrypt(&webhook.secret_ciphertext)
         .map_err(|_| JobError::broken("the webhook secret could not be decrypted"))?;
-    let event = crate::events::body(payload.event_id, &payload.event_type, org_id, &payload.data);
+    let event = crate::events::body(
+        payload.event_id,
+        &payload.event_type,
+        org_id,
+        payload.occurred_at.as_deref(),
+        &payload.data,
+    );
     let body = serde_json::to_string(&event)
         .map_err(|error| JobError::broken(format!("the event could not be serialized: {error}")))?;
     let delivery = monitors::begin_delivery(
@@ -120,6 +135,12 @@ pub async fn handle(worker: &Worker, job: &ClaimedJob) -> Result<(), JobError> {
             if error.is_timeout() {
                 return Err(JobError::timeout());
             }
+            if is_egress_refusal(&error) {
+                // The egress resolver refused the address the name points at. Another attempt
+                // resolves the same name to the same blocked address.
+                return Err(JobError::permanent("permission_denied")
+                    .with_detail("the webhook URL resolves to a blocked address"));
+            }
             Err(JobError::transient("upstream_failed")
                 .with_detail("the webhook could not be reached"))
         }
@@ -149,6 +170,20 @@ async fn record(
     .map_err(JobError::from)?;
     tx.commit().await.map_err(JobError::from)?;
     Ok(())
+}
+
+/// True when the egress resolver refused the name, not when the network dropped the call. The
+/// resolver reports a refusal as an `io::Error` of kind `PermissionDenied` on the error's source
+/// chain; the chain is inspected by type, never by its text.
+fn is_egress_refusal(error: &reqwest::Error) -> bool {
+    let mut source: Option<&(dyn std::error::Error + 'static)> = error.source();
+    while let Some(current) = source {
+        if let Some(io) = current.downcast_ref::<std::io::Error>() {
+            return io.kind() == std::io::ErrorKind::PermissionDenied;
+        }
+        source = current.source();
+    }
+    false
 }
 
 /// HMAC-SHA256 (RFC 2104) with a 64-byte block, which is what SHA-256 uses.

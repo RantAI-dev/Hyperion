@@ -28,12 +28,14 @@ holds the same list with a short comment.
 | `HYPERION_WORKER_CONCURRENCY` | `4` | Handlers in flight at once (1–64). |
 | `HYPERION_WORKER_KINDS` | all kinds | Comma-separated subset of `eval_run`, `redteam_scan`, `online_eval`, `webhook`, `judge_calibrate`. Empty or unset means every kind. |
 | `HYPERION_WORKER_POLL_MS` | `1000` | How long to wait before claiming again when the queue is empty (10–60000). |
-| `HYPERION_WORKER_STALE_SECONDS` | `300` | A running job whose lease is older than this is requeued; keep it above the heartbeat (30–86400). |
+| `HYPERION_WORKER_STALE_SECONDS` | `300` | A running job whose lease is older than this is requeued (30–86400). It must be more than twice `HYPERION_WORKER_HEARTBEAT_SECONDS`, or a live job is requeued while it runs. |
 | `HYPERION_WORKER_HEARTBEAT_SECONDS` | `30` | How often a running job extends its lease (5–3600). |
 | `HYPERION_WORKER_STOP_TIMEOUT_SECONDS` | `30` | On SIGINT or SIGTERM, how long running handlers may finish before they are aborted and their jobs returned to `queued` (1–600). |
 | `HYPERION_WORKER_RETENTION_DAYS` | `30` | Traces and spans older than this are deleted hourly. `0` keeps everything. A project's `settings.retentionDays` overrides it. |
-| `HYPERION_WORKER_MAX_ATTEMPTS` | `5` | How many times a retryable job is tried before it is marked `failed`. The job row's `max_attempts` also applies. |
 | `HYPERION_STRICT_EGRESS` | `false` | When `true`, target, judge and webhook calls may not reach loopback, private, CGNAT, unique-local or multicast addresses. Link-local and cloud-metadata addresses are always refused. |
+
+How many attempts a retryable job gets is not a worker setting: it is the job row's `max_attempts`
+(default 5), so a queue written by another process keeps the limit it was given.
 
 ## Judges and local CLI runs
 

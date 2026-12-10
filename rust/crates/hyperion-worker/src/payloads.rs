@@ -32,6 +32,10 @@ pub struct WebhookDelivery {
     pub webhook_id: Uuid,
     pub event_id: Uuid,
     pub event_type: String,
+    /// When the event happened, fixed by [`crate::events::emit`]. A job queued before the field
+    /// existed has none, and the delivery stamps the body with the delivery time instead.
+    #[serde(default)]
+    pub occurred_at: Option<String>,
     pub data: Value,
 }
 

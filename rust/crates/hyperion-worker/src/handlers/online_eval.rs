@@ -1,5 +1,10 @@
 //! `online_eval`: score one production trace with every matching online evaluator, on a
 //! deterministic sample so a trace either always or never counts for an evaluator.
+//!
+//! The trace, its evaluators and their judges are read in one transaction, the judges are called
+//! with no transaction open, and the scores are written in a second one that re-checks the job's
+//! lease. A judge call can take seconds; holding a tenant transaction across it would pin a
+//! connection and block the rows the judge is scoring.
 use std::collections::BTreeMap;
 
 use hyperion_core::{
@@ -19,32 +24,30 @@ use crate::payloads;
 use crate::secrets::Resolver;
 use crate::worker::Worker;
 
-use super::eval_run::secrets_for;
+use super::eval_run::{check_lease, secrets_for};
+
+/// One evaluator's verdict, ready to store.
+struct Scored {
+    evaluator_id: Uuid,
+    score: Score,
+    judge_id: Option<Uuid>,
+    cost_micro_usd: i64,
+}
 
 /// Handles one `online_eval` job.
 ///
 /// # Errors
 /// `not_found` when the trace is not this tenant's; a transient error when a judge call failed
-/// after the scores before it were written.
+/// after the scores before it were written; a lease-lost outcome when another worker owns the job.
 pub async fn handle(worker: &Worker, job: &ClaimedJob) -> Result<(), JobError> {
     let payload = payloads::online_eval(&job.payload)?;
     let org_id = job.org_id;
-    let mut tx = worker.db.tenant(org_id).await.map_err(JobError::from)?;
-    let trace = traces::get(&mut tx, org_id, payload.trace_row_id)
-        .await
-        .map_err(JobError::from)?
-        .ok_or_else(JobError::not_found)?;
-    let evaluators = online_evaluators::list_enabled(&mut tx, org_id, trace.project_id)
-        .await
-        .map_err(JobError::from)?;
-    let secrets = secrets_for(worker, &mut tx, org_id, trace.project_id).await?;
-    let default_judge = judges::default_for_project(&mut tx, org_id, trace.project_id)
-        .await
-        .map_err(JobError::from)?;
 
+    let (trace, evaluators, secrets, default_judge, chosen) = read(worker, org_id, payload).await?;
     let output = output_for(&trace);
     let case = case_for(&trace);
     let mut failure: Option<JobError> = None;
+    let mut scored: Vec<Scored> = Vec::new();
     for evaluator in evaluators {
         if !matches_filter(&evaluator.filter, &trace) {
             continue;
@@ -59,17 +62,12 @@ pub async fn handle(worker: &Worker, job: &ClaimedJob) -> Result<(), JobError> {
                 break;
             }
         };
-        let scored = if assertion.kind.family() == MetricFamily::Judge {
-            score_with_judge(
-                worker,
-                &evaluator,
-                &default_judge,
-                &secrets,
-                &trace,
-                &output,
-                &assertion,
-            )
-            .await
+        let judge = chosen
+            .get(&evaluator.id)
+            .and_then(Option::as_ref)
+            .or(default_judge.as_ref());
+        let result = if assertion.kind.family() == MetricFamily::Judge {
+            score_with_judge(worker, judge, &secrets, &trace, &output, &assertion).await
         } else {
             evaluate_rule(
                 &assertion,
@@ -78,42 +76,92 @@ pub async fn handle(worker: &Worker, job: &ClaimedJob) -> Result<(), JobError> {
                     case: &case,
                 },
             )
-            .map(|score| (score, None))
+            .map(|score| (score, None, 0))
             .ok_or_else(|| JobError::broken("the assertion is not a rule"))
         };
-        match scored {
-            Ok((score, judge_id)) => {
-                let new = scores::NewScore {
-                    org_id,
-                    project_id: trace.project_id,
-                    run_id: None,
-                    trial_id: None,
-                    trace_id: Some(&trace.trace_id),
-                    span_id: None,
-                    metric: &score.metric,
-                    value: score.value,
-                    is_passed: score.is_passed,
-                    source: score.source,
-                    reason: score.reason.as_deref(),
-                    judge_id,
-                    user_id: None,
-                    online_evaluator_id: Some(evaluator.id),
-                };
-                scores::insert_if_absent(&mut tx, &new)
-                    .await
-                    .map_err(JobError::from)?;
-            }
+        match result {
+            Ok((score, judge_id, cost_micro_usd)) => scored.push(Scored {
+                evaluator_id: evaluator.id,
+                score,
+                judge_id,
+                cost_micro_usd,
+            }),
             Err(error) => {
                 failure = Some(error);
                 break;
             }
         }
     }
+
+    let mut tx = worker.db.tenant(org_id).await.map_err(JobError::from)?;
+    check_lease(&mut tx, job, worker).await?;
+    for done in &scored {
+        let new = scores::NewScore {
+            org_id,
+            project_id: trace.project_id,
+            run_id: None,
+            trial_id: None,
+            trace_id: Some(&trace.trace_id),
+            span_id: None,
+            metric: &done.score.metric,
+            value: done.score.value,
+            is_passed: done.score.is_passed,
+            source: done.score.source,
+            reason: done.score.reason.as_deref(),
+            judge_id: done.judge_id,
+            user_id: None,
+            online_evaluator_id: Some(done.evaluator_id),
+            cost_micro_usd: done.cost_micro_usd,
+        };
+        scores::insert_if_absent(&mut tx, &new)
+            .await
+            .map_err(JobError::from)?;
+    }
     tx.commit().await.map_err(JobError::from)?;
     match failure {
         Some(error) => Err(error),
         None => Ok(()),
     }
+}
+
+/// Everything the judge calls need, read in one transaction that closes before the first call.
+async fn read(
+    worker: &Worker,
+    org_id: Uuid,
+    payload: payloads::OnlineEval,
+) -> Result<
+    (
+        Trace,
+        Vec<OnlineEvaluator>,
+        Resolver,
+        Option<Judge>,
+        BTreeMap<Uuid, Option<Judge>>,
+    ),
+    JobError,
+> {
+    let mut tx = worker.db.tenant(org_id).await.map_err(JobError::from)?;
+    let trace = traces::get(&mut tx, org_id, payload.trace_row_id)
+        .await
+        .map_err(JobError::from)?
+        .ok_or_else(JobError::not_found)?;
+    let evaluators = online_evaluators::list_enabled(&mut tx, org_id, trace.project_id)
+        .await
+        .map_err(JobError::from)?;
+    let secrets = secrets_for(worker, &mut tx, org_id, trace.project_id).await?;
+    let default_judge = judges::default_for_project(&mut tx, org_id, trace.project_id)
+        .await
+        .map_err(JobError::from)?;
+    let mut chosen: BTreeMap<Uuid, Option<Judge>> = BTreeMap::new();
+    for evaluator in &evaluators {
+        if let Some(id) = evaluator.judge_id {
+            let found = judges::get(&mut tx, org_id, id)
+                .await
+                .map_err(JobError::from)?;
+            chosen.insert(evaluator.id, found);
+        }
+    }
+    tx.commit().await.map_err(JobError::from)?;
+    Ok((trace, evaluators, secrets, default_judge, chosen))
 }
 
 fn output_for(trace: &Trace) -> TargetOutput {
@@ -200,32 +248,15 @@ fn sampled(evaluator: &OnlineEvaluator, trace_id: &str) -> bool {
     fraction < evaluator.sample_rate
 }
 
-#[allow(clippy::too_many_arguments, reason = "one argument per judge input")]
 async fn score_with_judge(
     worker: &Worker,
-    evaluator: &OnlineEvaluator,
-    default_judge: &Option<Judge>,
+    judge_row: Option<&Judge>,
     secrets: &Resolver,
     trace: &Trace,
     output: &TargetOutput,
     assertion: &hyperion_core::Assertion,
-) -> Result<(Score, Option<Uuid>), JobError> {
-    let row = match evaluator.judge_id {
-        Some(id) => {
-            // The evaluator's own judge wins; a deleted one falls back to the default.
-            let mut tx = worker
-                .db
-                .tenant(trace.org_id)
-                .await
-                .map_err(JobError::from)?;
-            let found = judges::get(&mut tx, trace.org_id, id)
-                .await
-                .map_err(JobError::from)?;
-            found.or_else(|| default_judge.clone())
-        }
-        None => default_judge.clone(),
-    };
-    let Some(judge_row) = row else {
+) -> Result<(Score, Option<Uuid>, i64), JobError> {
+    let Some(judge_row) = judge_row else {
         return Ok((
             Score {
                 metric: assertion.metric_name().to_owned(),
@@ -235,10 +266,11 @@ async fn score_with_judge(
                 reason: Some("judge_not_configured".to_owned()),
             },
             None,
+            0,
         ));
     };
     let judge = crate::judges::build_with_client(
-        &judge_row,
+        judge_row,
         secrets,
         worker.client.clone(),
         worker.config.egress.clone(),
@@ -263,5 +295,6 @@ async fn score_with_judge(
             reason: Some(verdict.reason),
         },
         Some(judge_row.id),
+        verdict.cost_micro_usd.0,
     ))
 }

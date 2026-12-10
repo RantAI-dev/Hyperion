@@ -181,3 +181,57 @@ async fn calibration_stores_agreement_with_the_human_labels() {
     assert!(items.iter().all(|item| item.judge_value == Some(0.75)));
     fixture.drop().await;
 }
+
+#[tokio::test]
+async fn a_judged_online_score_records_what_the_judge_call_cost() {
+    let fixture = Fixture::new().await;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "model": "gpt-4o-mini",
+            "choices": [{"message": {"content": "{\"reason\": \"in rubric\", \"score\": 4}"}}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5}
+        })))
+        .mount(&server)
+        .await;
+    fixture.put_secret("JUDGE_KEY", "sk-test").await;
+    fixture
+        .judge(&format!("{}/v1", server.uri()), "gpt-4o-mini", "JUDGE_KEY")
+        .await;
+    let trace = fixture
+        .trace("aaaa1111bbbb2222cccc3333dddd4444", "a refund", None)
+        .await;
+    fixture
+        .online_evaluator(
+            serde_json::json!({"type": "llm_rubric", "value": "is helpful"}),
+            1.0,
+            serde_json::json!({}),
+        )
+        .await;
+    fixture
+        .enqueue(
+            "online_eval",
+            serde_json::json!({"traceRowId": trace}),
+            None,
+        )
+        .await;
+    let job = fixture.claim().await;
+
+    fixture.process(&job).await.unwrap();
+
+    let mut tx = fixture.db().tenant(fixture.org).await.unwrap();
+    let scores = sqlx::query_as::<_, ScoreRecord>("select * from scores order by id")
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(scores.len(), 1);
+    assert_eq!(scores[0].source, "judge");
+    assert!(scores[0].judge_id.is_some());
+    assert!(
+        scores[0].cost_micro_usd > 0,
+        "the judge call's cost lands on the score"
+    );
+    fixture.drop().await;
+}

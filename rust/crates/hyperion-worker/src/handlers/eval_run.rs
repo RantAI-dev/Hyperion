@@ -8,7 +8,7 @@ use hyperion_core::{
 };
 use hyperion_db::models::ops::ClaimedJob;
 use hyperion_db::models::run::{Run, ScoreRecord, Trial};
-use hyperion_db::repo::{judges, runs, scores, suites, trials};
+use hyperion_db::repo::{jobs, judges, runs, scores, suites, trials};
 use hyperion_eval::{RunPlan, RunReport, Runner, finish};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
@@ -28,7 +28,7 @@ fn registry_message(code: &str) -> &'static str {
     }
 }
 
-fn error_value(code: &str) -> Value {
+pub(crate) fn error_value(code: &str) -> Value {
     json!({ "code": code, "message": registry_message(code) })
 }
 
@@ -360,6 +360,9 @@ pub async fn handle(worker: &Worker, job: &ClaimedJob) -> Result<(), JobError> {
     };
 
     let mut tx = worker.db.tenant(org_id).await.map_err(JobError::from)?;
+    // The queue may have requeued this job as stale while the runner was working, and another
+    // worker may own the run now: this worker's result must not land on top of it.
+    check_lease(&mut tx, job, worker).await?;
     let baseline = match run.baseline_run_id {
         Some(id) => runs::get(&mut tx, org_id, id)
             .await
@@ -417,6 +420,21 @@ pub async fn handle(worker: &Worker, job: &ClaimedJob) -> Result<(), JobError> {
     }
     tx.commit().await.map_err(JobError::from)?;
     Ok(())
+}
+
+/// Fails with a lease-lost outcome when the queue no longer has this worker on the job.
+pub(super) async fn check_lease(
+    conn: &mut PgConnection,
+    job: &ClaimedJob,
+    worker: &Worker,
+) -> Result<(), JobError> {
+    if jobs::holds_lease(&mut *conn, job.id, &worker.config.worker_id)
+        .await
+        .map_err(JobError::from)?
+    {
+        return Ok(());
+    }
+    Err(JobError::lease_lost())
 }
 
 fn regressed(report: &RunReport, baseline: Option<&Run>) -> bool {

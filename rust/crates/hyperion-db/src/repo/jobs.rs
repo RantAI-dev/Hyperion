@@ -124,7 +124,27 @@ pub async fn fail(
     retry: bool,
 ) -> Result<bool, DbError> {
     let mut tx = db.tenant(org_id).await?;
-    let result = sqlx::query(
+    let status = fail_in(&mut tx, org_id, id, worker, error, retry).await?;
+    tx.commit().await?;
+    Ok(status.is_some())
+}
+
+/// [`fail`] in a transaction the caller already holds, so the caller can write what the terminal
+/// failure means (a run, a scan) and commit both together. Returns the job's status after the
+/// write: `Some("failed")` when it is out of attempts, `Some("queued")` when it will be retried,
+/// and `None` when the lease was lost and nothing changed.
+///
+/// # Errors
+/// A driver error.
+pub async fn fail_in(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    id: Uuid,
+    worker: &str,
+    error: &str,
+    retry: bool,
+) -> Result<Option<String>, DbError> {
+    let status = sqlx::query_scalar::<_, String>(
         "update jobs set
            status = case when $4 and attempts < max_attempts then 'queued' else 'failed' end,
            run_after = case when $4 and attempts < max_attempts
@@ -133,17 +153,37 @@ pub async fn fail(
                                        * (0.8 + random() * 0.4)))
                             else run_after end,
            locked_at = null, locked_by = null, last_error = $5
-         where org_id = $1 and id = $2 and status = 'running' and locked_by = $3",
+         where org_id = $1 and id = $2 and status = 'running' and locked_by = $3
+         returning status",
     )
     .bind(org_id)
     .bind(id)
     .bind(worker)
     .bind(retry)
     .bind(error)
-    .execute(&mut *tx)
+    .fetch_optional(&mut *conn)
     .await?;
-    tx.commit().await?;
-    Ok(result.rows_affected() > 0)
+    Ok(status)
+}
+
+/// True when `worker` still holds the running lease on the job, checked in the caller's
+/// transaction and holding the job row until that transaction ends. A handler calls it in its final
+/// transaction: the queue may have requeued the job as stale and another worker may have claimed
+/// it, in which case this worker's writes must not land.
+///
+/// # Errors
+/// A driver error.
+pub async fn holds_lease(conn: &mut PgConnection, id: Uuid, worker: &str) -> Result<bool, DbError> {
+    let held = sqlx::query_scalar::<_, i32>(
+        "select 1 from jobs
+         where id = $1 and locked_by = $2 and status = 'running'
+         for update",
+    )
+    .bind(id)
+    .bind(worker)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(held.is_some())
 }
 
 /// Extends the lease of a running job. Call it more often than the `stale_seconds` passed to
@@ -208,17 +248,21 @@ pub async fn release(db: &Db, org_id: Uuid, id: Uuid, worker: &str) -> Result<bo
     Ok(result.rows_affected() > 0)
 }
 
-/// Returns jobs whose worker stopped responding to the queue, or fails them once they are out of
-/// attempts. The count is how many rows changed.
+/// Returns jobs whose worker stopped responding to the queue to the queue, and gives up on the ones
+/// that are out of attempts. The returned jobs are the ones it gave up on, so the caller can close
+/// the run or scan they belong to; their `last_error` is the `job_stale` code.
 ///
 /// # Errors
 /// A driver error.
-pub async fn requeue_stale(db: &Db, stale_seconds: i32) -> Result<i32, DbError> {
+pub async fn requeue_stale(db: &Db, stale_seconds: i32) -> Result<Vec<ClaimedJob>, DbError> {
     let mut tx = db.system().await?;
-    let changed = sqlx::query_scalar::<_, i32>("select hyperion_requeue_stale_jobs($1)")
-        .bind(stale_seconds)
-        .fetch_one(&mut *tx)
-        .await?;
+    let given_up = sqlx::query_as::<_, ClaimedJob>(
+        "select id, org_id, project_id, kind, payload, attempts
+         from hyperion_requeue_stale_jobs($1)",
+    )
+    .bind(stale_seconds)
+    .fetch_all(&mut *tx)
+    .await?;
     tx.commit().await?;
-    Ok(changed)
+    Ok(given_up)
 }

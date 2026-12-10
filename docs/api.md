@@ -154,6 +154,7 @@ Embed token claims: `{ "iss": "<embedKeyId>", "org": "<orgId>", "project": "<pro
   SLO body `{name, targetId?, indicator, comparator: "gte"|"lte", objective, windowMinutes, isEnabled}`. Indicators, computed
   over production traces of the window: `error_rate`, `negative_feedback_rate`, `latency_p95_ms`, `cost_per_trace_micro_usd`,
   `online_pass_rate` (share of online-evaluator scores that passed), `online_metric:<metric>` (mean of one score).
+  A window with no data sets the SLO's state to `no_data` and does not resolve a firing alert; only `ok` resolves one.
   `GET …/alerts` (`state`) paged, newest first, each with `slo: {id, name}`. Webhook body `{url, eventTypes, isEnabled}`;
   `POST …/webhooks` returns `201 {webhook, secret}` (signing secret shown once).
 - Shapes: DatasetItem `{id, input, expected, context, metadata, sourceTraceId, createdAt}`; `GET …/datasets/{id}` returns
@@ -215,3 +216,5 @@ Server rules for embed-token requests:
 
 `run.completed`, `run.regressed`, `slo.breached`, `slo.recovered`, `redteam.finding_found`, `feedback.received`,
 body `{id, type, occurredAt, tenantId, data}` with `X-Hyperion-Signature: t=<unix>,v1=<hex HMAC-SHA256 of "t.body">`.
+`run.completed` is sent for every terminal run — `succeeded`, `failed` or `cancelled` — with `data.status`.
+One delivery attempt per retry carries the event's original `occurredAt`; it is fixed when the event is emitted.

@@ -148,6 +148,7 @@ pub async fn handle(worker: &Worker, job: &ClaimedJob) -> Result<(), JobError> {
     };
 
     let mut tx = worker.db.tenant(org_id).await.map_err(JobError::from)?;
+    super::eval_run::check_lease(&mut tx, job, worker).await?;
     redteam::clear_findings(&mut tx, org_id, scan.id)
         .await
         .map_err(JobError::from)?;

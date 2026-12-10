@@ -17,19 +17,24 @@ use super::eval_run::secrets_for;
 /// Handles one `judge_calibrate` job.
 ///
 /// # Errors
-/// `not_found` when the judge is not this tenant's; a transient error when a judge call failed.
+/// `not_found` when the judge is not this tenant's; a transient error when a judge call failed; a
+/// lease-lost outcome when another worker owns the job. No transaction is open across a judge call.
 pub async fn handle(worker: &Worker, job: &ClaimedJob) -> Result<(), JobError> {
     let payload = payloads::judge_calibrate(&job.payload)?;
     let org_id = job.org_id;
-    let mut tx = worker.db.tenant(org_id).await.map_err(JobError::from)?;
-    let judge = judges::get(&mut tx, org_id, payload.judge_id)
-        .await
-        .map_err(JobError::from)?
-        .ok_or_else(JobError::not_found)?;
-    let items = judges::calibration_items(&mut tx, org_id, judge.id)
-        .await
-        .map_err(JobError::from)?;
-    let secrets = secrets_for(worker, &mut tx, org_id, judge.project_id).await?;
+    let (judge, items, secrets) = {
+        let mut tx = worker.db.tenant(org_id).await.map_err(JobError::from)?;
+        let judge = judges::get(&mut tx, org_id, payload.judge_id)
+            .await
+            .map_err(JobError::from)?
+            .ok_or_else(JobError::not_found)?;
+        let items = judges::calibration_items(&mut tx, org_id, judge.id)
+            .await
+            .map_err(JobError::from)?;
+        let secrets = secrets_for(worker, &mut tx, org_id, judge.project_id).await?;
+        tx.commit().await.map_err(JobError::from)?;
+        (judge, items, secrets)
+    };
     let adapter = crate::judges::build_with_client(
         &judge,
         &secrets,
@@ -38,15 +43,24 @@ pub async fn handle(worker: &Worker, job: &ClaimedJob) -> Result<(), JobError> {
         std::sync::Arc::clone(&worker.prices),
     )?;
 
-    let mut pairs: Vec<(f64, f64)> = Vec::with_capacity(items.len());
+    let mut values: Vec<(f64, String)> = Vec::with_capacity(items.len());
     for item in &items {
-        let value = score_item(&adapter, item).await?;
+        values.push(score_item(&adapter, item).await?);
+    }
+    let pairs: Vec<(f64, f64)> = items
+        .iter()
+        .zip(&values)
+        .map(|(item, value)| (item.human_value, value.0))
+        .collect();
+    let agreement = agreement(&pairs);
+
+    let mut tx = worker.db.tenant(org_id).await.map_err(JobError::from)?;
+    super::eval_run::check_lease(&mut tx, job, worker).await?;
+    for (item, value) in items.iter().zip(&values) {
         judges::set_item_score(&mut tx, org_id, item.id, value.0, &value.1)
             .await
             .map_err(JobError::from)?;
-        pairs.push((item.human_value, value.0));
     }
-    let agreement = agreement(&pairs);
     judges::set_agreement(&mut tx, org_id, judge.id, &agreement)
         .await
         .map_err(JobError::from)?;

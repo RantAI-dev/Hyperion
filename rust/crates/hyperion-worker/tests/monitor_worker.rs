@@ -376,3 +376,143 @@ async fn the_schedule_returns_a_stale_job_to_the_queue() {
     assert!(job.locked_at.is_none());
     fixture.drop().await;
 }
+
+#[tokio::test]
+async fn a_webhook_name_that_resolves_to_a_blocked_address_is_refused_for_good() {
+    let fixture = Fixture::new().await;
+    // A name, not an IP literal: only the egress resolver can refuse it.
+    let webhook_id = fixture
+        .webhook("http://localhost:9/hook", &["run.completed"], "whsec")
+        .await;
+    fixture
+        .enqueue(
+            "webhook",
+            serde_json::json!({
+                "webhookId": webhook_id,
+                "eventId": Uuid::now_v7(),
+                "eventType": "run.completed",
+                "occurredAt": "2026-12-11T08:30:00.000Z",
+                "data": {}
+            }),
+            None,
+        )
+        .await;
+    let job = fixture.claim().await;
+
+    let error = fixture.worker_strict().handle(&job).await.unwrap_err();
+    assert_eq!(error.code, "permission_denied");
+    assert!(
+        !error.retryable,
+        "the same name resolves to the same address"
+    );
+    fixture.drop().await;
+}
+
+#[tokio::test]
+async fn one_bad_slo_does_not_stop_the_healthy_one() {
+    let fixture = Fixture::new().await;
+    fixture.trace("trace-ok", "fine", None).await;
+    let bad = fixture.slo("not_an_indicator", "gte", 0.9).await;
+    let good = fixture.slo("error_rate", "lte", 1.0).await;
+    let config = WorkerConfig::for_test("postgres://unused");
+
+    let evaluated = schedule::evaluate_slos(fixture.db(), &config)
+        .await
+        .unwrap();
+    assert_eq!(evaluated, 1, "the healthy SLO was evaluated");
+
+    let mut tx = fixture.db().tenant(fixture.org).await.unwrap();
+    let bad =
+        sqlx::query_as::<_, hyperion_db::models::monitor::Slo>("select * from slos where id = $1")
+            .bind(bad)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    let good =
+        sqlx::query_as::<_, hyperion_db::models::monitor::Slo>("select * from slos where id = $1")
+            .bind(good)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    tx.commit().await.unwrap();
+    assert!(
+        bad.last_evaluated_at.is_none(),
+        "nothing is recorded for it"
+    );
+    assert!(good.last_evaluated_at.is_some());
+    fixture.drop().await;
+}
+
+#[tokio::test]
+async fn every_delivery_of_one_event_carries_its_own_occurred_at() {
+    let fixture = Fixture::new().await;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/hook"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    let webhook_id = fixture
+        .webhook(
+            &format!("{}/hook", server.uri()),
+            &["run.completed"],
+            "whsec",
+        )
+        .await;
+    let occurred_at = "2020-01-02T03:04:05.678Z";
+    fixture
+        .enqueue(
+            "webhook",
+            serde_json::json!({
+                "webhookId": webhook_id,
+                "eventId": Uuid::now_v7(),
+                "eventType": "run.completed",
+                "occurredAt": occurred_at,
+                "data": {}
+            }),
+            None,
+        )
+        .await;
+    let job = fixture.claim().await;
+    fixture.process(&job).await.unwrap();
+
+    let requests = server.received_requests().await.unwrap();
+    let event: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+    assert_eq!(event["occurredAt"], occurred_at);
+    fixture.drop().await;
+}
+
+#[tokio::test]
+async fn a_disabled_webhook_finishes_without_a_delivery_row() {
+    let fixture = Fixture::new().await;
+    let webhook_id = fixture
+        .webhook("https://example.test/hook", &["run.completed"], "whsec")
+        .await;
+    fixture
+        .sql("update webhooks set is_enabled = false where true")
+        .await;
+    fixture
+        .enqueue(
+            "webhook",
+            serde_json::json!({
+                "webhookId": webhook_id,
+                "eventId": Uuid::now_v7(),
+                "eventType": "run.completed",
+                "data": {}
+            }),
+            None,
+        )
+        .await;
+    let job = fixture.claim().await;
+    fixture.process(&job).await.unwrap();
+    assert_eq!(
+        fixture
+            .count(
+                "select count(*) from webhook_deliveries where webhook_id = $1",
+                webhook_id
+            )
+            .await,
+        0
+    );
+    fixture.drop().await;
+}

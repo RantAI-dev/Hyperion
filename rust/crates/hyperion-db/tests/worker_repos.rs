@@ -146,7 +146,7 @@ async fn indicators_use_production_traces_inside_the_window_only() {
         Some(1.0)
     );
     assert_eq!(
-        traces::indicator(&mut a, org_a, project_a, None, 60, "online_score:quality")
+        traces::indicator(&mut a, org_a, project_a, None, 60, "online_metric:quality")
             .await
             .unwrap(),
         Some(0.8)
@@ -155,6 +155,29 @@ async fn indicators_use_production_traces_inside_the_window_only() {
         traces::indicator(&mut a, org_a, project_a, None, 1, "nope")
             .await
             .is_err()
+    );
+    // The contract names these two indicators differently; the old spellings are not aliases.
+    for old in ["online_score:quality", "cost_micro_usd_per_trace"] {
+        assert!(
+            traces::indicator(&mut a, org_a, project_a, None, 60, old)
+                .await
+                .is_err(),
+            "{old} is not an indicator the contract defines"
+        );
+    }
+    assert!(
+        traces::indicator(
+            &mut a,
+            org_a,
+            project_a,
+            None,
+            60,
+            "cost_per_trace_micro_usd"
+        )
+        .await
+        .unwrap()
+        .is_some(),
+        "the cost indicator is the contract's spelling"
     );
     a.commit().await.unwrap();
 
@@ -233,6 +256,7 @@ async fn a_retried_trial_and_online_score_are_written_once() {
         judge_id: None,
         user_id: None,
         online_evaluator_id: Some(evaluator),
+        cost_micro_usd: 0,
     };
     assert!(scores::insert_if_absent(&mut t, &score()).await.unwrap());
     assert!(!scores::insert_if_absent(&mut t, &score()).await.unwrap());

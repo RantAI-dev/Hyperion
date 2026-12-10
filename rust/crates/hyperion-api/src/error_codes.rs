@@ -22,6 +22,7 @@ pub enum ErrorCode {
     RunNotFinished,
     JudgeNotConfigured,
     RedteamNotConfirmed,
+    JobStale,
 }
 
 #[rustfmt::skip]
@@ -45,6 +46,7 @@ impl ErrorCode {
         ErrorCode::RunNotFinished,
         ErrorCode::JudgeNotConfigured,
         ErrorCode::RedteamNotConfirmed,
+        ErrorCode::JobStale,
     ];
 
     /// The string sent to clients.
@@ -68,6 +70,7 @@ impl ErrorCode {
             Self::RunNotFinished => "run_not_finished",
             Self::JudgeNotConfigured => "judge_not_configured",
             Self::RedteamNotConfirmed => "redteam_not_confirmed",
+            Self::JobStale => "job_stale",
         }
     }
 
@@ -93,6 +96,7 @@ impl ErrorCode {
             Self::RunNotFinished => 409,
             Self::JudgeNotConfigured => 409,
             Self::RedteamNotConfirmed => 403,
+            Self::JobStale => 500,
         }
     }
 
@@ -118,6 +122,7 @@ impl ErrorCode {
             Self::RunNotFinished => "The run has not finished yet. Try again when its status is succeeded.",
             Self::JudgeNotConfigured => "This suite needs a judge. Configure a judge for the project first.",
             Self::RedteamNotConfirmed => "Red-team scans are not enabled for this target. An admin must confirm the target first.",
+            Self::JobStale => "The worker running this job stopped responding.",
         }
     }
 }

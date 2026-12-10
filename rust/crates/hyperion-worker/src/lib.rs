@@ -6,6 +6,7 @@ pub mod config;
 pub mod crypto;
 pub mod error;
 pub mod events;
+pub mod give_up;
 pub mod handlers;
 pub mod job_loop;
 pub mod judges;

@@ -2,7 +2,10 @@
 //! their leases, turn a failure into a backoff or a failed row, and drain on shutdown.
 use std::collections::HashMap;
 use std::future::Future;
+use std::panic::AssertUnwindSafe;
 use std::time::Duration;
+
+use futures::FutureExt;
 
 use hyperion_db::models::ops::ClaimedJob;
 use hyperion_db::repo::jobs;
@@ -65,38 +68,10 @@ async fn claim_loop(worker: &Worker, mut receiver: tokio::sync::watch::Receiver<
                     running.insert(job.id, (job.org_id, job.project_id.unwrap_or(Uuid::nil())));
                     let worker = worker.clone();
                     let job_for_task = job.clone();
-                    let heartbeat = Duration::from_secs(config.heartbeat_seconds);
-                    let worker_id = config.worker_id.clone();
                     tasks.spawn(async move {
-                        let beat = {
-                            let worker = worker.clone();
-                            let job = job_for_task.clone();
-                            let worker_id = worker_id;
-                            tokio::spawn(async move {
-                                loop {
-                                    tokio::time::sleep(heartbeat).await;
-                                    match jobs::heartbeat(
-                                        &worker.db,
-                                        job.org_id,
-                                        job.id,
-                                        &worker_id,
-                                    )
-                                    .await
-                                    {
-                                        Ok(true) => {}
-                                        Ok(false) => {
-                                            tracing::warn!(job_id = %job.id, "job lease lost");
-                                            break;
-                                        }
-                                        Err(error) => {
-                                            tracing::warn!(job_id = %job.id, error = %error, "heartbeat failed");
-                                        }
-                                    }
-                                }
-                            })
-                        };
-                        let result = worker.handle(&job_for_task).await;
-                        beat.abort();
+                        let result =
+                            run_supervised(&worker, &job_for_task, worker.handle(&job_for_task))
+                                .await;
                         (job_for_task, result)
                     });
                 }
@@ -164,6 +139,62 @@ async fn wait_for_stop(receiver: &mut tokio::sync::watch::Receiver<bool>) {
     let _ = receiver.changed().await;
 }
 
+/// Runs one handler while its lease is extended, and stops extending it the moment either ends.
+///
+/// The beat is part of this future, not a detached task: a handler that panics unwinds through it,
+/// which drops the beat with it. Without that the beat would keep the lease alive and the job would
+/// never be reclaimed. The panic itself becomes a retryable `internal` failure, so the loop marks
+/// the attempt failed instead of leaving the job `running`.
+///
+/// # Errors
+/// Whatever the handler returns, or `internal` when it panicked.
+pub async fn run_supervised<H>(
+    worker: &Worker,
+    job: &ClaimedJob,
+    handler: H,
+) -> Result<(), JobError>
+where
+    H: Future<Output = Result<(), JobError>>,
+{
+    let beat = async {
+        heartbeat(worker, job).await;
+        // A lease that is already lost is not worth extending, but this branch must never end the
+        // handler: only the handler decides when the attempt is over.
+        std::future::pending::<()>().await;
+    };
+    let attempt = async {
+        tokio::pin!(beat);
+        tokio::pin!(handler);
+        tokio::select! {
+            result = &mut handler => result,
+            () = &mut beat => Err(JobError::internal("the lease beat ended before the handler")),
+        }
+    };
+    match AssertUnwindSafe(attempt).catch_unwind().await {
+        Ok(result) => result,
+        Err(_) => Err(JobError::internal("the handler panicked")),
+    }
+}
+
+/// Extends a running job's lease until it cannot: the lease was taken or the database answered with
+/// an error, which is logged and tried again on the next beat.
+async fn heartbeat(worker: &Worker, job: &ClaimedJob) {
+    let interval = Duration::from_secs(worker.config.heartbeat_seconds.max(1));
+    loop {
+        tokio::time::sleep(interval).await;
+        match jobs::heartbeat(&worker.db, job.org_id, job.id, &worker.config.worker_id).await {
+            Ok(true) => {}
+            Ok(false) => {
+                tracing::warn!(job_id = %job.id, "job lease lost");
+                return;
+            }
+            Err(error) => {
+                tracing::warn!(job_id = %job.id, error = %error, "heartbeat failed");
+            }
+        }
+    }
+}
+
 async fn finish(
     worker: &Worker,
     outcome: Result<(ClaimedJob, Result<(), JobError>), tokio::task::JoinError>,
@@ -177,6 +208,11 @@ async fn finish(
         }
     };
     running.remove(&job.id);
+    finish_attempt(worker, &job, result).await;
+}
+
+/// Books what one attempt did: mark the job succeeded, or record the failure the lease allows.
+pub async fn finish_attempt(worker: &Worker, job: &ClaimedJob, result: Result<(), JobError>) {
     match result {
         Ok(()) => {
             match jobs::succeed(&worker.db, job.org_id, job.id, &worker.config.worker_id).await {
@@ -189,32 +225,63 @@ async fn finish(
                 }
             }
         }
+        Err(error) => record_failure(worker, job, &error).await,
+    }
+}
+
+/// Records one failed attempt. The lease guard decides whether it is retried or finished; when it
+/// is finished, the job row and whatever the job was working on are written in the same
+/// transaction, so a run can never be left `running` by a job that will not run again.
+async fn record_failure(worker: &Worker, job: &ClaimedJob, error: &JobError) {
+    if error.lease_lost {
+        tracing::warn!(job_id = %job.id, "job finished after its lease was lost; nothing was written");
+        return;
+    }
+    if let Some(detail) = &error.detail {
+        tracing::error!(job_id = %job.id, kind = %job.kind, code = error.code, detail = %detail, "job failed");
+    } else {
+        tracing::error!(job_id = %job.id, kind = %job.kind, code = error.code, "job failed");
+    }
+    let mut tx = match worker.db.tenant(job.org_id).await {
+        Ok(tx) => tx,
         Err(error) => {
-            if let Some(detail) = &error.detail {
-                tracing::error!(job_id = %job.id, kind = %job.kind, code = error.code, detail = %detail, "job failed");
-            } else {
-                tracing::error!(job_id = %job.id, kind = %job.kind, code = error.code, "job failed");
-            }
-            let retry = error.retryable && job.attempts < worker.config.max_attempts;
-            match jobs::fail(
-                &worker.db,
-                job.org_id,
-                job.id,
-                &worker.config.worker_id,
-                error.code,
-                retry,
-            )
-            .await
-            {
-                Ok(true) => {}
-                Ok(false) => {
-                    tracing::warn!(job_id = %job.id, "job failed after its lease was lost")
-                }
-                Err(error) => {
-                    tracing::error!(job_id = %job.id, error = %error, "could not record a job failure")
-                }
+            tracing::error!(job_id = %job.id, error = %error, "could not open the job's transaction");
+            return;
+        }
+    };
+    let status = match jobs::fail_in(
+        &mut tx,
+        job.org_id,
+        job.id,
+        &worker.config.worker_id,
+        error.code,
+        error.retryable,
+    )
+    .await
+    {
+        Ok(status) => status,
+        Err(error) => {
+            tracing::error!(job_id = %job.id, error = %error, "could not record a job failure");
+            return;
+        }
+    };
+    match status.as_deref() {
+        None => {
+            tracing::warn!(job_id = %job.id, "job failed after its lease was lost");
+            return;
+        }
+        Some("failed") => {
+            if let Err(error) = crate::give_up::on_give_up(&mut tx, job, error.code).await {
+                // Without the row closed the run would stay `running`; rolling back keeps the job
+                // running too, so the stale requeue gives it another chance.
+                tracing::error!(job_id = %job.id, error = %error, "could not close what the job was working on");
+                return;
             }
         }
+        Some(_) => {}
+    }
+    if let Err(error) = tx.commit().await {
+        tracing::error!(job_id = %job.id, error = %error, "could not commit a job failure");
     }
 }
 

@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use hyperion_db::repo::{runs, trials};
 use hyperion_worker::JobError;
+use hyperion_worker::config::WorkerConfig;
 use support::{Fixture, case, contains, http_target, suite};
 use uuid::Uuid;
 use wiremock::matchers::{method, path};
@@ -415,4 +416,103 @@ async fn suite_for_org(tx: &mut hyperion_db::Tx, org: Uuid, project: Uuid) -> Uu
     .await
     .unwrap();
     id
+}
+
+#[tokio::test]
+async fn a_worker_whose_lease_was_taken_writes_no_run_and_no_event() {
+    let fixture = Fixture::new().await;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/t"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(Duration::from_millis(600))
+                .set_body_json(serde_json::json!({
+                    "output": "a refund",
+                    "model": "gpt-4o-mini",
+                    "usage": {"input": 10, "output": 5}
+                })),
+        )
+        .mount(&server)
+        .await;
+    let (target_id, version_id) = fixture
+        .target("http", http_target(&format!("{}/t", server.uri())), None)
+        .await;
+    let spec = suite(
+        "lease-suite",
+        vec![case("refund", "where?", vec![contains("refund")])],
+    );
+    let suite_id = fixture.suite("lease-suite", serde_json::json!({})).await;
+    let run_id = fixture
+        .run(suite_id, target_id, version_id, &spec, "queued", None, None)
+        .await;
+    fixture
+        .webhook("https://example.test/hook", &["run.completed"], "whsec")
+        .await;
+    fixture
+        .enqueue("eval_run", serde_json::json!({"runId": run_id}), None)
+        .await;
+    let kinds = vec!["eval_run".to_owned()];
+    let first = hyperion_db::repo::jobs::claim(fixture.db(), "worker-a", &kinds)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut config = WorkerConfig::for_test("postgres://unused");
+    config.worker_id = "worker-a".to_owned();
+    // No beat during the test, so only the test decides when the lease looks stale.
+    config.heartbeat_seconds = 300;
+    let worker_a = fixture.worker_with(config);
+
+    let running = tokio::spawn(async move { worker_a.handle(&first).await });
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    // The queue decides worker-a is gone, hands the job to worker-b, and worker-a finishes late.
+    fixture
+        .sql("update jobs set locked_at = now() - interval '1 hour' where true")
+        .await;
+    hyperion_db::repo::jobs::requeue_stale(fixture.db(), 60)
+        .await
+        .unwrap();
+    let second = hyperion_db::repo::jobs::claim(fixture.db(), "worker-b", &kinds)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let error = tokio::time::timeout(Duration::from_secs(15), running)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert!(error.lease_lost, "worker-a knows it lost the job");
+
+    let mut tx = fixture.db().tenant(fixture.org).await.unwrap();
+    let run = runs::get(&mut tx, fixture.org, run_id)
+        .await
+        .unwrap()
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(run.status, "running", "worker-a wrote no terminal state");
+    assert!(run.summary.is_none());
+    assert!(run.finished_at.is_none());
+    assert!(
+        fixture.jobs_of_kind("webhook").await.is_empty(),
+        "worker-a queued no event"
+    );
+
+    let mut config = WorkerConfig::for_test("postgres://unused");
+    config.worker_id = "worker-b".to_owned();
+    let worker_b = fixture.worker_with(config);
+    worker_b.handle(&second).await.unwrap();
+    let mut tx = fixture.db().tenant(fixture.org).await.unwrap();
+    let run = runs::get(&mut tx, fixture.org, run_id)
+        .await
+        .unwrap()
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(
+        run.status, "succeeded",
+        "the worker that owns the lease finishes it: {:?}",
+        run.error
+    );
+    assert_eq!(fixture.jobs_of_kind("webhook").await.len(), 1);
+    fixture.drop().await;
 }

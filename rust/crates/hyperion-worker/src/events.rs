@@ -1,6 +1,6 @@
 //! Emitting an event: one `webhook` job per enabled webhook subscribed to its type, all carrying
-//! the same event id. The jobs are written in the caller's transaction, so the state change and
-//! the event commit together.
+//! the same event id and the same `occurredAt`, fixed when the event was emitted. The jobs are
+//! written in the caller's transaction, so the state change and the event commit together.
 use chrono::{SecondsFormat, Utc};
 use hyperion_db::models::monitor::Webhook;
 use hyperion_db::repo::{jobs, monitors};
@@ -10,13 +10,27 @@ use uuid::Uuid;
 
 use crate::error::JobError;
 
-/// A body the webhook receiver gets: `{id, type, occurredAt, tenantId, data}`.
+/// The instant an event happened, in the wire format: UTC with three decimals.
 #[must_use]
-pub fn body(event_id: Uuid, event_type: &str, org_id: Uuid, data: &Value) -> Value {
+pub fn now() -> String {
+    Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+/// A body the webhook receiver gets: `{id, type, occurredAt, tenantId, data}`. `occurred_at` is the
+/// value stored with the event, so every delivery of it, including a retry, carries the same time;
+/// a job queued before that was stored falls back to the delivery time.
+#[must_use]
+pub fn body(
+    event_id: Uuid,
+    event_type: &str,
+    org_id: Uuid,
+    occurred_at: Option<&str>,
+    data: &Value,
+) -> Value {
     json!({
         "id": event_id,
         "type": event_type,
-        "occurredAt": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+        "occurredAt": occurred_at.map_or_else(now, str::to_owned),
         "tenantId": org_id,
         "data": data,
     })
@@ -34,6 +48,7 @@ pub async fn emit(
     data: &Value,
 ) -> Result<usize, JobError> {
     let event_id = Uuid::now_v7();
+    let occurred_at = now();
     let webhooks: Vec<Webhook> = monitors::webhooks_for_event(&mut *conn, org_id, event_type)
         .await
         .map_err(JobError::from)?;
@@ -43,6 +58,7 @@ pub async fn emit(
             "webhookId": webhook.id,
             "eventId": event_id,
             "eventType": event_type,
+            "occurredAt": occurred_at.clone(),
             "data": data,
         });
         let new = jobs::NewJob {

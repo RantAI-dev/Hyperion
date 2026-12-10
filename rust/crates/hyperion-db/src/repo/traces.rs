@@ -35,7 +35,7 @@ pub async fn get(
 /// the last `window_minutes`. `None` when the window holds no data.
 ///
 /// `indicator` is one of `error_rate`, `negative_feedback_rate`, `latency_p95_ms`,
-/// `cost_micro_usd_per_trace`, `online_pass_rate`, or `online_score:<metric>`; an unknown name is
+/// `cost_per_trace_micro_usd`, `online_pass_rate`, or `online_metric:<metric>`; an unknown name is
 /// `DbError::Invalid`.
 ///
 /// # Errors
@@ -48,9 +48,9 @@ pub async fn indicator(
     window_minutes: i32,
     indicator: &str,
 ) -> Result<Option<f64>, DbError> {
-    if let Some(metric) = indicator.strip_prefix("online_score:") {
+    if let Some(metric) = indicator.strip_prefix("online_metric:") {
         if metric.is_empty() {
-            return Err(DbError::Invalid("online score needs a metric name"));
+            return Err(DbError::Invalid("online metric needs a metric name"));
         }
         return score_metric(conn, org_id, project_id, window_minutes, metric).await;
     }
@@ -71,7 +71,7 @@ pub async fn indicator(
              select percentile_cont(0.95) within group (order by t.duration_ms)::float8
              from t where t.duration_ms is not null"
         ),
-        "cost_micro_usd_per_trace" => format!(
+        "cost_per_trace_micro_usd" => format!(
             "with t as ({PRODUCTION})
              select avg(t.cost_micro_usd)::float8 from t"
         ),

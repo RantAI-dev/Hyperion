@@ -59,8 +59,6 @@ pub struct WorkerConfig {
     pub stop_timeout_seconds: u64,
     /// `HYPERION_WORKER_RETENTION_DAYS`: trace retention; 0 keeps everything. Default 30.
     pub retention_days: u64,
-    /// `HYPERION_WORKER_MAX_ATTEMPTS`: how often a retryable job is tried. Default 5.
-    pub max_attempts: i32,
     /// `HYPERION_STRICT_EGRESS`: block private networks for targets, judges and webhooks.
     pub egress: EgressPolicy,
     /// `HYPERION_ENCRYPTION_KEY`, or `HYPERION_DATA_DIR/encryption.key`. `None` only works for a
@@ -74,7 +72,6 @@ const DEFAULT_STALE_SECONDS: i32 = 300;
 const DEFAULT_HEARTBEAT_SECONDS: u64 = 30;
 const DEFAULT_STOP_TIMEOUT_SECONDS: u64 = 30;
 const DEFAULT_RETENTION_DAYS: u64 = 30;
-const DEFAULT_MAX_ATTEMPTS: i32 = 5;
 const DEFAULT_MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
 
 impl WorkerConfig {
@@ -117,10 +114,7 @@ impl WorkerConfig {
             Some(value) => bounded("HYPERION_WORKER_RETENTION_DAYS", &value, 0, 3_650)? as u64,
             None => DEFAULT_RETENTION_DAYS,
         };
-        let max_attempts = match optional("HYPERION_WORKER_MAX_ATTEMPTS")? {
-            Some(value) => bounded("HYPERION_WORKER_MAX_ATTEMPTS", &value, 1, 20)?,
-            None => DEFAULT_MAX_ATTEMPTS,
-        };
+        check_lease_timing(heartbeat_seconds, stale_seconds)?;
         let strict_egress = boolean("HYPERION_STRICT_EGRESS")?.unwrap_or(false);
         let max_body_bytes = match optional("HYPERION_MAX_BODY_BYTES")? {
             Some(value) => {
@@ -139,7 +133,6 @@ impl WorkerConfig {
             heartbeat_seconds,
             stop_timeout_seconds,
             retention_days,
-            max_attempts,
             egress: EgressPolicy {
                 allow_private_networks: !strict_egress,
                 max_body_bytes,
@@ -161,11 +154,23 @@ impl WorkerConfig {
             heartbeat_seconds: 1,
             stop_timeout_seconds: 1,
             retention_days: DEFAULT_RETENTION_DAYS,
-            max_attempts: DEFAULT_MAX_ATTEMPTS,
             egress: EgressPolicy::default(),
             encryption_key: Some(vec![7_u8; 32]),
         }
     }
+}
+
+/// A beat slower than half the stale window would let the requeue take a job from a worker that is
+/// still running it. The queue stores how many attempts a job gets; there is no second setting.
+fn check_lease_timing(heartbeat_seconds: u64, stale_seconds: i32) -> Result<(), ConfigError> {
+    let stale = u64::try_from(stale_seconds).unwrap_or(u64::MAX);
+    if heartbeat_seconds.saturating_mul(2) < stale {
+        return Ok(());
+    }
+    Err(ConfigError::new(
+        "HYPERION_WORKER_STALE_SECONDS",
+        "must be more than twice HYPERION_WORKER_HEARTBEAT_SECONDS, or a live job is requeued",
+    ))
 }
 
 fn default_worker_id() -> String {
@@ -294,6 +299,16 @@ mod tests {
         let encoded = base64::engine::general_purpose::STANDARD.encode([1_u8; 32]);
         assert_eq!(parse_key(&encoded).unwrap(), vec![1_u8; 32]);
         assert!(parse_key("short").is_err());
+    }
+
+    #[test]
+    fn a_heartbeat_too_slow_for_the_stale_window_is_refused() {
+        assert!(check_lease_timing(30, 300).is_ok());
+        assert!(
+            check_lease_timing(150, 300).is_err(),
+            "half of it is not enough"
+        );
+        assert!(check_lease_timing(200, 300).is_err());
     }
 
     #[test]
