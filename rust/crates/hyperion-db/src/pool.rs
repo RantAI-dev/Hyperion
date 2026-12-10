@@ -43,11 +43,12 @@ impl Db {
         Ok(Self { app, admin })
     }
 
-    /// Applies the forward-only migrations in `migrations/` on the owner connection.
+    /// Applies the forward-only migrations in `migrations/` on the owner connection and answers
+    /// the highest version now applied, so `hyperion migrate` can say what it did.
     ///
     /// # Errors
     /// `DbError::Migrate` when a migration fails; the schema is left as the database has it.
-    pub async fn migrate(&self) -> Result<(), DbError> {
+    pub async fn migrate(&self) -> Result<i64, DbError> {
         run_migrations(&self.admin).await
     }
 
@@ -85,10 +86,15 @@ impl Db {
     }
 }
 
-/// Runs the embedded migrations on a given owner pool.
-pub(crate) async fn run_migrations(pool: &PgPool) -> Result<(), DbError> {
-    sqlx::migrate!("../../../migrations").run(pool).await?;
-    Ok(())
+/// Runs the embedded migrations on a given owner pool and answers the highest applied version.
+pub(crate) async fn run_migrations(pool: &PgPool) -> Result<i64, DbError> {
+    let migrator = sqlx::migrate!("../../../migrations");
+    migrator.run(pool).await?;
+    Ok(migrator
+        .iter()
+        .map(|migration| migration.version)
+        .max()
+        .unwrap_or(0))
 }
 
 /// Applies the embedded migrations up to and including `version`; the test harness uses it to

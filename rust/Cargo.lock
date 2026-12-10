@@ -1470,6 +1470,7 @@ dependencies = [
  "serde_json",
  "serde_norway",
  "tempfile",
+ "thiserror",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -1497,14 +1498,18 @@ dependencies = [
 name = "hyperion-db"
 version = "0.1.0"
 dependencies = [
+ "aes-gcm",
+ "base64 0.22.1",
  "chrono",
  "hex",
  "hyperion-core",
  "hyperion-db",
+ "rand 0.9.5",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "sqlx",
+ "tempfile",
  "thiserror",
  "tokio",
  "tracing",

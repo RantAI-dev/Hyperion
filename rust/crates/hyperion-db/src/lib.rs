@@ -3,6 +3,7 @@
 //!
 //! See docs/architecture.md for why there are two pools and what the tenant transaction promises.
 
+pub mod crypto;
 pub mod error;
 pub mod models;
 pub mod page;
