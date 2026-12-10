@@ -18,6 +18,7 @@
 ^migrations/0004_provisioning_owner\.sql$
 ^migrations/0005_annotation_claims\.sql$
 ^migrations/0006_worker_support\.sql$
+^migrations/0007_feedback_dedupe\.sql$
 ^rust/Cargo\.toml$
 ^rust/Cargo\.lock$
 ^rust/crates/hyperion-api/src/error_codes\.rs$

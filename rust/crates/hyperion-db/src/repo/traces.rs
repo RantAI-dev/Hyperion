@@ -1,11 +1,12 @@
 //! Production traces: lookup, the SLO indicators computed over a window, retention, and the read
 //! a library or playground replay needs.
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
 use crate::error::DbError;
-use crate::models::trace::Trace;
+use crate::models::trace::{Span, Trace, TraceSession};
+use crate::page::{Cursor, Page, PageRequest, build};
 
 /// The window and target filter every indicator shares. `$3` is the target id (optional), `$4` the
 /// window in minutes.
@@ -207,4 +208,554 @@ pub async fn input_by_trace_id(
     .fetch_optional(&mut *conn)
     .await?;
     Ok(trace)
+}
+
+/// The totals a trace carries, recomputed by the caller from its stored spans.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TraceTotals {
+    pub tokens_input: i64,
+    pub tokens_output: i64,
+    pub cost_micro_usd: i64,
+    pub span_count: i32,
+}
+
+/// What a trace list may narrow on; each is optional and combines with AND.
+#[derive(Debug, Clone, Default)]
+pub struct TraceFilters<'a> {
+    pub session_id: Option<&'a str>,
+    pub target_key: Option<&'a str>,
+    pub status: Option<&'a str>,
+    /// Already escaped for `ILIKE` and wrapped in `%…%`, or `None`.
+    pub search: Option<&'a str>,
+    pub from: Option<DateTime<Utc>>,
+    pub to: Option<DateTime<Utc>>,
+    pub has_feedback: bool,
+}
+
+/// One page of the project's traces, newest start first. The cursor carries `started_at`, because
+/// that is the column the index and the screen sort on.
+///
+/// # Errors
+/// A driver error.
+pub async fn list(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    project_id: Uuid,
+    filters: &TraceFilters<'_>,
+    request: &PageRequest,
+) -> Result<Page<Trace>, DbError> {
+    let (after_at, after_id) = request.after();
+    let rows = sqlx::query_as::<_, Trace>(
+        "select * from traces t
+         where t.org_id = $1 and t.project_id = $2
+           and ($3::text is null or t.session_id = $3)
+           and ($4::text is null or t.target_key = $4)
+           and ($5::text is null or t.status = $5)
+           and ($6::text is null or t.name ilike $6 escape '\\'
+                or t.input ilike $6 escape '\\' or t.output ilike $6 escape '\\')
+           and ($7::timestamptz is null or t.started_at >= $7)
+           and ($8::timestamptz is null or t.started_at <= $8)
+           and (not $9 or exists (
+                 select 1 from feedback f
+                 where f.org_id = t.org_id and f.project_id = t.project_id
+                   and f.trace_id = t.trace_id))
+           and ($10::timestamptz is null or (t.started_at, t.id) < ($10, $11::uuid))
+         order by t.started_at desc, t.id desc
+         limit $12",
+    )
+    .bind(org_id)
+    .bind(project_id)
+    .bind(filters.session_id)
+    .bind(filters.target_key)
+    .bind(filters.status)
+    .bind(filters.search)
+    .bind(filters.from)
+    .bind(filters.to)
+    .bind(filters.has_feedback)
+    .bind(after_at)
+    .bind(after_id)
+    .bind(request.fetch_limit())
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(build(rows, request, |trace| Cursor {
+        created_at: trace.started_at,
+        id: trace.id,
+    }))
+}
+
+/// Finds one trace by its W3C trace id inside a project.
+///
+/// # Errors
+/// A driver error.
+pub async fn by_trace_id(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    project_id: Uuid,
+    trace_id: &str,
+) -> Result<Option<Trace>, DbError> {
+    let trace = sqlx::query_as::<_, Trace>(
+        "select * from traces where org_id = $1 and project_id = $2 and trace_id = $3",
+    )
+    .bind(org_id)
+    .bind(project_id)
+    .bind(trace_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(trace)
+}
+
+/// Takes the trace row's lock for the rest of the transaction. An ingest locks the row before it
+/// writes spans or recomputes totals, so two exports of one trace serialize and neither computes
+/// totals from a read that misses the other's spans.
+///
+/// # Errors
+/// `DbError::NotFound` when the trace is gone.
+pub async fn lock(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    project_id: Uuid,
+    trace_id: &str,
+) -> Result<Uuid, DbError> {
+    let id = sqlx::query_scalar::<_, Uuid>(
+        "select id from traces
+         where org_id = $1 and project_id = $2 and trace_id = $3
+         for update",
+    )
+    .bind(org_id)
+    .bind(project_id)
+    .bind(trace_id)
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or(DbError::NotFound)?;
+    Ok(id)
+}
+
+/// The spans of a trace, flat and in start order.
+///
+/// # Errors
+/// A driver error.
+pub async fn spans(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    project_id: Uuid,
+    trace_id: &str,
+) -> Result<Vec<Span>, DbError> {
+    let spans = sqlx::query_as::<_, Span>(
+        "select * from spans where org_id = $1 and project_id = $2 and trace_id = $3
+         order by started_at, span_id",
+    )
+    .bind(org_id)
+    .bind(project_id)
+    .bind(trace_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(spans)
+}
+
+/// One span to store, already normalised. The database crate does not depend on the OTLP decoder,
+/// so the API maps a decoded span into these columns.
+pub struct NewSpan<'a> {
+    pub trace_id: &'a str,
+    pub span_id: &'a str,
+    pub parent_span_id: Option<&'a str>,
+    pub name: &'a str,
+    pub kind: &'a str,
+    pub operation: Option<&'a str>,
+    pub model: Option<&'a str>,
+    pub provider: Option<&'a str>,
+    pub status: &'a str,
+    pub status_message: Option<&'a str>,
+    pub input: Option<&'a str>,
+    pub output: Option<&'a str>,
+    pub tokens_input: i64,
+    pub tokens_output: i64,
+    pub cost_micro_usd: i64,
+    pub attributes: &'a serde_json::Value,
+    pub events: &'a serde_json::Value,
+    pub started_at: DateTime<Utc>,
+    pub ended_at: Option<DateTime<Utc>>,
+    pub duration_ms: Option<i64>,
+}
+
+/// Upserts one span by `(project, traceId, spanId)`; the second value is true when it was new.
+///
+/// # Errors
+/// A driver error.
+pub async fn upsert_span(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    project_id: Uuid,
+    row: &NewSpan<'_>,
+) -> Result<bool, DbError> {
+    let inserted = sqlx::query_scalar::<_, bool>(
+        "insert into spans
+           (id, org_id, project_id, trace_id, span_id, parent_span_id, name, kind, operation,
+            model, provider, status, status_message, input, output, tokens_input, tokens_output,
+            cost_micro_usd, attributes, events, started_at, ended_at, duration_ms)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
+                 $17, $18, $19, $20, $21, $22, $23)
+         on conflict (project_id, trace_id, span_id) do update set
+           parent_span_id = excluded.parent_span_id,
+           name = excluded.name,
+           kind = excluded.kind,
+           operation = excluded.operation,
+           model = excluded.model,
+           provider = excluded.provider,
+           status = excluded.status,
+           status_message = excluded.status_message,
+           input = excluded.input,
+           output = excluded.output,
+           tokens_input = excluded.tokens_input,
+           tokens_output = excluded.tokens_output,
+           cost_micro_usd = excluded.cost_micro_usd,
+           attributes = excluded.attributes,
+           events = excluded.events,
+           started_at = excluded.started_at,
+           ended_at = excluded.ended_at,
+           duration_ms = excluded.duration_ms,
+           updated_at = now()
+         returning (xmax = 0)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(org_id)
+    .bind(project_id)
+    .bind(row.trace_id)
+    .bind(row.span_id)
+    .bind(row.parent_span_id)
+    .bind(row.name)
+    .bind(row.kind)
+    .bind(row.operation)
+    .bind(row.model)
+    .bind(row.provider)
+    .bind(row.status)
+    .bind(row.status_message)
+    .bind(row.input)
+    .bind(row.output)
+    .bind(row.tokens_input)
+    .bind(row.tokens_output)
+    .bind(row.cost_micro_usd)
+    .bind(row.attributes)
+    .bind(row.events)
+    .bind(row.started_at)
+    .bind(row.ended_at)
+    .bind(row.duration_ms)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(inserted)
+}
+
+/// The change one export makes to a trace row. The API maps a decoded delta onto it; the same
+/// merge rule applies: root text only from a request that carried a root span, earlier start and
+/// later end, and context fields never cleared.
+pub struct NewTraceDelta<'a> {
+    pub trace_id: &'a str,
+    pub has_root_span: bool,
+    pub has_error: bool,
+    pub name: Option<&'a str>,
+    pub input: Option<&'a str>,
+    pub output: Option<&'a str>,
+    pub model: Option<&'a str>,
+    pub session_id: Option<&'a str>,
+    pub external_user_id: Option<&'a str>,
+    pub target_key: Option<&'a str>,
+    pub target_version: Option<i32>,
+    pub environment: Option<&'a str>,
+    pub tags: &'a [String],
+    pub run_id: Option<Uuid>,
+    pub started_at: DateTime<Utc>,
+    pub ended_at: Option<DateTime<Utc>>,
+}
+
+/// Merges one delta into the trace row, following the merge rule on [`NewTraceDelta`]. The second
+/// value is true when the row was created by this call, which is what a "new finished trace" means
+/// for online evaluation.
+///
+/// # Errors
+/// A driver error.
+pub async fn upsert_trace(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    project_id: Uuid,
+    delta: &NewTraceDelta<'_>,
+) -> Result<(Trace, bool), DbError> {
+    let status = if delta.has_error { "error" } else { "ok" };
+    let name = delta.name.unwrap_or_default();
+    // One atomic upsert: two exports that both find no row cannot race into a unique violation.
+    // The inserting transaction holds the row lock; the loser falls through to the locked read.
+    let inserted = sqlx::query_scalar::<_, Uuid>(
+        "insert into traces
+           (id, org_id, project_id, trace_id, session_id, external_user_id, name, target_key,
+            target_version, environment, status, input, output, model, tags, run_id, started_at,
+            ended_at)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
+                 $18)
+         on conflict (project_id, trace_id) do nothing
+         returning id",
+    )
+    .bind(Uuid::now_v7())
+    .bind(org_id)
+    .bind(project_id)
+    .bind(delta.trace_id)
+    .bind(delta.session_id)
+    .bind(delta.external_user_id)
+    .bind(name)
+    .bind(delta.target_key)
+    .bind(delta.target_version)
+    .bind(delta.environment)
+    .bind(status)
+    .bind(delta.input)
+    .bind(delta.output)
+    .bind(delta.model)
+    .bind(delta.tags)
+    .bind(delta.run_id)
+    .bind(delta.started_at)
+    .bind(delta.ended_at)
+    .fetch_optional(&mut *conn)
+    .await?;
+
+    if let Some(id) = inserted {
+        let row = sqlx::query_as::<_, Trace>("select * from traces where org_id = $1 and id = $2")
+            .bind(org_id)
+            .bind(id)
+            .fetch_one(&mut *conn)
+            .await?;
+        return Ok((row, true));
+    }
+
+    let id = sqlx::query_scalar::<_, Uuid>(
+        "select id from traces
+         where org_id = $1 and project_id = $2 and trace_id = $3
+         for update",
+    )
+    .bind(org_id)
+    .bind(project_id)
+    .bind(delta.trace_id)
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or(DbError::NotFound)?;
+
+    let row = sqlx::query_as::<_, Trace>(
+        "update traces set
+               session_id = coalesce(session_id, $3),
+               external_user_id = coalesce(external_user_id, $4),
+               target_key = coalesce(target_key, $5),
+               target_version = coalesce(target_version, $6),
+               environment = coalesce(environment, $7),
+               run_id = coalesce(run_id, $8),
+               name = case when $9 then $10 else name end,
+               input = case when $9 then coalesce($11, input) else input end,
+               output = case when $9 then coalesce($12, output) else output end,
+               model = case when $9 then coalesce($13, model) else model end,
+               status = case when $14 then 'error' else status end,
+               tags = (
+                 select coalesce(array_agg(distinct tag), '{}')
+                 from unnest(tags || $15) as tag
+               ),
+               started_at = least(started_at, $16),
+               ended_at = case
+                 when $17::timestamptz is null then ended_at
+                 when ended_at is null then $17
+                 else greatest(ended_at, $17)
+               end,
+               updated_at = now()
+             where org_id = $1 and id = $2
+             returning *",
+    )
+    .bind(org_id)
+    .bind(id)
+    .bind(delta.session_id)
+    .bind(delta.external_user_id)
+    .bind(delta.target_key)
+    .bind(delta.target_version)
+    .bind(delta.environment)
+    .bind(delta.run_id)
+    .bind(delta.has_root_span)
+    .bind(name)
+    .bind(delta.input)
+    .bind(delta.output)
+    .bind(delta.model)
+    .bind(delta.has_error)
+    .bind(delta.tags)
+    .bind(delta.started_at)
+    .bind(delta.ended_at)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok((row, false))
+}
+
+/// Writes the totals the caller recomputed from the stored spans. Adding deltas is wrong: a
+/// retried export would double them, and a parent may arrive after its children.
+///
+/// # Errors
+/// `DbError::NotFound` when the trace is gone.
+pub async fn set_totals(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    project_id: Uuid,
+    trace_id: &str,
+    totals: TraceTotals,
+) -> Result<Trace, DbError> {
+    let trace = sqlx::query_as::<_, Trace>(
+        "update traces set
+           tokens_input = $3, tokens_output = $4, cost_micro_usd = $5, span_count = $6,
+           duration_ms = case
+             when ended_at is null then null
+             else (extract(epoch from (ended_at - started_at)) * 1000)::bigint
+           end,
+           updated_at = now()
+         where org_id = $1 and project_id = $2 and trace_id = $7
+         returning *",
+    )
+    .bind(org_id)
+    .bind(project_id)
+    .bind(totals.tokens_input)
+    .bind(totals.tokens_output)
+    .bind(totals.cost_micro_usd)
+    .bind(totals.span_count)
+    .bind(trace_id)
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or(DbError::NotFound)?;
+    Ok(trace)
+}
+
+/// Escapes `%`, `_` and the escape character, caps the prefix at 200 characters and wraps it for
+/// `ILIKE`. `traces.name`, `input` and `output` are free text without a full-text index, so the
+/// search is an escaped `ILIKE` over those three columns.
+#[must_use]
+pub fn search_pattern(raw: &str) -> String {
+    let bounded: String = raw.trim().chars().take(200).collect();
+    let mut escaped = String::with_capacity(bounded.len() + 2);
+    escaped.push('%');
+    for character in bounded.chars() {
+        if matches!(character, '\\' | '%' | '_') {
+            escaped.push('\\');
+        }
+        escaped.push(character);
+    }
+    escaped.push('%');
+    escaped
+}
+
+/// One page of the project's sessions, most recently active first.
+///
+/// # Errors
+/// `DbError::InvalidCursor` when the cursor is not one this crate made; a driver error otherwise.
+pub async fn sessions(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    project_id: Uuid,
+    limit: i64,
+    cursor: Option<&str>,
+) -> Result<(Vec<TraceSession>, Option<String>), DbError> {
+    let after = cursor.map(decode_session_cursor).transpose()?;
+    let (after_at, after_id) = match after {
+        Some((at, id)) => (Some(at), Some(id)),
+        None => (None, None),
+    };
+    let rows = sqlx::query_as::<_, TraceSession>(
+        "select session_id, count(*)::bigint as trace_count,
+                min(started_at) as first_at, max(started_at) as last_at,
+                (array_agg(external_user_id order by started_at desc))[1] as external_user_id
+         from traces
+         where org_id = $1 and project_id = $2 and session_id is not null
+         group by session_id
+         having ($3::timestamptz is null or (max(started_at), session_id) < ($3, $4::text))
+         order by max(started_at) desc, session_id desc
+         limit $5",
+    )
+    .bind(org_id)
+    .bind(project_id)
+    .bind(after_at)
+    .bind(after_id)
+    .bind(limit + 1)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut rows = rows;
+    let has_more = i64::try_from(rows.len()).unwrap_or(0) > limit;
+    if has_more {
+        rows.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+    }
+    let next = if has_more {
+        rows.last()
+            .map(|row| encode_session_cursor(row.last_at, &row.session_id))
+    } else {
+        None
+    };
+    Ok((rows, next))
+}
+
+/// Every trace of a session, oldest first.
+///
+/// # Errors
+/// A driver error.
+pub async fn list_for_session(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    project_id: Uuid,
+    session_id: &str,
+) -> Result<Vec<Trace>, DbError> {
+    let traces = sqlx::query_as::<_, Trace>(
+        "select * from traces
+         where org_id = $1 and project_id = $2 and session_id = $3
+         order by started_at, id",
+    )
+    .bind(org_id)
+    .bind(project_id)
+    .bind(session_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(traces)
+}
+
+/// The trace count and summed cost of the project's traces that started within `minutes`.
+///
+/// # Errors
+/// A driver error.
+pub async fn recent_stats(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    project_id: Uuid,
+    minutes: i32,
+) -> Result<(i64, i64), DbError> {
+    let row = sqlx::query_as::<_, (i64, i64)>(
+        "select count(*)::bigint, coalesce(sum(cost_micro_usd), 0)::bigint
+         from traces
+         where org_id = $1 and project_id = $2
+           and started_at >= now() - make_interval(mins => $3)",
+    )
+    .bind(org_id)
+    .bind(project_id)
+    .bind(minutes)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(row)
+}
+
+/// Sessions sort by `lastAt` and then by the session id, which is its own key.
+#[must_use]
+pub fn encode_session_cursor(last_at: DateTime<Utc>, session_id: &str) -> String {
+    let parts = [
+        last_at.to_rfc3339_opts(SecondsFormat::Micros, true),
+        session_id.to_owned(),
+    ];
+    let json = serde_json::to_vec(&parts).unwrap_or_default();
+    hex::encode(json)
+}
+
+/// # Errors
+/// `DbError::InvalidCursor` for anything [`encode_session_cursor`] did not produce.
+pub fn decode_session_cursor(raw: &str) -> Result<(DateTime<Utc>, String), DbError> {
+    let bytes = hex::decode(raw).map_err(|_| DbError::InvalidCursor)?;
+    let parts: Vec<String> = serde_json::from_slice(&bytes).map_err(|_| DbError::InvalidCursor)?;
+    let mut parts = parts.into_iter();
+    let at = parts.next().ok_or(DbError::InvalidCursor)?;
+    let session_id = parts.next().ok_or(DbError::InvalidCursor)?;
+    if parts.next().is_some() {
+        return Err(DbError::InvalidCursor);
+    }
+    let at = DateTime::parse_from_rfc3339(&at)
+        .map_err(|_| DbError::InvalidCursor)?
+        .with_timezone(&Utc);
+    Ok((at, session_id))
 }

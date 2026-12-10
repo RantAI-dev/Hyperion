@@ -87,3 +87,19 @@ export interface SecretName {
   createdAt: Instant;
   updatedAt: Instant;
 }
+
+/** One recorded change, newest first in `GET /v1/orgs/{orgId}/audit-events`. */
+export interface AuditEvent {
+  id: Id;
+  orgId: Id;
+  projectId: Id | null;
+  actorType: "user" | "api_key" | "embed" | "system" | (string & {});
+  actorId: string | null;
+  /** `<resource>.<verb>`, such as `api_key.created`. */
+  action: string;
+  resourceType: string;
+  resourceId: string | null;
+  /** Names and keys of what changed; never secret values or request bodies. */
+  data: Record<string, unknown>;
+  createdAt: Instant;
+}

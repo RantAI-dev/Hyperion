@@ -1,16 +1,17 @@
-import { useState } from "react";
+import { useNavigate, useSearch } from "@tanstack/react-router";
 import { useTopbar } from "../../app/Shell";
 import { ErrorCallout, SkeletonRows } from "../../components/Feedback";
 import { PageHead } from "../../components/Page";
 import { useProjectId } from "../../lib/hooks";
 import { useMe, useProject } from "../../lib/session";
 import { ApiKeys } from "./ApiKeys";
+import { AuditLog } from "./AuditLog";
 import { Embedding } from "./Embedding";
 import { Members } from "./Members";
 import { ProjectForm } from "./ProjectForm";
 import { Secrets } from "./Secrets";
 
-type Tab = "project" | "keys" | "secrets" | "members" | "embed";
+type Tab = "project" | "keys" | "secrets" | "members" | "embed" | "audit";
 
 const TABS: [Tab, string][] = [
   ["project", "Project"],
@@ -18,11 +19,16 @@ const TABS: [Tab, string][] = [
   ["secrets", "Secrets"],
   ["members", "Members"],
   ["embed", "Embedding"],
+  ["audit", "Audit log"],
 ];
 
 export function SettingsPage() {
   const projectId = useProjectId();
-  const [tab, setTab] = useState<Tab>("project");
+  // The tab lives in the URL so a link (or the back button) lands on the same tab.
+  const search = useSearch({ strict: false }) as { tab?: string };
+  const navigate = useNavigate();
+  const setTab = (next: Tab) =>
+    navigate({ to: ".", search: next === "project" ? {} : { tab: next }, replace: true });
   const me = useMe();
   const project = useProject(projectId);
   useTopbar([{ label: "Settings" }]);
@@ -33,6 +39,9 @@ export function SettingsPage() {
   const p = project.data;
   const role = me.data.orgs.find((o) => o.org.id === p.orgId)?.role;
   const isAdmin = role === "owner" || role === "admin";
+  // The audit log is for owners and admins only; anyone else lands on the project tab.
+  const tabs = TABS.filter(([id]) => id !== "audit" || isAdmin);
+  const tab: Tab = tabs.find(([id]) => id === search.tab)?.[0] ?? "project";
   return (
     <>
       <PageHead
@@ -40,7 +49,7 @@ export function SettingsPage() {
         description={`${p.name}, in ${me.data.orgs.find((o) => o.org.id === p.orgId)?.org.name ?? "your organisation"}.`}
       />
       <div className="tabs" role="tablist">
-        {TABS.map(([id, label]) => (
+        {tabs.map(([id, label]) => (
           <button
             key={id}
             type="button"
@@ -53,7 +62,7 @@ export function SettingsPage() {
           </button>
         ))}
       </div>
-      {!isAdmin && tab !== "members" ? (
+      {!isAdmin && tab !== "members" && tab !== "audit" ? (
         <p className="muted">
           Only owners and admins can change these settings. You can still read them.
         </p>
@@ -65,6 +74,7 @@ export function SettingsPage() {
         <Members orgId={p.orgId} myUserId={me.data.user.id} canManage={isAdmin} />
       ) : null}
       {tab === "embed" ? <Embedding orgId={p.orgId} projectId={p.id} /> : null}
+      {tab === "audit" ? <AuditLog orgId={p.orgId} projectId={p.id} /> : null}
     </>
   );
 }

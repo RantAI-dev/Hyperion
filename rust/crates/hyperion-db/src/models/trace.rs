@@ -36,3 +36,67 @@ pub struct Trace {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
+
+#[derive(Debug, Clone, sqlx::FromRow, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Span {
+    pub id: Uuid,
+    pub org_id: Uuid,
+    pub project_id: Uuid,
+    pub trace_id: String,
+    pub span_id: String,
+    pub parent_span_id: Option<String>,
+    pub name: String,
+    pub kind: String,
+    pub operation: Option<String>,
+    pub model: Option<String>,
+    pub provider: Option<String>,
+    pub status: String,
+    pub status_message: Option<String>,
+    pub input: Option<String>,
+    pub output: Option<String>,
+    pub tokens_input: i64,
+    pub tokens_output: i64,
+    pub cost_micro_usd: i64,
+    pub attributes: Value,
+    pub events: Value,
+    #[serde(serialize_with = "crate::time::serialize")]
+    pub started_at: DateTime<Utc>,
+    #[serde(serialize_with = "crate::time::serialize_option")]
+    pub ended_at: Option<DateTime<Utc>>,
+    pub duration_ms: Option<i64>,
+    #[serde(serialize_with = "crate::time::serialize")]
+    pub created_at: DateTime<Utc>,
+    #[serde(serialize_with = "crate::time::serialize")]
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Feedback {
+    pub id: Uuid,
+    pub org_id: Uuid,
+    pub project_id: Uuid,
+    pub trace_id: String,
+    pub value: i16,
+    pub comment: Option<String>,
+    pub external_user_id: Option<String>,
+    pub case_id: Option<Uuid>,
+    #[serde(serialize_with = "crate::time::serialize")]
+    pub created_at: DateTime<Utc>,
+    #[serde(serialize_with = "crate::time::serialize")]
+    pub updated_at: DateTime<Utc>,
+}
+
+/// One session of production traffic: the traces that share a `sessionId`.
+#[derive(Debug, Clone, sqlx::FromRow, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TraceSession {
+    pub session_id: String,
+    pub trace_count: i64,
+    #[serde(serialize_with = "crate::time::serialize")]
+    pub first_at: DateTime<Utc>,
+    #[serde(serialize_with = "crate::time::serialize")]
+    pub last_at: DateTime<Utc>,
+    pub external_user_id: Option<String>,
+}

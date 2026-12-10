@@ -1,0 +1,950 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    reason = "tests"
+)]
+//! Runs: queue, list, read, cancel, trials, comparison, reports and the gate.
+
+mod common;
+
+use axum::http::{Method, StatusCode, header};
+use common::{Auth, TestApp, id_of, summary};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+struct Setup {
+    app: TestApp,
+    cookie: String,
+    org_id: String,
+    project_id: String,
+    target_id: String,
+    suite_id: String,
+}
+
+async fn setup() -> Setup {
+    let app = TestApp::new().await;
+    let (cookie, signup) = app.signup("owner@example.com", "Acme").await;
+    let org_id = id_of(&signup, "/org/id");
+    let project_id = app.create_project(&cookie, &org_id, "Support").await;
+    let target_id = app.create_target(&cookie, &project_id, "support-bot").await;
+    let suite_id = app
+        .create_suite(
+            &cookie,
+            &project_id,
+            "smoke",
+            "agent",
+            Some(&target_id),
+            &["manual"],
+            None,
+        )
+        .await;
+    let case = app
+        .post(
+            &format!("/v1/projects/{project_id}/suites/{suite_id}/cases"),
+            json!({"spec": {"key": "greeting", "input": "hello"}}),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(case.status, StatusCode::CREATED, "{}", case.body);
+    Setup {
+        app,
+        cookie,
+        org_id,
+        project_id,
+        target_id,
+        suite_id,
+    }
+}
+
+fn run_body(setup: &Setup) -> Value {
+    json!({"suiteId": setup.suite_id, "targetId": setup.target_id})
+}
+
+#[tokio::test]
+async fn a_created_run_is_queued_listed_and_has_one_job() {
+    let setup = setup().await;
+    let created = setup
+        .app
+        .post(
+            &format!("/v1/projects/{}/runs", setup.project_id),
+            run_body(&setup),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::ACCEPTED, "{}", created.body);
+    let body = created.json();
+    assert_eq!(body["status"], "queued");
+    assert_eq!(body["trigger"], "api");
+    assert_eq!(body["suite"]["key"], "smoke");
+    assert_eq!(body["target"]["key"], "support-bot");
+    let run_id = id_of(&body, "/id");
+
+    let listed = setup
+        .app
+        .get(
+            &format!("/v1/projects/{}/runs", setup.project_id),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(listed.status, StatusCode::OK);
+    assert_eq!(listed.json()["data"].as_array().unwrap().len(), 1);
+
+    let read = setup
+        .app
+        .get(
+            &format!("/v1/projects/{}/runs/{run_id}", setup.project_id),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(read.status, StatusCode::OK);
+    assert_eq!(read.json()["id"], run_id);
+
+    // The job row is in the same transaction as the run, with the fixed payload and dedupe key.
+    let mut tx = setup.app.tenant(&setup.org_id).await;
+    let (kind, payload, dedupe): (String, Value, String) = sqlx::query_as(
+        "select kind, payload, dedupe_key from jobs where org_id = $1 and project_id = $2",
+    )
+    .bind(Uuid::parse_str(&setup.org_id).unwrap())
+    .bind(Uuid::parse_str(&setup.project_id).unwrap())
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(kind, "eval_run");
+    assert_eq!(payload["runId"], run_id);
+    assert_eq!(dedupe, format!("eval_run:{run_id}"));
+
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_dry_run_estimates_and_queues_nothing() {
+    let setup = setup().await;
+    // A judge assertion and a priced model make the estimate bigger than zero.
+    let version = setup
+        .app
+        .post(
+            &format!(
+                "/v1/projects/{}/targets/{}/versions",
+                setup.project_id, setup.target_id
+            ),
+            json!({"label": "v1", "model": "gpt-4o"}),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(version.status, StatusCode::CREATED, "{}", version.body);
+
+    let mut body = run_body(&setup);
+    body["isDryRun"] = json!(true);
+    let reply = setup
+        .app
+        .post(
+            &format!("/v1/projects/{}/runs", setup.project_id),
+            body,
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let estimate = reply.json();
+    assert_eq!(estimate["cases"], 1);
+    assert_eq!(estimate["trials"], 1);
+    assert!(estimate["estimatedCostMicroUsd"].as_i64().is_some());
+
+    let listed = setup
+        .app
+        .get(
+            &format!("/v1/projects/{}/runs", setup.project_id),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(listed.json()["data"].as_array().unwrap().len(), 0);
+
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_budget_below_the_estimate_is_refused() {
+    let setup = setup().await;
+    let version = setup
+        .app
+        .post(
+            &format!(
+                "/v1/projects/{}/targets/{}/versions",
+                setup.project_id, setup.target_id
+            ),
+            json!({"label": "v1", "model": "gpt-4o"}),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(version.status, StatusCode::CREATED, "{}", version.body);
+
+    let mut body = run_body(&setup);
+    body["budgetMicroUsd"] = json!(0);
+    let refused = setup
+        .app
+        .post(
+            &format!("/v1/projects/{}/runs", setup.project_id),
+            body,
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    assert_eq!(refused.code(), "budget_exceeded");
+    assert!(
+        refused
+            .json()
+            .pointer("/error/details/estimatedCostMicroUsd")
+            .and_then(Value::as_i64)
+            .is_some()
+    );
+
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_idempotency_key_replays_and_conflicts() {
+    let setup = setup().await;
+    let path = format!("/v1/projects/{}/runs", setup.project_id);
+    let body = run_body(&setup);
+    let first = setup
+        .app
+        .send_with(
+            Method::POST,
+            &path,
+            Some(body.clone()),
+            Auth::Cookie(&setup.cookie),
+            &[("Idempotency-Key", "queue-1")],
+        )
+        .await;
+    assert_eq!(first.status, StatusCode::ACCEPTED, "{}", first.body);
+    let run_id = id_of(&first.json(), "/id");
+
+    let replay = setup
+        .app
+        .send_with(
+            Method::POST,
+            &path,
+            Some(body),
+            Auth::Cookie(&setup.cookie),
+            &[("Idempotency-Key", "queue-1")],
+        )
+        .await;
+    assert_eq!(replay.status, StatusCode::ACCEPTED);
+    assert_eq!(id_of(&replay.json(), "/id"), run_id);
+
+    let mut other = run_body(&setup);
+    other["trials"] = json!(2);
+    let conflict = setup
+        .app
+        .send_with(
+            Method::POST,
+            &path,
+            Some(other),
+            Auth::Cookie(&setup.cookie),
+            &[("Idempotency-Key", "queue-1")],
+        )
+        .await;
+    assert_eq!(conflict.status, StatusCode::CONFLICT);
+    assert_eq!(conflict.code(), "conflict");
+
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_queued_run_cancels_but_a_finished_one_does_not() {
+    let setup = setup().await;
+    let path = format!("/v1/projects/{}/runs", setup.project_id);
+    let first = setup
+        .app
+        .post(&path, run_body(&setup), Auth::Cookie(&setup.cookie))
+        .await;
+    let queued = id_of(&first.json(), "/id");
+    let cancelled = setup
+        .app
+        .post(
+            &format!("/v1/projects/{}/runs/{queued}/cancel", setup.project_id),
+            json!({}),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(cancelled.status, StatusCode::OK, "{}", cancelled.body);
+    assert_eq!(cancelled.json()["status"], "cancelled");
+
+    let second = setup
+        .app
+        .post(&path, run_body(&setup), Auth::Cookie(&setup.cookie))
+        .await;
+    let finished = id_of(&second.json(), "/id");
+    setup
+        .app
+        .finish_run(&setup.org_id, &finished, &summary(1.0, 1, 1), None, None)
+        .await;
+    let refused = setup
+        .app
+        .post(
+            &format!("/v1/projects/{}/runs/{finished}/cancel", setup.project_id),
+            json!({}),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::CONFLICT);
+    assert_eq!(refused.code(), "conflict");
+
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn trials_are_ordered_by_case_then_index() {
+    let setup = setup().await;
+    let created = setup
+        .app
+        .post(
+            &format!("/v1/projects/{}/runs", setup.project_id),
+            run_body(&setup),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    let run_id = id_of(&created.json(), "/id");
+    setup
+        .app
+        .add_trial(
+            &setup.org_id,
+            &setup.project_id,
+            &run_id,
+            "zebra",
+            0,
+            true,
+            "z",
+            5,
+        )
+        .await;
+    setup
+        .app
+        .add_trial(
+            &setup.org_id,
+            &setup.project_id,
+            &run_id,
+            "alpha",
+            1,
+            false,
+            "a1",
+            7,
+        )
+        .await;
+    setup
+        .app
+        .add_trial(
+            &setup.org_id,
+            &setup.project_id,
+            &run_id,
+            "alpha",
+            0,
+            true,
+            "a0",
+            3,
+        )
+        .await;
+
+    let reply = setup
+        .app
+        .get(
+            &format!("/v1/projects/{}/runs/{run_id}/trials", setup.project_id),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let data = reply.json()["data"].as_array().unwrap().clone();
+    let keys: Vec<&str> = data
+        .iter()
+        .map(|trial| trial["caseKey"].as_str().unwrap())
+        .collect();
+    assert_eq!(keys, ["alpha", "alpha", "zebra"]);
+    assert_eq!(data[0]["index"], 0);
+    assert_eq!(data[1]["index"], 1);
+    assert_eq!(data[0]["scores"].as_array().unwrap().len(), 1);
+
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_run_compares_with_its_default_and_an_explicit_base() {
+    let setup = setup().await;
+    let path = format!("/v1/projects/{}/runs", setup.project_id);
+    let base = setup
+        .app
+        .post(&path, run_body(&setup), Auth::Cookie(&setup.cookie))
+        .await;
+    let base_id = id_of(&base.json(), "/id");
+    setup
+        .app
+        .add_trial(
+            &setup.org_id,
+            &setup.project_id,
+            &base_id,
+            "greeting",
+            0,
+            true,
+            "hi",
+            5,
+        )
+        .await;
+    setup
+        .app
+        .finish_run(&setup.org_id, &base_id, &summary(1.0, 1, 1), None, None)
+        .await;
+
+    let head = setup
+        .app
+        .post(&path, run_body(&setup), Auth::Cookie(&setup.cookie))
+        .await;
+    let head_body = head.json();
+    assert_eq!(head_body["baselineRunId"], base_id);
+    let head_id = id_of(&head_body, "/id");
+    setup
+        .app
+        .add_trial(
+            &setup.org_id,
+            &setup.project_id,
+            &head_id,
+            "greeting",
+            0,
+            false,
+            "no",
+            5,
+        )
+        .await;
+    setup
+        .app
+        .finish_run(&setup.org_id, &head_id, &summary(0.0, 1, 1), None, None)
+        .await;
+
+    let default = setup
+        .app
+        .get(
+            &format!("/v1/projects/{}/runs/{head_id}/compare", setup.project_id),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(default.status, StatusCode::OK, "{}", default.body);
+    let body = default.json();
+    assert_eq!(body["baseRunId"], base_id);
+    assert_eq!(body["headRunId"], head_id);
+    assert_eq!(body["regressed"], 1);
+    assert!((body["passRateDelta"].as_f64().unwrap() + 1.0).abs() < 1e-9);
+
+    let explicit = setup
+        .app
+        .get(
+            &format!(
+                "/v1/projects/{}/runs/{head_id}/compare?baseRunId={base_id}",
+                setup.project_id
+            ),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(explicit.status, StatusCode::OK);
+
+    // A baseline from another suite is a bad request, not a comparison.
+    let other_suite = setup
+        .app
+        .create_suite(
+            &setup.cookie,
+            &setup.project_id,
+            "other",
+            "agent",
+            Some(&setup.target_id),
+            &["manual"],
+            None,
+        )
+        .await;
+    let other = setup
+        .app
+        .post(
+            &path,
+            json!({"suiteId": other_suite, "targetId": setup.target_id}),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    let other_id = id_of(&other.json(), "/id");
+    setup
+        .app
+        .finish_run(&setup.org_id, &other_id, &summary(1.0, 0, 0), None, None)
+        .await;
+    let wrong_suite = setup
+        .app
+        .get(
+            &format!(
+                "/v1/projects/{}/runs/{head_id}/compare?baseRunId={other_id}",
+                setup.project_id
+            ),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(wrong_suite.status, StatusCode::BAD_REQUEST);
+    assert_eq!(wrong_suite.code(), "invalid_request");
+
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_html_report_escapes_trial_text_and_sets_a_csp() {
+    let setup = setup().await;
+    let created = setup
+        .app
+        .post(
+            &format!("/v1/projects/{}/runs", setup.project_id),
+            run_body(&setup),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    let run_id = id_of(&created.json(), "/id");
+    setup
+        .app
+        .add_trial(
+            &setup.org_id,
+            &setup.project_id,
+            &run_id,
+            "greeting",
+            0,
+            false,
+            "<script>alert(1)</script>",
+            5,
+        )
+        .await;
+    setup
+        .app
+        .finish_run(&setup.org_id, &run_id, &summary(0.0, 1, 1), None, None)
+        .await;
+
+    let reply = setup
+        .app
+        .get(
+            &format!(
+                "/v1/projects/{}/runs/{run_id}/report.html",
+                setup.project_id
+            ),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(
+        reply.header(header::CONTENT_TYPE),
+        Some("text/html; charset=utf-8")
+    );
+    assert!(
+        reply
+            .header(header::CONTENT_SECURITY_POLICY)
+            .is_some_and(|csp| csp.contains("default-src 'none'"))
+    );
+    assert!(reply.body.contains("base-uri 'none'"));
+    assert!(reply.body.contains("form-action 'none'"));
+    assert!(!reply.body.contains("<script>alert(1)</script>"));
+    assert!(reply.body.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+    assert!(reply.body.contains("smoke"));
+
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_junit_report_is_a_well_formed_testsuites_document() {
+    let setup = setup().await;
+    let created = setup
+        .app
+        .post(
+            &format!("/v1/projects/{}/runs", setup.project_id),
+            run_body(&setup),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    let run_id = id_of(&created.json(), "/id");
+    setup
+        .app
+        .add_trial(
+            &setup.org_id,
+            &setup.project_id,
+            &run_id,
+            "greeting",
+            0,
+            true,
+            "hi",
+            5,
+        )
+        .await;
+    setup
+        .app
+        .finish_run(&setup.org_id, &run_id, &summary(1.0, 1, 1), None, None)
+        .await;
+
+    let reply = setup
+        .app
+        .get(
+            &format!("/v1/projects/{}/runs/{run_id}/junit.xml", setup.project_id),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(reply.header(header::CONTENT_TYPE), Some("application/xml"));
+    assert!(
+        reply
+            .body
+            .starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
+    );
+    assert!(reply.body.contains("<testsuites"));
+    assert!(reply.body.trim_end().ends_with("</testsuites>"));
+    assert_eq!(
+        reply.body.matches("<testsuites").count(),
+        reply.body.matches("</testsuites>").count()
+    );
+
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_gate_needs_a_finished_run_and_honours_an_override() {
+    let setup = setup().await;
+    let path = format!("/v1/projects/{}/runs", setup.project_id);
+    let created = setup
+        .app
+        .post(&path, run_body(&setup), Auth::Cookie(&setup.cookie))
+        .await;
+    let run_id = id_of(&created.json(), "/id");
+
+    let early = setup
+        .app
+        .post(
+            &format!("/v1/projects/{}/gate", setup.project_id),
+            json!({"runId": run_id}),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(early.status, StatusCode::CONFLICT);
+    assert_eq!(early.code(), "run_not_finished");
+    assert_eq!(early.json()["error"]["details"]["runId"], run_id);
+
+    setup
+        .app
+        .add_trial(
+            &setup.org_id,
+            &setup.project_id,
+            &run_id,
+            "greeting",
+            0,
+            true,
+            "hi",
+            5,
+        )
+        .await;
+    setup
+        .app
+        .finish_run(&setup.org_id, &run_id, &summary(1.0, 1, 1), None, None)
+        .await;
+
+    let passed = setup
+        .app
+        .post(
+            &format!("/v1/projects/{}/gate", setup.project_id),
+            json!({"runId": run_id, "gate": {"minPassRate": 0.5}}),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(passed.status, StatusCode::OK, "{}", passed.body);
+    assert_eq!(passed.json()["isPassed"], true);
+    assert_eq!(passed.json()["runId"], run_id);
+
+    let failed = setup
+        .app
+        .post(
+            &format!("/v1/projects/{}/gate", setup.project_id),
+            json!({"runId": run_id, "gate": {"minPassRate": 1.1}}),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(failed.status, StatusCode::OK);
+    assert_eq!(failed.json()["isPassed"], false);
+    assert!(!failed.json()["reasons"].as_array().unwrap().is_empty());
+
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_stored_baseline_never_crosses_a_project() {
+    let setup = setup().await;
+    let other_project = setup
+        .app
+        .create_project(&setup.cookie, &setup.org_id, "Elsewhere")
+        .await;
+    let other_target = setup
+        .app
+        .create_target(&setup.cookie, &other_project, "other-bot")
+        .await;
+    let other_suite = setup
+        .app
+        .create_suite(
+            &setup.cookie,
+            &other_project,
+            "other-smoke",
+            "agent",
+            Some(&other_target),
+            &["manual"],
+            None,
+        )
+        .await;
+
+    // A succeeded run in the other project, on the other project's suite and target.
+    let mut tx = setup.app.tenant(&setup.org_id).await;
+    let resolved = json!({"version": 1, "key": "other-smoke", "name": "Other", "cases": []});
+    let foreign = hyperion_db::repo::runs::create(
+        &mut tx,
+        &hyperion_db::repo::runs::NewRun {
+            org_id: Uuid::parse_str(&setup.org_id).unwrap(),
+            project_id: Uuid::parse_str(&other_project).unwrap(),
+            suite_id: Uuid::parse_str(&other_suite).unwrap(),
+            target_id: Uuid::parse_str(&other_target).unwrap(),
+            target_version_id: None,
+            trigger: "api",
+            resolved_suite: &resolved,
+            baseline_run_id: None,
+            estimated_cost_micro_usd: None,
+            budget_micro_usd: None,
+            is_redteam: false,
+            created_by: None,
+        },
+    )
+    .await
+    .unwrap();
+    hyperion_db::repo::runs::finish(
+        &mut tx,
+        Uuid::parse_str(&setup.org_id).unwrap(),
+        foreign.id,
+        hyperion_core::RunStatus::Succeeded,
+        Some(&summary(1.0, 0, 0)),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    // This project's run points at the other project's suite and target; the baseline lookup must
+    // not reach the other project's run with the same suite and target.
+    let local = hyperion_db::repo::runs::create(
+        &mut tx,
+        &hyperion_db::repo::runs::NewRun {
+            org_id: Uuid::parse_str(&setup.org_id).unwrap(),
+            project_id: Uuid::parse_str(&setup.project_id).unwrap(),
+            suite_id: Uuid::parse_str(&other_suite).unwrap(),
+            target_id: Uuid::parse_str(&other_target).unwrap(),
+            target_version_id: None,
+            trigger: "api",
+            resolved_suite: &resolved,
+            baseline_run_id: None,
+            estimated_cost_micro_usd: None,
+            budget_micro_usd: None,
+            is_redteam: false,
+            created_by: None,
+        },
+    )
+    .await
+    .unwrap();
+    let baseline = hyperion_db::repo::runs::baseline_for(
+        &mut tx,
+        Uuid::parse_str(&setup.org_id).unwrap(),
+        local.id,
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert!(
+        baseline.is_none(),
+        "a baseline must be in the run's own project"
+    );
+
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_gate_wait_longer_than_the_request_budget_is_invalid() {
+    let setup = setup().await;
+    let created = setup
+        .app
+        .post(
+            &format!("/v1/projects/{}/runs", setup.project_id),
+            run_body(&setup),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    let run_id = id_of(&created.json(), "/id");
+
+    let reply = setup
+        .app
+        .post(
+            &format!("/v1/projects/{}/gate", setup.project_id),
+            json!({"runId": run_id, "waitSeconds": 26}),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", reply.body);
+    assert_eq!(reply.code(), "invalid_request");
+    let body = reply.json();
+    let fields: Vec<&str> = body["error"]["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|error| error["field"].as_str())
+        .collect();
+    assert!(fields.contains(&"waitSeconds"), "{fields:?}");
+
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_gate_waits_for_a_run_that_finishes_while_it_polls() {
+    let setup = setup().await;
+    let created = setup
+        .app
+        .post(
+            &format!("/v1/projects/{}/runs", setup.project_id),
+            run_body(&setup),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    let run_id = id_of(&created.json(), "/id");
+
+    let db = setup.app.db.db.clone();
+    let org_id = Uuid::parse_str(&setup.org_id).unwrap();
+    let run_uuid = Uuid::parse_str(&run_id).unwrap();
+    let finished = summary(1.0, 1, 1);
+    let writer = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let mut tx = db.tenant(org_id).await.unwrap();
+        hyperion_db::repo::runs::finish(
+            &mut tx,
+            org_id,
+            run_uuid,
+            hyperion_core::RunStatus::Succeeded,
+            Some(&finished),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    });
+
+    let reply = setup
+        .app
+        .post(
+            &format!("/v1/projects/{}/gate", setup.project_id),
+            json!({"runId": run_id, "waitSeconds": 2, "gate": {"minPassRate": 0.5}}),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    writer.await.unwrap();
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(reply.json()["runId"], run_id);
+    assert_eq!(reply.json()["isPassed"], true);
+
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn another_tenant_sees_not_found_for_every_run_route() {
+    let setup = setup().await;
+    let path = format!("/v1/projects/{}/runs", setup.project_id);
+    let created = setup
+        .app
+        .post(&path, run_body(&setup), Auth::Cookie(&setup.cookie))
+        .await;
+    let run_id = id_of(&created.json(), "/id");
+
+    let (other_cookie, other) = setup.app.signup("other@example.com", "Other").await;
+    let other_org = id_of(&other, "/org/id");
+    let other_project = setup
+        .app
+        .create_project(&other_cookie, &other_org, "Elsewhere")
+        .await;
+    let other_target = setup
+        .app
+        .create_target(&other_cookie, &other_project, "other-bot")
+        .await;
+    let other_suite = setup
+        .app
+        .create_suite(
+            &other_cookie,
+            &other_project,
+            "other-smoke",
+            "agent",
+            Some(&other_target),
+            &["manual"],
+            None,
+        )
+        .await;
+    let other_run = setup
+        .app
+        .post(
+            &format!("/v1/projects/{other_project}/runs"),
+            json!({"suiteId": other_suite, "targetId": other_target}),
+            Auth::Cookie(&other_cookie),
+        )
+        .await;
+    let other_run_id = id_of(&other_run.json(), "/id");
+
+    let reads: Vec<String> = vec![
+        format!("/v1/projects/{0}/runs/{run_id}", setup.project_id),
+        format!("/v1/projects/{0}/runs/{run_id}/trials", setup.project_id),
+        format!("/v1/projects/{0}/runs/{run_id}/compare", setup.project_id),
+        format!(
+            "/v1/projects/{0}/runs/{run_id}/report.html",
+            setup.project_id
+        ),
+        format!("/v1/projects/{0}/runs/{run_id}/junit.xml", setup.project_id),
+    ];
+    for path in reads {
+        let reply = setup.app.get(&path, Auth::Cookie(&other_cookie)).await;
+        assert_eq!(
+            reply.status,
+            StatusCode::NOT_FOUND,
+            "{path}: {}",
+            reply.body
+        );
+        assert_eq!(reply.code(), "not_found");
+    }
+
+    // Mutations on another tenant's run are 404 too, not 403.
+    for (path, body) in [
+        (
+            format!("/v1/projects/{0}/runs/{run_id}/cancel", setup.project_id),
+            json!({}),
+        ),
+        (
+            format!("/v1/projects/{0}/gate", setup.project_id),
+            json!({"runId": run_id}),
+        ),
+    ] {
+        let reply = setup
+            .app
+            .post(&path, body, Auth::Cookie(&other_cookie))
+            .await;
+        assert_eq!(
+            reply.status,
+            StatusCode::NOT_FOUND,
+            "{path}: {}",
+            reply.body
+        );
+        assert_eq!(reply.code(), "not_found");
+    }
+
+    // The other tenant's run is invisible through this project too.
+    let hidden = setup
+        .app
+        .get(
+            &format!("/v1/projects/{}/runs/{other_run_id}", setup.project_id),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(hidden.status, StatusCode::NOT_FOUND);
+
+    setup.app.shutdown().await;
+}
