@@ -80,6 +80,13 @@ impl AppError {
         }
     }
 
+    /// Facts a client needs beside the code, such as the lines a bad import row is on.
+    #[must_use]
+    pub fn details(mut self, details: serde_json::Value) -> Self {
+        self.api = self.api.details(details);
+        self
+    }
+
     #[must_use]
     pub const fn not_found() -> Self {
         Self::new(ErrorCode::NotFound)
