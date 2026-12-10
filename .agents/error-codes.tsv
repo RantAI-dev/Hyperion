@@ -33,3 +33,5 @@ run_not_finished	409	The run has not finished yet. Try again when its status is 
 judge_not_configured	409	This suite needs a judge. Configure a judge for the project first.
 redteam_not_confirmed	403	Red-team scans are not enabled for this target. An admin must confirm the target first.
 job_stale	500	The worker running this job stopped responding.
+target_failed	502	The target did not answer successfully.
+annotation_claimed	409	Another reviewer currently holds this annotation item.

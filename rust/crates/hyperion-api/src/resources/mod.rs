@@ -1,0 +1,56 @@
+//! One module per resource group. Each owns its paths and returns a router, so a later slice adds
+//! a file here instead of editing the handlers in another one.
+
+pub mod annotation;
+pub mod api_keys;
+pub mod auth;
+pub mod cases;
+pub mod common;
+pub mod datasets;
+pub mod embed_keys;
+pub mod health;
+pub mod judges;
+pub mod me;
+pub mod members;
+pub mod monitors;
+pub mod orgs;
+pub mod playground;
+pub mod projects;
+pub mod prompt_diff;
+pub mod prompts;
+pub mod provisioning;
+pub mod secrets;
+pub mod suites;
+pub mod target_versions;
+pub mod targets;
+pub mod webhooks;
+
+use axum::Router;
+
+use crate::state::AppState;
+
+/// Every `/v1` route in this slice, merged. The static and fallback routes live in `server`.
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .merge(health::routes())
+        .merge(auth::routes())
+        .merge(me::routes())
+        .merge(orgs::routes())
+        .merge(members::routes())
+        .merge(projects::routes())
+        .merge(api_keys::routes())
+        .merge(secrets::routes())
+        .merge(embed_keys::routes())
+        .merge(provisioning::routes())
+        .merge(targets::routes())
+        .merge(target_versions::routes())
+        .merge(suites::routes())
+        .merge(cases::routes())
+        .merge(datasets::routes())
+        .merge(prompts::routes())
+        .merge(judges::routes())
+        .merge(annotation::routes())
+        .merge(monitors::routes())
+        .merge(webhooks::routes())
+        .merge(playground::routes())
+}

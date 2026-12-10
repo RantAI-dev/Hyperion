@@ -21,6 +21,8 @@ export const ERROR_CODES = {
   judge_not_configured: { status: 409, message: "This suite needs a judge. Configure a judge for the project first." },
   redteam_not_confirmed: { status: 403, message: "Red-team scans are not enabled for this target. An admin must confirm the target first." },
   job_stale: { status: 500, message: "The worker running this job stopped responding." },
+  target_failed: { status: 502, message: "The target did not answer successfully." },
+  annotation_claimed: { status: 409, message: "Another reviewer currently holds this annotation item." },
 } as const;
 
 export type ErrorCode = keyof typeof ERROR_CODES;

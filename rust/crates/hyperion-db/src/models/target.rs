@@ -17,7 +17,9 @@ pub struct Target {
     pub config: Value,
     pub is_redteam_allowed: bool,
     pub is_archived: bool,
+    #[serde(serialize_with = "crate::time::serialize")]
     pub created_at: DateTime<Utc>,
+    #[serde(serialize_with = "crate::time::serialize")]
     pub updated_at: DateTime<Utc>,
 }
 
@@ -37,7 +39,10 @@ pub struct TargetVersion {
     pub change_kinds: Vec<String>,
     pub config_override: Value,
     pub metadata: Value,
+    #[serde(serialize_with = "crate::time::serialize")]
     pub published_at: DateTime<Utc>,
+    #[serde(serialize_with = "crate::time::serialize")]
     pub created_at: DateTime<Utc>,
+    #[serde(serialize_with = "crate::time::serialize")]
     pub updated_at: DateTime<Utc>,
 }

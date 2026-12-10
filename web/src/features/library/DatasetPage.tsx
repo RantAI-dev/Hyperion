@@ -1,14 +1,15 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useParams } from "@tanstack/react-router";
 import { useRef, useState } from "react";
 import { useTopbar } from "../../app/Shell";
 import { Dialog } from "../../components/Dialog";
 import { Empty, ErrorCallout, SkeletonRows } from "../../components/Feedback";
 import { Field } from "../../components/Field";
+import { LoadMore } from "../../components/LoadMore";
 import { PageHead } from "../../components/Page";
 import { useToast } from "../../components/Toast";
 import { api } from "../../lib/api";
-import { truncate } from "../../lib/format";
+import { count, truncate } from "../../lib/format";
 import { useProjectId } from "../../lib/hooks";
 import type { Assertion, DatasetDetail, DatasetItem, Suite } from "../../lib/types";
 import { AssertionEditor } from "../suites";
@@ -27,14 +28,16 @@ export function DatasetPage() {
   const file = useRef<HTMLInputElement>(null);
   const [isConverting, setConverting] = useState(false);
   const path = `/v1/projects/${projectId}/datasets/${datasetId}`;
-  const dataset = useQuery({
+  // The detail endpoint pages its items: each page repeats the dataset and carries 500 items.
+  const dataset = useInfiniteQuery({
     queryKey: ["dataset", datasetId],
-    queryFn: () => api.get<DatasetDetail>(path),
+    queryFn: ({ pageParam }) =>
+      api.get<DatasetDetail>(path, pageParam ? { cursor: pageParam } : undefined),
+    initialPageParam: null as string | null,
+    getNextPageParam: (last) => last.nextCursor,
   });
-  useTopbar([
-    { label: "Datasets", to: `${base}/datasets` },
-    { label: dataset.data?.name ?? "Dataset" },
-  ]);
+  const first = dataset.data?.pages[0];
+  useTopbar([{ label: "Datasets", to: `${base}/datasets` }, { label: first?.name ?? "Dataset" }]);
   const refresh = () => {
     client.invalidateQueries({ queryKey: ["dataset", datasetId] });
     client.invalidateQueries({ queryKey: ["datasets", projectId] });
@@ -64,12 +67,16 @@ export function DatasetPage() {
   if (dataset.isPending) return <SkeletonRows rows={8} />;
   if (dataset.isError)
     return <ErrorCallout error={dataset.error} retry={() => dataset.refetch()} />;
-  const d = dataset.data;
+  const pages = dataset.data.pages;
+  const d = pages[0];
+  if (!d) return null;
+  const items = pages.flatMap((p) => p.items);
+  const total = d.itemCount ?? items.length;
   return (
     <>
       <PageHead
         title={d.name}
-        description={`${d.items.length} items, version ${d.version}. ${d.description}`}
+        description={`${count(total)} ${total === 1 ? "item" : "items"}, version ${d.version}. ${d.description}`}
         actions={
           <>
             <input
@@ -99,7 +106,7 @@ export function DatasetPage() {
             <button
               type="button"
               className="btn btn-primary"
-              disabled={d.items.length === 0}
+              disabled={total === 0}
               onClick={() => setConverting(true)}
             >
               Add to a suite
@@ -109,7 +116,7 @@ export function DatasetPage() {
       />
       {upload.error ? <ErrorCallout error={upload.error} /> : null}
       {remove.error ? <ErrorCallout error={remove.error} /> : null}
-      {d.items.length === 0 ? (
+      {total === 0 ? (
         <Empty title="This dataset is empty">
           Import a JSONL file with one <code>{'{"input": …, "expected": …}'}</code> object per line,
           or a CSV with <code>input</code> and <code>expected</code> columns.
@@ -127,7 +134,7 @@ export function DatasetPage() {
               </tr>
             </thead>
             <tbody>
-              {d.items.map((item) => (
+              {items.map((item) => (
                 <tr key={item.id}>
                   <td>{truncate(inputText(item), 160)}</td>
                   <td className="muted">
@@ -147,10 +154,20 @@ export function DatasetPage() {
               ))}
             </tbody>
           </table>
+          <LoadMore
+            hasNext={dataset.hasNextPage}
+            isLoading={dataset.isFetchingNextPage}
+            onClick={() => dataset.fetchNextPage()}
+          />
         </div>
       )}
       {isConverting ? (
-        <ToSuiteDialog projectId={projectId} dataset={d} onClose={() => setConverting(false)} />
+        <ToSuiteDialog
+          projectId={projectId}
+          dataset={d}
+          total={total}
+          onClose={() => setConverting(false)}
+        />
       ) : null}
     </>
   );
@@ -159,10 +176,12 @@ export function DatasetPage() {
 function ToSuiteDialog({
   projectId,
   dataset,
+  total,
   onClose,
 }: {
   projectId: string;
   dataset: DatasetDetail;
+  total: number;
   onClose: () => void;
 }) {
   const navigate = useNavigate();
@@ -184,7 +203,7 @@ function ToSuiteDialog({
     <Dialog
       open
       onClose={onClose}
-      title={`Add ${dataset.items.length} items to a suite`}
+      title={`Add ${count(total)} ${total === 1 ? "item" : "items"} to a suite`}
       footer={
         <>
           <button type="button" className="btn btn-ghost" onClick={onClose}>

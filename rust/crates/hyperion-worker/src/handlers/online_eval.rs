@@ -11,7 +11,8 @@ use hyperion_core::{
     CaseInput, CaseSpec, MetricFamily, MicroUsd, RuleContext, Score, ScoreSource, TargetOutput,
     evaluate_rule,
 };
-use hyperion_db::models::monitor::{Judge, OnlineEvaluator};
+use hyperion_db::models::library::Judge;
+use hyperion_db::models::monitor::OnlineEvaluator;
 use hyperion_db::models::ops::ClaimedJob;
 use hyperion_db::models::trace::Trace;
 use hyperion_db::repo::{judges, online_evaluators, scores, traces};

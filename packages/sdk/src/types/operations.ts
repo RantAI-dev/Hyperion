@@ -122,8 +122,25 @@ export interface DatasetItem {
   createdAt: Instant;
 }
 
+/** A dataset with one page of its items (500 at most); `nextCursor` fetches the next page. */
 export interface DatasetDetail extends Dataset {
   items: DatasetItem[];
+  nextCursor: string | null;
+}
+
+/** One answer a person scored, used to measure how often a judge agrees with people. */
+export interface JudgeCalibrationItem {
+  id: Id;
+  judgeId: Id;
+  assertion: Record<string, unknown>;
+  input: string;
+  output: string;
+  context: string[];
+  expected: string | null;
+  humanValue: number;
+  judgeValue: number | null;
+  judgeReason: string | null;
+  createdAt: Instant;
 }
 
 export interface PromptVersion {

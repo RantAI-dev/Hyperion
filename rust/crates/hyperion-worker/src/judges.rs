@@ -1,7 +1,7 @@
 //! Building the judge a handler needs from its stored row.
 use std::sync::Arc;
 
-use hyperion_db::models::monitor::Judge;
+use hyperion_db::models::library::Judge;
 use hyperion_providers::{
     ChatModel, ChatModelConfig, EgressPolicy, LlmJudge, PriceTable, build_client,
 };

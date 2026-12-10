@@ -9,7 +9,7 @@
 
 mod support;
 
-use hyperion_db::models::monitor::{CalibrationItem, Judge};
+use hyperion_db::models::library::{CalibrationItem, Judge};
 use hyperion_db::models::run::ScoreRecord;
 use support::Fixture;
 use uuid::Uuid;

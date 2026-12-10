@@ -166,13 +166,14 @@ async fn users_sessions_and_org_memberships() {
     // Provisioning by external id updates the same org the second time.
     {
         let mut tx = db.system().await.unwrap();
-        let (created, is_new) = orgs::upsert_by_external_id(&mut tx, "ext-new", "New", "new")
+        let (created, is_new) = orgs::upsert_by_external_id(&mut tx, None, "ext-new", "New", "new")
             .await
             .unwrap();
         assert!(is_new);
-        let (updated, is_new) = orgs::upsert_by_external_id(&mut tx, "ext-new", "New name", "new")
-            .await
-            .unwrap();
+        let (updated, is_new) =
+            orgs::upsert_by_external_id(&mut tx, None, "ext-new", "New name", "new")
+                .await
+                .unwrap();
         assert!(!is_new);
         assert_eq!(updated.id, created.id);
         assert_eq!(updated.name, "New name");

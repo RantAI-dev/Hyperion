@@ -292,3 +292,28 @@ pub async fn latest_for_target(
     .await?;
     Ok(run)
 }
+
+/// The runs of one target version, newest first: one point per suite on the version chart.
+///
+/// # Errors
+/// A driver error.
+pub async fn list_for_version(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    project_id: Uuid,
+    target_version_id: Uuid,
+    limit: i64,
+) -> Result<Vec<Run>, DbError> {
+    let runs = sqlx::query_as::<_, Run>(
+        "select * from runs
+         where org_id = $1 and project_id = $2 and target_version_id = $3
+         order by created_at desc, id desc limit $4",
+    )
+    .bind(org_id)
+    .bind(project_id)
+    .bind(target_version_id)
+    .bind(limit)
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(runs)
+}

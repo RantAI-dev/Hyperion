@@ -2,7 +2,7 @@
 //! human labels.
 use chrono::{SecondsFormat, Utc};
 use hyperion_core::TargetOutput;
-use hyperion_db::models::monitor::CalibrationItem;
+use hyperion_db::models::library::CalibrationItem;
 use hyperion_db::models::ops::ClaimedJob;
 use hyperion_db::repo::judges;
 use hyperion_providers::JudgeRequest;

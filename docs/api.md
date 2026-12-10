@@ -20,7 +20,7 @@ project (or its org) with the scope, or an embed token whose `project` claim mat
 gets `403 permission_denied`.
 
 Embed token claims: `{ "iss": "<embedKeyId>", "org": "<orgId>", "project": "<projectId>",
-"target": "<targetId>" | null, "views": ["agent_quality", "run_diff", "trace", "case_editor"],
+"target": "<targetId>" | null, "views": ["agent_quality", "run_diff", "trace"],
 "permissions": ["read"] | ["read", "write_cases", "feedback"], "sub": "<host user id>", "iat", "exp" }`;
 `exp - iat ≤ 3600`. With `target` set, every target-scoped list is filtered to it and other targets are `404`.
 
@@ -72,7 +72,7 @@ Embed token claims: `{ "iss": "<embedKeyId>", "org": "<orgId>", "project": "<pro
   `VersionQuality {version: TargetVersion, runs: [{runId, suiteId, suiteKey, status, passRate, ciLow, ciHigh,
   costMicroUsd, latencyP95Ms, regressed, improved, gateIsPassed}]}`.
 - Target: `{id, projectId, key, name, description, kind, config, isRedteamAllowed, isArchived, createdAt, updatedAt,
-  latestVersion: TargetVersion|null}` — `config` never contains secret values (only `{{ secrets.NAME }}` references).
+  latestVersion: TargetVersion|null}` — `config` never contains secret values: a credential field holds only `{{ secrets.NAME }}` references (optionally after `Bearer`, `Basic`, `Token` or `ApiKey`) or a `…Secret` key naming the secret, e.g. `apiKeySecret: OPENAI_KEY`; anything else there is `400 invalid_request`.
 - TargetVersion: `{id, targetId, version, label, model, promptRevisions, toolSet, kbSnapshotHash, changeKinds, metadata, publishedAt}`.
 
 ## Suites and cases
@@ -143,27 +143,56 @@ Embed token claims: `{ "iss": "<embedKeyId>", "org": "<orgId>", "project": "<pro
 - Datasets: `GET/POST …/datasets`, `GET …/datasets/{id}` (`version`), `POST …/datasets/{id}/items` (array),
   `DELETE …/datasets/{id}/items/{itemId}`, `POST …/datasets/{id}/import` (JSONL or CSV body), `GET …/datasets/{id}/export.jsonl`,
   `POST …/datasets/{id}/to-suite` `{suiteId, assert}`.
+  `GET …/export.jsonl` streams newline-delimited items in keyset chunks of 1,000, each read in its own short
+  transaction, in insertion order. `to-suite` writes into the suite with exactly the check `POST …/suites/{id}/cases`
+  applies: the suite must belong to the caller's org (an org-level suite included) and carry `write`; anything else
+  is `404 not_found` (another tenant or project) or `403 permission_denied` (a known caller without the role).
+- Import bodies: `application/x-ndjson` (one JSON object per line) or `text/csv` (one header row). `input` is
+  required; an absent or empty `context` cell is `[]`, an absent or empty `metadata` cell is `{}`, and a present
+  cell must have its JSON shape (`context` also accepts a `|`-separated list). Unknown JSONL keys are ignored, so an
+  exported line imports back; a leading U+FEFF is ignored in both formats. A bad body inserts nothing and is
+  `400 invalid_request`: `error.errors[]` has one entry per bad row with `field: "line N"`, and
+  `error.details.errors` is `[{line, message}]`.
 - Prompts: `GET/POST …/prompts`, `GET …/prompts/{key}` (`label` or `version`), `POST …/prompts/{id}/versions`,
-  `PUT …/prompts/{id}/labels/{label}` `{version}`, `GET …/prompts/{id}/diff?from=&to=`.
+  `PUT …/prompts/{id}/labels/{label}` `{version}`, `GET …/prompts/{id}/diff?from=&to=`. A label or version that does
+  not exist is `404 not_found`, as is a `from` or `to` the prompt has no version for.
 - Judges: `GET/POST …/judges`, `PATCH …/judges/{id}`, `GET/POST …/judges/{id}/calibration-items`,
   `POST …/judges/{id}/calibrate` → `202` (re-scores items, updates `agreement`).
 - Annotation: `GET/POST …/annotation-queues`, `GET …/annotation-queues/{id}/next` (claims the next pending item),
-  `POST …/annotation-items/{id}/labels` `{values, comment}`, `POST …/annotation-items/{id}/skip`.
+  `POST …/annotation-items/{id}/labels` `{values, comment}`, `POST …/annotation-items/{id}/skip`. A label is checked
+  against the queue's rubric: every rubric key is required, `binary` takes `true`/`false`, `scale` a number in the
+  question's `min`–`max` (1–5 when it names neither), `categorical` one of its `options`, and a key the rubric does
+  not define is `400 invalid_request`. A label from a reviewer whose claim expired or was taken is
+  `409 annotation_claimed`, and the item stays open.
 - Monitors: `GET/POST …/slos`, `PATCH/DELETE …/slos/{id}`, `GET …/alerts`, `GET/POST …/webhooks`, `DELETE …/webhooks/{id}`,
   `POST …/webhooks/{id}/test`.
   SLO body `{name, targetId?, indicator, comparator: "gte"|"lte", objective, windowMinutes, isEnabled}`. Indicators, computed
   over production traces of the window: `error_rate`, `negative_feedback_rate`, `latency_p95_ms`, `cost_per_trace_micro_usd`,
-  `online_pass_rate` (share of online-evaluator scores that passed), `online_metric:<metric>` (mean of one score).
+  `online_pass_rate` (share of online-evaluator scores that passed), `online_metric:<metric>` (mean of one score, where
+  `<metric>` matches `^[a-z0-9][a-z0-9_.:-]{0,63}$`). `PATCH …/slos/{id}` keeps the target when `targetId` is absent and
+  clears it with `"targetId": null`.
   A window with no data sets the SLO's state to `no_data` and does not resolve a firing alert; only `ok` resolves one.
   `GET …/alerts` (`state`) paged, newest first, each with `slo: {id, name}`. Webhook body `{url, eventTypes, isEnabled}`;
   `POST …/webhooks` returns `201 {webhook, secret}` (signing secret shown once).
+  A webhook `url` must be https (`http://` only with `HYPERION_ALLOW_INSECURE_WEBHOOKS=true`) and public: loopback,
+  private, link-local, CGNAT, unique-local, multicast, unspecified and cloud metadata addresses, and the names
+  `localhost`, `*.localhost`, `*.local`, `*.internal` and `metadata.google.internal`, are `400 invalid_request`
+  unless `HYPERION_ALLOW_PRIVATE_NETWORKS=true`. A judge's `config.baseUrl` takes the same rule on create and update.
+  The worker resolves a webhook's host again at delivery, so a name that rebinds to one of those addresses after this
+  check is still refused.
 - Shapes: DatasetItem `{id, input, expected, context, metadata, sourceTraceId, createdAt}`; `GET …/datasets/{id}` returns
-  Dataset with `items` (first 500; `?cursor=` for more). PromptVersion `{id, version, template, model, params, note, createdAt}`;
+  Dataset with `items` (first 500) and `nextCursor` (`?cursor=` for the next 500). PromptVersion `{id, version, template, model, params, note, createdAt}`;
   `GET …/prompts/{key}` returns Prompt with `versions` newest first and `labels: {name: version}`. AnnotationItem
   `{id, queueId, traceId, trialId, input, output, expected, reason, createdAt}`; `…/next` returns `204` when the queue is empty.
   Judge body `{key, name, provider: "openai"|"anthropic", model, config: {apiKeySecret?, baseUrl?, temperature?}, isDefault}`.
 - Playground: `POST …/playground/run` `{targetId | targetConfig, messages, vars}` → `200 TargetOutput` (not stored),
-  `POST …/traces/{traceId}/replay` `{targetVersionId}` → `200 TargetOutput`.
+  `POST …/traces/{traceId}/replay` `{targetVersionId}` → `200 TargetOutput`. A stored `targetId` needs `write`; an
+  ad-hoc `targetConfig` needs `admin` (`403 permission_denied`), because it can point the project's secrets at any
+  address. A config that carries a secret value instead of a `{{ secrets.NAME }}` reference is `400 invalid_request`,
+  and only the secrets the config references are decrypted. Each project may make 60 calls a minute across both routes
+  (`429 rate_limited` with `Retry-After`). The adapter gives up after 25 s, inside the server's 30 s request bound, and
+  answers `504 timeout`. Every call writes an audit event with the actor, the target (`targetId` or `ad hoc`) and the
+  URL's host, never the request or the answer.
 
 ## Provisioning (host platforms)
 
@@ -200,10 +229,12 @@ Server rules for embed-token requests:
   `Access-Control-Allow-Headers: Authorization, Content-Type`, `Access-Control-Allow-Methods: GET, POST`,
   `Vary: Origin`, and never `Allow-Credentials` (embed requests carry no cookie). When the embed key has
   `allowedOrigins` (`POST …/embed-keys` `{name, allowedOrigins?: string[]}`), a request whose `Origin` is not
-  listed is `403 permission_denied`.
-- A route is allowed only if the token's `views` include the view in the table above and its method is
-  covered by `permissions` (`read` for GET; `feedback` for `POST …/feedback`; `write_cases` for
-  `POST …/traces/{traceId}/cases`). Anything else is `403 permission_denied`.
+  listed, is `null`, or is missing is `403 permission_denied`. An `iat` more than 30 s in the future is refused.
+- A route is allowed only if it is in the table above and the token's `views` include its view, and its
+  method is covered by `permissions` (`read` for GET; `feedback` for `POST …/feedback`; `write_cases` for
+  `POST …/traces/{traceId}/cases`). A route that is not in the table serves no embed view, so an embed
+  token gets `403 permission_denied` on it; every dataset, prompt, judge, annotation, SLO, alert and
+  webhook route under `/v1/projects/{p}` is one of those.
 - Feedback posted with an embed token takes `externalUserId` from the token's `sub`; a body value is ignored.
 
 ## Overview

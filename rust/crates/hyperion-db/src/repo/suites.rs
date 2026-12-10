@@ -174,6 +174,50 @@ pub async fn by_key(
     Ok(suite)
 }
 
+/// How many live cases a suite has, platform cases included.
+///
+/// # Errors
+/// A driver error.
+pub async fn case_count(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    suite_id: Uuid,
+) -> Result<i64, DbError> {
+    let count = sqlx::query_scalar::<_, i64>(
+        "select count(*) from cases
+         where suite_id = $2 and (org_id = $1 or org_id is null) and not is_archived",
+    )
+    .bind(org_id)
+    .bind(suite_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(count)
+}
+
+/// Points a tenant suite at a parent (or clears it) and bumps its revision.
+///
+/// # Errors
+/// `DbError::NotFound` when the suite is not the tenant's; a foreign key violation when the parent
+/// is not visible to this tenant.
+pub async fn set_parent(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    id: Uuid,
+    parent_suite_id: Option<Uuid>,
+) -> Result<Suite, DbError> {
+    let suite = sqlx::query_as::<_, Suite>(
+        "update suites set parent_suite_id = $3, revision = revision + 1
+         where org_id = $1 and id = $2 returning *",
+    )
+    .bind(org_id)
+    .bind(id)
+    .bind(parent_suite_id)
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or(DbError::NotFound)?;
+    Ok(suite)
+}
+
 /// One page of the suites the tenant may read: its own plus the inherited platform suites, newest
 /// first.
 ///
@@ -395,6 +439,19 @@ pub async fn to_spec(
         None => Vec::new(),
     };
 
+    let opt_outs = sqlx::query_as::<_, (String, String)>(
+        "select c.key, o.reason
+         from case_opt_outs o join cases c on c.id = o.case_id
+         where o.org_id = $1 and o.suite_id = $2
+         order by c.key",
+    )
+    .bind(org_id)
+    .bind(suite.id)
+    .fetch_all(&mut *conn)
+    .await?
+    .into_iter()
+    .collect::<BTreeMap<String, String>>();
+
     Ok(SuiteSpec {
         version: SUITE_FORMAT_VERSION,
         key: suite.key,
@@ -413,7 +470,7 @@ pub async fn to_spec(
             .iter()
             .filter_map(|name| trigger_from_str(name))
             .collect(),
-        opt_outs: BTreeMap::new(),
+        opt_outs,
         cases: cases.into_iter().map(|case| case.spec.0).collect(),
     })
 }

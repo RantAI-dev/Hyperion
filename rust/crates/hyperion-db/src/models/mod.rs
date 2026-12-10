@@ -2,6 +2,7 @@
 //! columns are never serialized.
 
 pub mod identity;
+pub mod library;
 pub mod monitor;
 pub mod ops;
 pub mod project;

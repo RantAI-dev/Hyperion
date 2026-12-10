@@ -66,7 +66,11 @@ fn a_malformed_cursor_is_invalid() {
     ));
     assert!(matches!(
         PageRequest::clamped(Some(-5), None),
-        Err(DbError::InvalidCursor)
+        Err(DbError::InvalidLimit)
+    ));
+    assert!(matches!(
+        PageRequest::clamped(Some(0), None),
+        Err(DbError::InvalidLimit)
     ));
 }
 

@@ -5,7 +5,7 @@ use uuid::Uuid;
 use crate::error::DbError;
 use crate::models::project::{EmbedKey, EmbedKeyLookup};
 
-/// Stores an embed key; the caller encrypts the secret before it gets here.
+/// Stores an embed key every site may use; the caller encrypts the secret before it gets here.
 ///
 /// # Errors
 /// A driver error.
@@ -15,16 +15,49 @@ pub async fn create(
     name: &str,
     secret_ciphertext: &[u8],
 ) -> Result<EmbedKey, DbError> {
+    create_with_origins(conn, org_id, name, secret_ciphertext, &[]).await
+}
+
+/// Stores an embed key restricted to `allowed_origins`; an empty slice allows any site.
+///
+/// # Errors
+/// A driver error.
+pub async fn create_with_origins(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    name: &str,
+    secret_ciphertext: &[u8],
+    allowed_origins: &[String],
+) -> Result<EmbedKey, DbError> {
     let key = sqlx::query_as::<_, EmbedKey>(
-        "insert into embed_keys (id, org_id, name, secret_ciphertext)
-         values ($1, $2, $3, $4) returning *",
+        "insert into embed_keys (id, org_id, name, secret_ciphertext, allowed_origins)
+         values ($1, $2, $3, $4, $5) returning *",
     )
     .bind(Uuid::now_v7())
     .bind(org_id)
     .bind(name)
     .bind(secret_ciphertext)
+    .bind(allowed_origins)
     .fetch_one(&mut *conn)
     .await?;
+    Ok(key)
+}
+
+/// Finds one key of the tenant.
+///
+/// # Errors
+/// A driver error.
+pub async fn get(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    id: Uuid,
+) -> Result<Option<EmbedKey>, DbError> {
+    let key =
+        sqlx::query_as::<_, EmbedKey>("select * from embed_keys where org_id = $1 and id = $2")
+            .bind(org_id)
+            .bind(id)
+            .fetch_optional(&mut *conn)
+            .await?;
     Ok(key)
 }
 

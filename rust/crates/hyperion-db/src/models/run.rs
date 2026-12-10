@@ -30,9 +30,13 @@ pub struct Run {
     pub budget_micro_usd: Option<i64>,
     pub is_redteam: bool,
     pub created_by: Option<Uuid>,
+    #[serde(serialize_with = "crate::time::serialize_option")]
     pub started_at: Option<DateTime<Utc>>,
+    #[serde(serialize_with = "crate::time::serialize_option")]
     pub finished_at: Option<DateTime<Utc>>,
+    #[serde(serialize_with = "crate::time::serialize")]
     pub created_at: DateTime<Utc>,
+    #[serde(serialize_with = "crate::time::serialize")]
     pub updated_at: DateTime<Utc>,
 }
 
@@ -53,7 +57,9 @@ pub struct Trial {
     pub cost_micro_usd: i64,
     pub judge_cost_micro_usd: i64,
     pub trace_id: Option<String>,
+    #[serde(serialize_with = "crate::time::serialize")]
     pub created_at: DateTime<Utc>,
+    #[serde(serialize_with = "crate::time::serialize")]
     pub updated_at: DateTime<Utc>,
 }
 
@@ -77,7 +83,9 @@ pub struct ScoreRecord {
     pub online_evaluator_id: Option<Uuid>,
     /// What the judge call cost, in micro-USD; 0 for a rule or a human.
     pub cost_micro_usd: i64,
+    #[serde(serialize_with = "crate::time::serialize")]
     pub created_at: DateTime<Utc>,
+    #[serde(serialize_with = "crate::time::serialize")]
     pub updated_at: DateTime<Utc>,
 }
 
