@@ -5,16 +5,11 @@ import { ErrorCallout } from "../../components/Feedback";
 import { Field } from "../../components/Field";
 import { useToast } from "../../components/Toast";
 import { ApiError, api } from "../../lib/api";
+import { span } from "../../lib/format";
 import type { Slo, Target } from "../../lib/types";
 import { INDICATORS, indicatorOf } from "./indicators";
 
-const WINDOWS: [number, string][] = [
-  [15, "15 minutes"],
-  [60, "1 hour"],
-  [360, "6 hours"],
-  [1440, "1 day"],
-  [10080, "7 days"],
-];
+const WINDOWS = [15, 60, 360, 1440, 10080];
 
 export function SloDialog({
   projectId,
@@ -163,9 +158,9 @@ export function SloDialog({
                 value={windowMinutes}
                 onChange={(e) => setWindowMinutes(Number(e.target.value))}
               >
-                {WINDOWS.map(([m, label]) => (
+                {WINDOWS.map((m) => (
                   <option key={m} value={m}>
-                    {label}
+                    {span(m)}
                   </option>
                 ))}
               </select>

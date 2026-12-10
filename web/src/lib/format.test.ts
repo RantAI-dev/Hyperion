@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ago, direction, ms, pct, pp, usd } from "./format";
+import { ago, direction, ms, pct, pp, span, usd } from "./format";
 
 describe("format", () => {
   test("percentages and point deltas", () => {
@@ -34,5 +34,15 @@ describe("format", () => {
     const now = Date.parse("2026-12-10T12:00:00.000Z");
     expect(ago("2026-12-10T11:59:50.000Z", now)).toBe("just now");
     expect(ago("2026-12-10T11:00:00.000Z", now)).toBe("1 hour ago");
+  });
+
+  test("window spans use the largest whole unit", () => {
+    expect(span(1)).toBe("1 minute");
+    expect(span(15)).toBe("15 minutes");
+    expect(span(60)).toBe("1 hour");
+    expect(span(90)).toBe("90 minutes");
+    expect(span(1440)).toBe("1 day");
+    expect(span(10080)).toBe("7 days");
+    expect(span(0)).toBe("0 minutes");
   });
 });

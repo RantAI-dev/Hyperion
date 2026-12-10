@@ -22,7 +22,7 @@ import {
 import { createContext, type ReactNode, useContext, useEffect, useMemo, useState } from "react";
 import { Logo } from "../components/Logo";
 import { api } from "../lib/api";
-import { meKey, rememberProject, useMe, useOrgProjects } from "../lib/session";
+import { meKey, rememberProject, useMe, useProjectsOfOrgs } from "../lib/session";
 
 export interface Crumb {
   label: string;
@@ -168,6 +168,10 @@ function ProjectSwitcher({
   orgs: { org: { id: string; name: string } }[];
 }) {
   const navigate = useNavigate();
+  // The queries live here, not in per-org children, so the select re-renders when options arrive
+  // and React re-applies its value; otherwise the browser falls back to the last option.
+  const projects = useProjectsOfOrgs(orgs.map(({ org }) => org.id));
+  const isKnown = projects.some((q) => q.data?.data.some((p) => p.id === projectId));
   return (
     <div className="rail-scope">
       <label className="visually-hidden" htmlFor="project-switcher">
@@ -181,25 +185,23 @@ function ProjectSwitcher({
           else navigate({ to: `/p/${e.target.value}` });
         }}
       >
-        {orgs.map(({ org }) => (
-          <OrgProjects key={org.id} orgId={org.id} orgName={org.name} />
+        {projectId && !isKnown ? (
+          <option value={projectId} disabled>
+            Loading projects…
+          </option>
+        ) : null}
+        {orgs.map(({ org }, i) => (
+          <optgroup key={org.id} label={org.name}>
+            {(projects[i]?.data?.data ?? []).map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </optgroup>
         ))}
         <option value="__new">New organisation or project…</option>
       </select>
     </div>
-  );
-}
-
-function OrgProjects({ orgId, orgName }: { orgId: string; orgName: string }) {
-  const projects = useOrgProjects(orgId);
-  return (
-    <optgroup label={orgName}>
-      {(projects.data?.data ?? []).map((p) => (
-        <option key={p.id} value={p.id}>
-          {p.name}
-        </option>
-      ))}
-    </optgroup>
   );
 }
 
