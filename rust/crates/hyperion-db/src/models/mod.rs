@@ -1,6 +1,7 @@
 //! Row structs, one module per area. Every type that crosses the wire is `camelCase`; secret
 //! columns are never serialized.
 
+pub mod guard;
 pub mod identity;
 pub mod library;
 pub mod monitor;
