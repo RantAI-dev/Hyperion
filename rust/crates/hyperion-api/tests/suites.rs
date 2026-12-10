@@ -1,0 +1,284 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    reason = "tests"
+)]
+//! Suites as code, resolved inheritance with opt-outs, and cursor pagination.
+mod common;
+
+use axum::http::{Method, StatusCode};
+use common::{Auth, TestApp};
+use hyperion_core::suite::{CaseInput, CaseSpec, SuiteSpec};
+use hyperion_core::{CasePolicy, SuiteDefaults};
+use serde_json::json;
+
+fn case(key: &str) -> CaseSpec {
+    CaseSpec {
+        key: key.to_owned(),
+        description: None,
+        input: CaseInput::Text(format!("hello from {key}")),
+        vars: Default::default(),
+        expected: None,
+        context: Vec::new(),
+        assert: Vec::new(),
+        tags: Vec::new(),
+        policy: CasePolicy::Default,
+        trials: None,
+        source_trace_id: None,
+    }
+}
+
+fn spec(key: &str, cases: Vec<CaseSpec>) -> SuiteSpec {
+    SuiteSpec {
+        version: 1,
+        key: key.to_owned(),
+        name: key.to_owned(),
+        description: None,
+        extends: Vec::new(),
+        target: None,
+        judge: None,
+        defaults: SuiteDefaults::default(),
+        triggers: Vec::new(),
+        opt_outs: Default::default(),
+        cases,
+    }
+}
+
+#[tokio::test]
+async fn suite_source_round_trips_and_a_repeat_is_a_no_op() {
+    let app = TestApp::new().await;
+    let (cookie, signup) = app.signup("owner@example.com", "Acme").await;
+    let org_id = common::id_of(&signup, "/org/id");
+    let project_id = app.create_project(&cookie, &org_id, "Support").await;
+    let target_id = app.create_target(&cookie, &project_id, "support-bot").await;
+    app.create_suite(
+        &cookie,
+        &project_id,
+        "support-bot",
+        "agent",
+        Some(&target_id),
+        &["publish", "manual"],
+        None,
+    )
+    .await;
+
+    let suites = app
+        .get(
+            &format!("/v1/projects/{project_id}/suites"),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    let suite_id = common::id_of(&suites.json(), "/data/0/id");
+    let source = app
+        .get(
+            &format!("/v1/projects/{project_id}/suites/{suite_id}/source"),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(source.status, StatusCode::OK, "{}", source.body);
+    assert!(
+        source
+            .header(axum::http::header::CONTENT_TYPE)
+            .unwrap()
+            .contains("yaml")
+    );
+    let parsed = SuiteSpec::from_yaml(&source.body).unwrap();
+    assert_eq!(parsed.key, "support-bot");
+    assert!(parsed.cases.is_empty());
+
+    let pushed = spec("support-bot", vec![case("refund"), case("greeting")]);
+    let body = serde_json::to_string(&pushed).unwrap();
+    let path = format!(
+        "/v1/projects/{project_id}/suites/by-key/support-bot/source?level=agent&targetKey=support-bot"
+    );
+
+    let first = app
+        .send_raw(
+            Method::PUT,
+            &path,
+            Some(body.clone()),
+            Auth::Cookie(&cookie),
+            true,
+        )
+        .await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.body);
+    assert_eq!(first.json()["isChanged"], true);
+    assert_eq!(first.json()["suite"]["caseCount"], 2);
+
+    let again = app
+        .send_raw(Method::PUT, &path, Some(body), Auth::Cookie(&cookie), true)
+        .await;
+    assert_eq!(again.status, StatusCode::OK, "{}", again.body);
+    assert_eq!(again.json()["isChanged"], false);
+
+    let suite_id = common::id_of(&again.json(), "/suite/id");
+    let source = app
+        .get(
+            &format!("/v1/projects/{project_id}/suites/{suite_id}/source"),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(source.status, StatusCode::OK);
+    let parsed = SuiteSpec::from_yaml(&source.body).unwrap();
+    assert_eq!(parsed.cases.len(), 2);
+    assert_eq!(parsed.cases[0].key, "refund");
+
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn resolved_origins_carry_platform_org_and_agent_cases_and_opt_outs() {
+    let app = TestApp::new().await;
+    let (cookie, signup) = app.signup("owner@example.com", "Acme").await;
+    let org_id = common::id_of(&signup, "/org/id");
+    let project_id = app.create_project(&cookie, &org_id, "Support").await;
+    let target_id = app.create_target(&cookie, &project_id, "support-bot").await;
+
+    let (platform, _) = hyperion_db::repo::suites::upsert_platform_from_spec(
+        &app.db.db,
+        &spec("platform", vec![case("platform-case")]),
+    )
+    .await
+    .unwrap();
+
+    let org_suite = app
+        .create_suite(
+            &cookie,
+            &project_id,
+            "org-suite",
+            "org",
+            None,
+            &["publish"],
+            Some(&platform.id.to_string()),
+        )
+        .await;
+    let case_reply = app
+        .post(
+            &format!("/v1/projects/{project_id}/suites/{org_suite}/cases"),
+            json!({"spec": {"key": "org-case", "input": "hello"}}),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(
+        case_reply.status,
+        StatusCode::CREATED,
+        "{}",
+        case_reply.body
+    );
+    let org_case_id = common::id_of(&case_reply.json(), "/id");
+
+    let agent_suite = app
+        .create_suite(
+            &cookie,
+            &project_id,
+            "agent-suite",
+            "agent",
+            Some(&target_id),
+            &["publish"],
+            Some(&org_suite),
+        )
+        .await;
+    let own = app
+        .post(
+            &format!("/v1/projects/{project_id}/suites/{agent_suite}/cases"),
+            json!({"spec": {"key": "agent-case", "input": "hello"}}),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(own.status, StatusCode::CREATED, "{}", own.body);
+
+    let opt_out = app
+        .post(
+            &format!("/v1/projects/{project_id}/suites/{agent_suite}/opt-outs"),
+            json!({"caseId": org_case_id, "reason": "covered by the agent suite"}),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(opt_out.status, StatusCode::CREATED, "{}", opt_out.body);
+
+    let resolved = app
+        .get(
+            &format!("/v1/projects/{project_id}/suites/{agent_suite}/resolved"),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(resolved.status, StatusCode::OK, "{}", resolved.body);
+    let body = resolved.json();
+    let origins = body["origins"].as_array().unwrap();
+    let keys: Vec<&str> = origins
+        .iter()
+        .map(|o| o["caseKey"].as_str().unwrap())
+        .collect();
+    assert_eq!(keys, vec!["platform-case", "org-case", "agent-case"]);
+    assert_eq!(origins[0]["level"], "platform");
+    assert_eq!(origins[1]["level"], "org");
+    assert_eq!(origins[2]["level"], "agent");
+    assert_eq!(origins[1]["isOptedOut"], true);
+    assert_eq!(origins[1]["optOutReason"], "covered by the agent suite");
+    assert_eq!(origins[0]["isOptedOut"], false);
+    let spec_cases = body["spec"]["cases"].as_array().unwrap();
+    assert_eq!(spec_cases.len(), 2, "the opted-out case is not in the spec");
+
+    // The parent chain is root first.
+    let detail = app
+        .get(
+            &format!("/v1/projects/{project_id}/suites/{agent_suite}"),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(detail.status, StatusCode::OK);
+    let chain = detail.json()["parentChain"].as_array().unwrap().clone();
+    assert_eq!(chain.len(), 2);
+    assert_eq!(chain[0]["key"], "platform");
+    assert_eq!(chain[1]["key"], "org-suite");
+
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_limit_of_one_walks_every_page() {
+    let app = TestApp::new().await;
+    let (cookie, signup) = app.signup("owner@example.com", "Acme").await;
+    let org_id = common::id_of(&signup, "/org/id");
+    for name in ["One", "Two", "Three"] {
+        app.create_project(&cookie, &org_id, name).await;
+    }
+
+    let mut seen = Vec::new();
+    let mut cursor: Option<String> = None;
+    for _ in 0..5 {
+        let query = match &cursor {
+            Some(cursor) => format!("?limit=1&cursor={cursor}"),
+            None => "?limit=1".to_owned(),
+        };
+        let page = app
+            .get(
+                &format!("/v1/orgs/{org_id}/projects{query}"),
+                Auth::Cookie(&cookie),
+            )
+            .await;
+        assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+        let body = page.json();
+        assert_eq!(body["data"].as_array().unwrap().len(), 1);
+        seen.push(common::id_of(&body, "/data/0/id"));
+        match body["nextCursor"].as_str() {
+            Some(next) => cursor = Some(next.to_owned()),
+            None => break,
+        }
+    }
+    seen.sort();
+    seen.dedup();
+    assert_eq!(seen.len(), 3);
+
+    let negative = app
+        .get(
+            &format!("/v1/orgs/{org_id}/projects?limit=-1"),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(negative.status, StatusCode::BAD_REQUEST);
+    assert_eq!(negative.code(), "invalid_request");
+
+    app.shutdown().await;
+}

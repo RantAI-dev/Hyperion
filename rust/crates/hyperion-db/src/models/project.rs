@@ -52,6 +52,8 @@ pub struct EmbedKey {
     pub id: Uuid,
     pub org_id: Uuid,
     pub name: String,
+    /// Sites allowed to use tokens signed with this key; empty means any site.
+    pub allowed_origins: Vec<String>,
     /// AES-256-GCM `nonce || ciphertext`; never leaves the server.
     #[serde(skip_serializing)]
     pub secret_ciphertext: Vec<u8>,

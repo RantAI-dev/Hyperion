@@ -1,0 +1,243 @@
+//! What a caller may reach. `/v1/orgs/{orgId}` needs membership of that org; `/v1/projects/{id}`
+//! needs membership, an API key for that project or org, or an embed token for it. An id the caller
+//! cannot reach is always `404`, so another tenant's ids look like ids that do not exist.
+
+use axum::extract::{FromRequestParts, RawPathParams};
+use axum::http::request::Parts;
+use hyperion_db::repo::{memberships, orgs, projects};
+use uuid::Uuid;
+
+use crate::auth::{Caller, CallerKind};
+use crate::error::{ApiResult, AppError};
+use crate::state::AppState;
+
+/// The UUID under a named path parameter, whatever else the route carries.
+async fn path_uuid<S: Send + Sync>(parts: &mut Parts, state: &S, name: &str) -> ApiResult<Uuid> {
+    let params = RawPathParams::from_request_parts(parts, state)
+        .await
+        .map_err(|_| AppError::not_found())?;
+    params
+        .iter()
+        .find_map(|(key, value)| (key == name).then(|| Uuid::parse_str(value).ok()).flatten())
+        .ok_or_else(AppError::not_found)
+}
+
+/// How much of a resource a caller needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Need {
+    Read,
+    Write,
+    Admin,
+}
+
+fn role_allows(role: &str, need: Need) -> bool {
+    match need {
+        Need::Read => true,
+        Need::Write => matches!(role, "owner" | "admin" | "member"),
+        Need::Admin => matches!(role, "owner" | "admin"),
+    }
+}
+
+fn scope_allows(scopes: &[String], need: Need) -> bool {
+    scopes.iter().any(|scope| match need {
+        Need::Read => matches!(scope.as_str(), "read" | "admin"),
+        Need::Write => matches!(scope.as_str(), "write" | "admin"),
+        Need::Admin => scope == "admin",
+    })
+}
+
+fn check(caller: &Caller, role: Option<&str>, need: Need) -> ApiResult<()> {
+    let allowed = match &caller.kind {
+        CallerKind::User(_) => role.map(|role| role_allows(role, need)).unwrap_or(false),
+        CallerKind::ApiKey(key) => scope_allows(&key.scopes, need),
+        // An embed token only ever reads; the route checks the view it carries.
+        CallerKind::Embed(_) => need == Need::Read,
+    };
+    if allowed {
+        Ok(())
+    } else {
+        Err(AppError::forbidden().message("You do not have the role or scope this endpoint needs."))
+    }
+}
+
+/// Records the tenant on the request's log span, so the one line per request carries it.
+pub(crate) fn note_tenant(org_id: Uuid) {
+    tracing::Span::current().record("tenant_id", tracing::field::display(org_id));
+}
+
+/// Records the signed-in person on the request's log span.
+pub(crate) fn note_user(user_id: Uuid) {
+    tracing::Span::current().record("user_id", tracing::field::display(user_id));
+}
+
+/// The caller's membership of one org.
+#[derive(Debug, Clone)]
+pub struct OrgAccess {
+    pub org_id: Uuid,
+    pub caller: Caller,
+    /// The membership role; `None` for an API key.
+    pub role: Option<String>,
+}
+
+impl OrgAccess {
+    /// Rejects a caller without the needed role or scope.
+    ///
+    /// # Errors
+    /// `403 permission_denied`.
+    pub fn require(&self, need: Need) -> ApiResult<()> {
+        check(&self.caller, self.role.as_deref(), need)
+    }
+}
+
+impl FromRequestParts<AppState> for OrgAccess {
+    type Rejection = AppError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> ApiResult<Self> {
+        let caller = Caller::from_request_parts(parts, state).await?;
+        let org_id = path_uuid(parts, state, "orgId").await?;
+        let role = match &caller.kind {
+            CallerKind::User(user) => {
+                let mut tx = state.db().system().await?;
+                let role = memberships::role_of(&mut tx, org_id, user.user_id).await?;
+                tx.commit().await?;
+                Some(role.ok_or_else(AppError::not_found)?)
+            }
+            CallerKind::ApiKey(key) => {
+                if key.org_id != org_id {
+                    return Err(AppError::not_found());
+                }
+                None
+            }
+            CallerKind::Embed(embed) => {
+                if embed.org_id != org_id {
+                    return Err(AppError::not_found());
+                }
+                return Err(AppError::forbidden()
+                    .message("An embed token does not manage an organisation."));
+            }
+        };
+        note_tenant(org_id);
+        if let CallerKind::User(user) = &caller.kind {
+            note_user(user.user_id);
+        }
+        Ok(Self {
+            org_id,
+            caller,
+            role,
+        })
+    }
+}
+
+/// The caller's reach into one project, and the org that owns it.
+#[derive(Debug, Clone)]
+pub struct ProjectAccess {
+    pub org_id: Uuid,
+    pub project_id: Uuid,
+    pub caller: Caller,
+    /// The membership role; `None` for an API key or embed token.
+    pub role: Option<String>,
+}
+
+impl ProjectAccess {
+    /// Rejects a caller without the needed role or scope.
+    ///
+    /// # Errors
+    /// `403 permission_denied`.
+    pub fn require(&self, need: Need) -> ApiResult<()> {
+        check(&self.caller, self.role.as_deref(), need)
+    }
+
+    /// Rejects an embed token that does not carry `view`.
+    ///
+    /// # Errors
+    /// `403 permission_denied`.
+    pub fn require_embed_view(&self, view: &str) -> ApiResult<()> {
+        if self.caller.embed().is_some() && !self.caller.has_embed_view(view) {
+            return Err(AppError::forbidden()
+                .message("This embed token does not include the view this endpoint serves."));
+        }
+        Ok(())
+    }
+
+    /// An embed token pinned to one target sees no other target.
+    ///
+    /// # Errors
+    /// `404 not_found` when the route names another target.
+    pub fn require_target(&self, target_id: Uuid) -> ApiResult<()> {
+        match self.caller.embed_target() {
+            Some(pinned) if pinned != target_id => Err(AppError::not_found()),
+            _ => Ok(()),
+        }
+    }
+
+    /// The target an embed token pins every target-scoped list to.
+    #[must_use]
+    pub fn pinned_target(&self) -> Option<Uuid> {
+        self.caller.embed_target()
+    }
+}
+
+impl FromRequestParts<AppState> for ProjectAccess {
+    type Rejection = AppError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> ApiResult<Self> {
+        let caller = Caller::from_request_parts(parts, state).await?;
+        let project_id = path_uuid(parts, state, "projectId").await?;
+
+        match &caller.kind {
+            CallerKind::User(user) => {
+                let mut tx = state.db().system().await?;
+                let memberships = orgs::list_for_user(&mut tx, user.user_id).await?;
+                tx.commit().await?;
+                for membership in memberships {
+                    let mut tx = state.db().tenant(membership.id).await?;
+                    let found = projects::get(&mut tx, membership.id, project_id).await?;
+                    tx.commit().await?;
+                    if found.is_some() {
+                        note_tenant(membership.id);
+                        note_user(user.user_id);
+                        return Ok(Self {
+                            org_id: membership.id,
+                            project_id,
+                            caller,
+                            role: Some(membership.role),
+                        });
+                    }
+                }
+                Err(AppError::not_found())
+            }
+            CallerKind::ApiKey(key) => {
+                if key.project_id.is_some_and(|owned| owned != project_id) {
+                    return Err(AppError::not_found());
+                }
+                let mut tx = state.db().tenant(key.org_id).await?;
+                let found = projects::get(&mut tx, key.org_id, project_id).await?;
+                tx.commit().await?;
+                found.ok_or(AppError::not_found())?;
+                note_tenant(key.org_id);
+                Ok(Self {
+                    org_id: key.org_id,
+                    project_id,
+                    caller,
+                    role: None,
+                })
+            }
+            CallerKind::Embed(embed) => {
+                if embed.project_id != project_id {
+                    return Err(AppError::not_found());
+                }
+                let mut tx = state.db().tenant(embed.org_id).await?;
+                let found = projects::get(&mut tx, embed.org_id, project_id).await?;
+                tx.commit().await?;
+                found.ok_or(AppError::not_found())?;
+                note_tenant(embed.org_id);
+                Ok(Self {
+                    org_id: embed.org_id,
+                    project_id,
+                    caller,
+                    role: None,
+                })
+            }
+        }
+    }
+}

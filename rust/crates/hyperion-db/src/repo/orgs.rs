@@ -51,6 +51,20 @@ pub async fn by_slug(conn: &mut PgConnection, slug: &str) -> Result<Option<Org>,
     Ok(org)
 }
 
+/// Renames an org.
+///
+/// # Errors
+/// `DbError::NotFound` when the org does not exist.
+pub async fn rename(conn: &mut PgConnection, id: Uuid, name: &str) -> Result<Org, DbError> {
+    let org = sqlx::query_as::<_, Org>("update orgs set name = $2 where id = $1 returning *")
+        .bind(id)
+        .bind(name)
+        .fetch_optional(&mut *conn)
+        .await?
+        .ok_or(DbError::NotFound)?;
+    Ok(org)
+}
+
 /// Provisions an org from a host platform: creates it the first time and updates its name and slug
 /// afterwards. The second value says whether this call created it.
 ///
@@ -86,6 +100,17 @@ async fn by_external_id(
         .fetch_optional(&mut *conn)
         .await?;
     Ok(org)
+}
+
+/// Finds an org by the id its host platform gave it.
+///
+/// # Errors
+/// A driver error.
+pub async fn find_by_external_id(
+    conn: &mut PgConnection,
+    external_id: &str,
+) -> Result<Option<Org>, DbError> {
+    by_external_id(conn, external_id).await
 }
 
 /// Every org the user belongs to, with their role, newest first.

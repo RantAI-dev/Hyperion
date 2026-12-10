@@ -60,6 +60,23 @@ pub async fn delete(conn: &mut PgConnection, id: Uuid) -> Result<bool, DbError> 
     Ok(result.rows_affected() > 0)
 }
 
+/// Pushes a session's deadline forward on use (sliding expiry).
+///
+/// # Errors
+/// A driver error.
+pub async fn extend(
+    conn: &mut PgConnection,
+    id: Uuid,
+    expires_at: DateTime<Utc>,
+) -> Result<bool, DbError> {
+    let result = sqlx::query("update sessions set expires_at = $2 where id = $1")
+        .bind(id)
+        .bind(expires_at)
+        .execute(&mut *conn)
+        .await?;
+    Ok(result.rows_affected() > 0)
+}
+
 /// Deletes every expired session; returns how many went.
 ///
 /// # Errors
