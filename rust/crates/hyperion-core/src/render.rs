@@ -83,7 +83,7 @@ fn render_assertion(
         | AssertionKind::LlmRubric { value } => {
             *value = renderer.text(&format!("assert/{index}/value"), value)?;
         }
-        AssertionKind::ContainsAny { values } | AssertionKind::ContainsAll { values } => {
+        AssertionKind::ContainsAny { values, .. } | AssertionKind::ContainsAll { values, .. } => {
             for (position, entry) in values.iter_mut().enumerate() {
                 *entry = renderer.text(&format!("assert/{index}/values/{position}"), entry)?;
             }

@@ -82,8 +82,14 @@ pub fn evaluate_rule(assertion: &Assertion, ctx: &RuleContext<'_>) -> Option<Sco
     let evaluated = match &assertion.kind {
         AssertionKind::Contains { value } => text::contains(ctx, value),
         AssertionKind::Icontains { value } => text::icontains(ctx, value),
-        AssertionKind::ContainsAny { values } => text::contains_any(ctx, values),
-        AssertionKind::ContainsAll { values } => text::contains_all(ctx, values),
+        AssertionKind::ContainsAny {
+            values,
+            case_sensitive,
+        } => text::contains_any(ctx, values, *case_sensitive),
+        AssertionKind::ContainsAll {
+            values,
+            case_sensitive,
+        } => text::contains_all(ctx, values, *case_sensitive),
         AssertionKind::Equals { value } => text::equals(ctx, value),
         AssertionKind::StartsWith { value } => text::starts_with(ctx, value),
         AssertionKind::Regex { value } => text::regex(ctx, value),

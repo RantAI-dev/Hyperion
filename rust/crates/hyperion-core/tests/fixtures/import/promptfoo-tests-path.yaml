@@ -1,0 +1,5 @@
+description: Tests as file path fixture
+prompts:
+  - "Hi {{name}}"
+providers: openai:gpt-4o-mini
+tests: tests.yaml

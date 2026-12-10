@@ -19,11 +19,10 @@ pub(crate) fn icontains(ctx: &RuleContext<'_>, needle: &str) -> Eval {
     ))
 }
 
-pub(crate) fn contains_any(ctx: &RuleContext<'_>, values: &[String]) -> Eval {
-    let haystack = lowercase(&ctx.output.text);
+pub(crate) fn contains_any(ctx: &RuleContext<'_>, values: &[String], case_sensitive: bool) -> Eval {
     let hit = values
         .iter()
-        .any(|value| haystack.contains(&lowercase(value)));
+        .any(|value| contains_one(&ctx.output.text, value, case_sensitive));
     Ok(RuleEval::binary(
         hit,
         "Output contains none of the listed values.".to_owned(),
@@ -31,7 +30,7 @@ pub(crate) fn contains_any(ctx: &RuleContext<'_>, values: &[String]) -> Eval {
     ))
 }
 
-pub(crate) fn contains_all(ctx: &RuleContext<'_>, values: &[String]) -> Eval {
+pub(crate) fn contains_all(ctx: &RuleContext<'_>, values: &[String], case_sensitive: bool) -> Eval {
     if values.is_empty() {
         return Ok(RuleEval::binary(
             true,
@@ -39,10 +38,9 @@ pub(crate) fn contains_all(ctx: &RuleContext<'_>, values: &[String]) -> Eval {
             "Output contains none of the listed values.".to_owned(),
         ));
     }
-    let haystack = lowercase(&ctx.output.text);
     let present = values
         .iter()
-        .filter(|value| haystack.contains(&lowercase(value)))
+        .filter(|value| contains_one(&ctx.output.text, value, case_sensitive))
         .count();
     let total = values.len();
     let share = f64::from(u32::try_from(present).unwrap_or(u32::MAX))
@@ -122,6 +120,14 @@ pub(crate) fn length(ctx: &RuleContext<'_>, min: Option<u64>, max: Option<u64>) 
 
 fn lowercase(text: &str) -> String {
     text.to_lowercase()
+}
+
+fn contains_one(text: &str, needle: &str, case_sensitive: bool) -> bool {
+    if case_sensitive {
+        text.contains(needle)
+    } else {
+        lowercase(text).contains(&lowercase(needle))
+    }
 }
 
 /// Normalised Levenshtein similarity: `1 - distance / max(len)`, both empty meaning 1.0.
@@ -240,14 +246,28 @@ mod tests {
     fn contains_any_needs_one_value() {
         let kind = AssertionKind::ContainsAny {
             values: vec!["refund".into(), "return".into()],
+            case_sensitive: false,
         };
         assert!(evaluate(kind.clone(), "I want a RETURN").is_passed);
         assert!(!evaluate(kind, "I want a replacement").is_passed);
     }
 
     #[test]
+    fn contains_any_case_sensitive_flag_is_honoured() {
+        let kind = AssertionKind::ContainsAny {
+            values: vec!["REFUND".into()],
+            case_sensitive: true,
+        };
+        assert!(!evaluate(kind.clone(), "refund").is_passed);
+        assert!(evaluate(kind, "REFUND").is_passed);
+    }
+
+    #[test]
     fn contains_all_scores_the_share() {
-        let kind = |values: Vec<String>| AssertionKind::ContainsAll { values };
+        let kind = |values: Vec<String>| AssertionKind::ContainsAll {
+            values,
+            case_sensitive: false,
+        };
         assert!(
             evaluate(
                 kind(vec!["refund".into(), "policy".into()]),

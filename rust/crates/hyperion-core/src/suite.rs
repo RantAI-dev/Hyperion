@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::assertion::Assertion;
+use crate::assertion::{Assertion, de_opt_u32, de_u32, de_u64};
 use crate::output::Message;
 
 pub const SUITE_FORMAT_VERSION: u32 = 1;
@@ -13,6 +13,7 @@ pub const SUITE_FORMAT_VERSION: u32 = 1;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SuiteSpec {
     /// Format version; must be 1.
+    #[serde(deserialize_with = "de_u32")]
     pub version: u32,
     /// Stable identifier, lower `kebab-case`, unique within a project.
     pub key: String,
@@ -43,7 +44,7 @@ pub struct SuiteSpec {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SuiteDefaults {
     /// Trials per case. Default 1; at most 100.
-    #[serde(default = "default_trials")]
+    #[serde(default = "default_trials", deserialize_with = "de_u32")]
     pub trials: u32,
     /// Assertions applied to every case, before the case's own.
     #[serde(default)]
@@ -61,10 +62,10 @@ pub struct SuiteDefaults {
     #[serde(default)]
     pub budget_micro_usd: Option<i64>,
     /// Concurrent target calls. Default 4.
-    #[serde(default = "default_concurrency")]
+    #[serde(default = "default_concurrency", deserialize_with = "de_u32")]
     pub concurrency: u32,
     /// Per-call timeout. Default 60000.
-    #[serde(default = "default_timeout_ms")]
+    #[serde(default = "default_timeout_ms", deserialize_with = "de_u64")]
     pub timeout_ms: u64,
 }
 
@@ -153,7 +154,11 @@ pub struct CaseSpec {
     #[serde(default)]
     pub policy: CasePolicy,
     /// Overrides `defaults.trials` for this case.
-    #[serde(default)]
+    #[serde(
+        default,
+        deserialize_with = "de_opt_u32",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub trials: Option<u32>,
     /// Trace this case was created from, for provenance.
     #[serde(default)]
@@ -199,6 +204,15 @@ impl SuiteSpec {
         if !is_kebab_key(&self.key) {
             return invalid("/key".into(), "must be lower kebab-case, 1-64 characters");
         }
+        if self.name.is_empty() {
+            return invalid("/name".into(), "must not be empty");
+        }
+        if self.cases.is_empty() {
+            return invalid("/cases".into(), "must contain at least one case");
+        }
+        if self.defaults.timeout_ms == 0 {
+            return invalid("/defaults/timeoutMs".into(), "must be at least 1");
+        }
         if !(1..=100).contains(&self.defaults.trials) {
             return invalid("/defaults/trials".into(), "must be between 1 and 100");
         }
@@ -217,6 +231,10 @@ impl SuiteSpec {
                     "must be between 0 and 1",
                 );
             }
+            if let Err(e) = a.validate_kind_shape() {
+                let (field, message) = e;
+                return invalid(format!("/defaults/assert/{i}/{field}"), message);
+            }
         }
         let mut seen = std::collections::BTreeSet::new();
         for (i, case) in self.cases.iter().enumerate() {
@@ -234,6 +252,14 @@ impl SuiteSpec {
             {
                 return invalid(format!("/cases/{i}/trials"), "must be between 1 and 100");
             }
+            if let CaseInput::Messages(messages) = &case.input
+                && messages.is_empty()
+            {
+                return invalid(
+                    format!("/cases/{i}/input"),
+                    "must not be an empty message list",
+                );
+            }
             for (j, a) in case.assert.iter().enumerate() {
                 if let Some(t) = a.threshold
                     && !(0.0..=1.0).contains(&t)
@@ -242,6 +268,10 @@ impl SuiteSpec {
                         format!("/cases/{i}/assert/{j}/threshold"),
                         "must be between 0 and 1",
                     );
+                }
+                if let Err(e) = a.validate_kind_shape() {
+                    let (field, message) = e;
+                    return invalid(format!("/cases/{i}/assert/{j}/{field}"), message);
                 }
             }
         }
@@ -323,6 +353,12 @@ cases:
             SuiteSpec::from_yaml(&text),
             Err(SuiteError::Parse(_))
         ));
+    }
+
+    #[test]
+    fn empty_cases_is_an_error() {
+        let yaml = "version: 1\nkey: k\nname: N\ncases: []";
+        assert!(SuiteSpec::from_yaml(yaml).is_err());
     }
 
     #[test]

@@ -1,0 +1,70 @@
+description: Full mapping fixture
+prompts:
+  - "Hello {{name}}, order {{orderId}}"
+providers: openai:chat:gpt-4o-mini
+defaultTest:
+  vars:
+    tone: friendly
+  assert:
+    - type: contains
+      value: hello
+tests:
+  - description: All supported assertions
+    vars:
+      name: Ada
+      orderId: ORD-1
+    assert:
+      - type: contains
+        value: hello
+      - type: icontains
+        value: hello
+      - type: contains-any
+        value: [hello, hi]
+      - type: contains-all
+        value: [hello, Ada]
+      - type: equals
+        value: exact
+      - type: starts-with
+        value: Hello
+      - type: regex
+        value: "^Hello.*$"
+      - type: is-json
+      - type: is-json
+        value:
+          type: object
+          required: [orderId]
+      - type: contains-json
+      - type: similar
+        value: Hello Ada
+        threshold: 0.8
+      - type: levenshtein
+        value: Hello Ada
+        threshold: 0.7
+      - type: latency
+        threshold: 2000
+      - type: cost
+        threshold: 0.03
+      - type: llm-rubric
+        value: Be helpful and mention the order.
+        threshold: 0.7
+      - type: factuality
+        value: Order ORD-1 is on its way.
+      - type: answer-relevance
+      - type: context-faithfulness
+      - type: context-recall
+        value: Order ORD-1 shipped on Monday.
+      - type: context-relevance
+      - type: is-refusal
+      - type: not-contains
+        value: bad word
+      - type: contains
+        value: hello
+        weight: 2.0
+        metric: friendliness
+  - description: Second case uses negation
+    vars:
+      name: Budi
+      orderId: ORD-2
+    assert:
+      - type: not-icontains
+        value: error
