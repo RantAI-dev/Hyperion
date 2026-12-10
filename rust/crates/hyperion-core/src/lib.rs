@@ -4,6 +4,7 @@
 pub mod assertion;
 pub mod money;
 pub mod output;
+pub mod redteam;
 pub mod run;
 pub mod score;
 pub mod suite;
