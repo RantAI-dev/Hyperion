@@ -59,6 +59,8 @@ pub fn routes() -> Router<AppState> {
 // stays closed to embed tokens.
 
 const RUN_STATUSES: [&str; 5] = ["queued", "running", "succeeded", "failed", "cancelled"];
+/// Who may ask for a run. `publish` is written only by the version route itself.
+const RUN_TRIGGERS: &[&str] = &["api", "ci"];
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -73,6 +75,9 @@ struct NewRunRequest {
     budget_micro_usd: Option<i64>,
     #[serde(default)]
     is_dry_run: Option<bool>,
+    /// Who asked for the run: `api` for a person or an agent, `ci` for a pipeline. Absent is `api`.
+    #[serde(default)]
+    trigger: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -116,6 +121,8 @@ async fn create_run(
     if request.budget_micro_usd.is_some_and(|budget| budget < 0) {
         check.push("budgetMicroUsd", "Use zero or more micro-USD.");
     }
+    let trigger = request.trigger.as_deref().unwrap_or("api");
+    check.one_of("trigger", trigger, RUN_TRIGGERS);
     check.finish()?;
 
     let key = idempotency_key(&headers)?;
@@ -235,7 +242,7 @@ async fn create_run(
             suite_id: suite.id,
             target_id: target.id,
             target_version_id: version.as_ref().map(|version| version.id),
-            trigger: "api",
+            trigger,
             resolved_suite: &resolved,
             baseline_run_id: baseline.as_ref().map(|base| base.id),
             estimated_cost_micro_usd: Some(estimated.estimated_cost_micro_usd.0),

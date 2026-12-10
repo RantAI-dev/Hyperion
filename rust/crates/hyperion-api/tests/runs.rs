@@ -63,6 +63,46 @@ fn run_body(setup: &Setup) -> Value {
 }
 
 #[tokio::test]
+async fn a_run_records_ci_as_its_trigger_and_refuses_another() {
+    let setup = setup().await;
+    let path = format!("/v1/projects/{}/runs", setup.project_id);
+
+    let mut ci_body = run_body(&setup);
+    ci_body["trigger"] = json!("ci");
+    let from_ci = setup
+        .app
+        .post(&path, ci_body, Auth::Cookie(&setup.cookie))
+        .await;
+    assert_eq!(from_ci.status, StatusCode::ACCEPTED, "{}", from_ci.body);
+    assert_eq!(from_ci.json()["trigger"], "ci");
+
+    let default = setup
+        .app
+        .post(&path, run_body(&setup), Auth::Cookie(&setup.cookie))
+        .await;
+    assert_eq!(default.json()["trigger"], "api");
+
+    let mut unknown = run_body(&setup);
+    unknown["trigger"] = json!("publish");
+    let refused = setup
+        .app
+        .post(&path, unknown, Auth::Cookie(&setup.cookie))
+        .await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
+    assert_eq!(refused.code(), "invalid_request");
+    let body = refused.json();
+    let fields: Vec<&str> = body["error"]["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|error| error["field"].as_str())
+        .collect();
+    assert!(fields.contains(&"trigger"), "{fields:?}");
+
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_created_run_is_queued_listed_and_has_one_job() {
     let setup = setup().await;
     let created = setup
