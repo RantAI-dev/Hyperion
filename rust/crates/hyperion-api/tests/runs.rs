@@ -862,6 +862,48 @@ async fn a_failed_or_cancelled_run_still_has_reports_and_a_gate() {
         gate.body
     );
 
+    // A succeeded run that somehow has no summary must not be a 500 either.
+    let created = setup
+        .app
+        .post(&path, run_body(&setup), Auth::Cookie(&setup.cookie))
+        .await;
+    let bare_id = id_of(&created.json(), "/id");
+    {
+        let mut tx = setup.app.tenant(&setup.org_id).await;
+        hyperion_db::repo::runs::finish(
+            &mut tx,
+            Uuid::parse_str(&setup.org_id).unwrap(),
+            Uuid::parse_str(&bare_id).unwrap(),
+            hyperion_core::RunStatus::Succeeded,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+    let bare = setup
+        .app
+        .post(
+            &format!("/v1/projects/{}/gate", setup.project_id),
+            json!({"runId": bare_id}),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(bare.status, StatusCode::OK, "{}", bare.body);
+    assert_eq!(bare.json()["isPassed"], false);
+    assert_eq!(bare.json()["reasons"][0]["code"], "run_not_successful");
+    assert!(
+        bare.json()["reasons"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("without a summary"),
+        "{}",
+        bare.body
+    );
+
     // A cancelled run is the other way to stop without a summary.
     let created = setup
         .app
