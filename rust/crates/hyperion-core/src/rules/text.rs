@@ -69,6 +69,11 @@ pub(crate) fn regex(ctx: &RuleContext<'_>, pattern: &str) -> Eval {
     let Ok(regex) = Regex::new(pattern) else {
         return Err("Invalid regular expression in assertion.".to_owned());
     };
+    regex_compiled(ctx, &regex, pattern)
+}
+
+/// The same check with a regex compiled once by `PreparedAssertion`.
+pub(crate) fn regex_compiled(ctx: &RuleContext<'_>, regex: &Regex, pattern: &str) -> Eval {
     Ok(RuleEval::binary(
         regex.is_match(&ctx.output.text),
         format!("Output does not match the pattern {pattern:?}."),

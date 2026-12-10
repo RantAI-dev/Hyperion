@@ -27,8 +27,8 @@ pub use money::MicroUsd;
 pub use output::{Message, Role, TargetOutput, TokenUsage, ToolCall};
 pub use render::{RenderError, render_case};
 pub use rules::{
-    InjectionMatch, PII_KINDS, PiiMatch, RuleContext, detect_injection, detect_language,
-    detect_pii, evaluate_rule, extract_json, redact_pii,
+    InjectionMatch, PII_KINDS, PiiMatch, PreparedAssertion, RuleContext, detect_injection,
+    detect_language, detect_pii, evaluate_rule, extract_json, redact_pii,
 };
 pub use run::{CaseOutcome, RunStatus, RunSummary, TrialResult};
 pub use score::{Score, ScoreSource};
