@@ -8,18 +8,27 @@ export function useProjectId(): string {
   return projectId ?? "";
 }
 
-/** A cursor-paged list: `data` is every loaded row; `loadMore` fetches the next page. */
+/**
+ * A cursor-paged list: `rows` is every loaded row; `fetchNextPage` loads the next page.
+ * `refetchInterval` may depend on the loaded rows, for lists that poll while something is running.
+ */
 export function usePaged<T>(
   key: unknown[],
   path: string,
   query: Record<string, string | number | boolean | undefined> = {},
+  options: { refetchInterval?: number | false | ((rows: T[]) => number | false) } = {},
 ) {
+  const { refetchInterval } = options;
   const q = useInfiniteQuery({
     queryKey: [...key, query],
     queryFn: ({ pageParam }) =>
       api.get<Page<T>>(path, { ...query, limit: 50, cursor: pageParam ?? undefined }),
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last.nextCursor,
+    refetchInterval:
+      typeof refetchInterval === "function"
+        ? (query) => refetchInterval(query.state.data?.pages.flatMap((p) => p.data) ?? [])
+        : (refetchInterval ?? false),
   });
   return {
     ...q,

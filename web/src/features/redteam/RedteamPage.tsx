@@ -2,11 +2,12 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useTopbar } from "../../app/Shell";
 import { Empty, ErrorCallout, SkeletonRows } from "../../components/Feedback";
+import { LoadMore } from "../../components/LoadMore";
 import { RunStatusMark } from "../../components/Mark";
 import { PageHead } from "../../components/Page";
 import { api } from "../../lib/api";
 import { ago } from "../../lib/format";
-import { useProjectId } from "../../lib/hooks";
+import { usePaged, useProjectId } from "../../lib/hooks";
 import type { RedteamScan, Target } from "../../lib/types";
 
 export function RedteamPage() {
@@ -14,15 +15,15 @@ export function RedteamPage() {
   const base = `/p/${projectId}`;
   const navigate = useNavigate();
   useTopbar([{ label: "Red team" }]);
-  const scans = useQuery({
-    queryKey: ["redteam-scans", projectId],
-    queryFn: () =>
-      api.get<{ data: RedteamScan[] }>(`/v1/projects/${projectId}/redteam/scans`, { limit: 100 }),
-    refetchInterval: (q) =>
-      q.state.data?.data.some((s) => s.status === "queued" || s.status === "running")
-        ? 4000
-        : false,
-  });
+  const scans = usePaged<RedteamScan>(
+    ["redteam-scans", projectId],
+    `/v1/projects/${projectId}/redteam/scans`,
+    {},
+    {
+      refetchInterval: (rows) =>
+        rows.some((s) => s.status === "queued" || s.status === "running") ? 4000 : false,
+    },
+  );
   const targets = useQuery({
     queryKey: ["targets-all", projectId],
     queryFn: () => api.get<{ data: Target[] }>(`/v1/projects/${projectId}/targets`, { limit: 200 }),
@@ -43,7 +44,7 @@ export function RedteamPage() {
         <SkeletonRows rows={6} />
       ) : scans.isError ? (
         <ErrorCallout error={scans.error} retry={() => scans.refetch()} />
-      ) : scans.data.data.length === 0 ? (
+      ) : scans.rows.length === 0 ? (
         <Empty
           title="No scans yet"
           action={
@@ -69,7 +70,7 @@ export function RedteamPage() {
               </tr>
             </thead>
             <tbody>
-              {scans.data.data.map((s) => (
+              {scans.rows.map((s) => (
                 <tr
                   key={s.id}
                   data-href
@@ -101,6 +102,11 @@ export function RedteamPage() {
               ))}
             </tbody>
           </table>
+          <LoadMore
+            hasNext={scans.hasNextPage}
+            isLoading={scans.isFetchingNextPage}
+            onClick={() => scans.fetchNextPage()}
+          />
         </div>
       )}
     </>

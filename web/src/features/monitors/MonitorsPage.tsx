@@ -3,6 +3,7 @@ import { useNavigate, useSearch } from "@tanstack/react-router";
 import { useState } from "react";
 import { useTopbar } from "../../app/Shell";
 import { Empty, ErrorCallout, SkeletonRows } from "../../components/Feedback";
+import { LoadMore } from "../../components/LoadMore";
 import { Mark } from "../../components/Mark";
 import { PageHead, Section } from "../../components/Page";
 import { useToast } from "../../components/Toast";
@@ -71,11 +72,7 @@ function Slos({ projectId }: { projectId: string }) {
   const toast = useToast();
   const [editing, setEditing] = useState<Slo | "new" | null>(null);
   const path = `/v1/projects/${projectId}/slos`;
-  const slos = useQuery({
-    queryKey: ["slos", projectId],
-    queryFn: () => api.get<{ data: Slo[] }>(path),
-    refetchInterval: 60_000,
-  });
+  const slos = usePaged<Slo>(["slos", projectId], path, {}, { refetchInterval: 60_000 });
   const toggle = useMutation({
     mutationFn: (s: Slo) => api.patch(`${path}/${s.id}`, { isEnabled: !s.isEnabled }),
     onSuccess: (_, s) => {
@@ -94,7 +91,7 @@ function Slos({ projectId }: { projectId: string }) {
         <SkeletonRows rows={4} />
       ) : slos.isError ? (
         <ErrorCallout error={slos.error} retry={() => slos.refetch()} />
-      ) : slos.data.data.length === 0 ? (
+      ) : slos.rows.length === 0 ? (
         <Empty title="No objectives yet" action={newButton}>
           For example: p95 latency under 4 seconds over the last hour, or fewer than 10% thumbs-down
           answers over a day.
@@ -116,7 +113,7 @@ function Slos({ projectId }: { projectId: string }) {
                 </tr>
               </thead>
               <tbody>
-                {slos.data.data.map((s) => {
+                {slos.rows.map((s) => {
                   const ind = indicatorOf(s.indicator);
                   const state = STATE[s.state];
                   return (
@@ -158,6 +155,11 @@ function Slos({ projectId }: { projectId: string }) {
                 })}
               </tbody>
             </table>
+            <LoadMore
+              hasNext={slos.hasNextPage}
+              isLoading={slos.isFetchingNextPage}
+              onClick={() => slos.fetchNextPage()}
+            />
           </div>
           {toggle.error ? <ErrorCallout error={toggle.error} /> : null}
         </Section>
@@ -214,6 +216,11 @@ function Alerts({ projectId }: { projectId: string }) {
           ))}
         </tbody>
       </table>
+      <LoadMore
+        hasNext={alerts.hasNextPage}
+        isLoading={alerts.isFetchingNextPage}
+        onClick={() => alerts.fetchNextPage()}
+      />
     </div>
   );
 }

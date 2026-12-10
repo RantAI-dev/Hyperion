@@ -40,7 +40,8 @@ export function OverviewPage() {
         <strong className={data.feedbackNegativeLast24h > 0 ? "is-bad" : undefined}>
           {count(data.feedbackNegativeLast24h)}
         </strong>{" "}
-        thumbs-down, <strong>{usd(data.costMicroUsdLast24h)}</strong> spent on evaluation.
+        thumbs-down, <strong>{usd(data.costMicroUsdLast24h)}</strong> spent on model calls in
+        production.
       </p>
 
       <Section

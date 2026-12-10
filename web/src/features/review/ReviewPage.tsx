@@ -1,11 +1,12 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { useTopbar } from "../../app/Shell";
 import { Empty, ErrorCallout, SkeletonRows } from "../../components/Feedback";
+import { LoadMore } from "../../components/LoadMore";
 import { PageHead } from "../../components/Page";
 import { api } from "../../lib/api";
-import { useProjectId } from "../../lib/hooks";
+import { usePaged, useProjectId } from "../../lib/hooks";
 import type { AnnotationQueue } from "../../lib/types";
 import { NewQueueDialog } from "./NewQueueDialog";
 import { QueueWork } from "./QueueWork";
@@ -20,11 +21,10 @@ export function ReviewPage() {
       : [{ label: "Review" }],
   );
   const client = useQueryClient();
-  const queues = useQuery({
-    queryKey: ["annotation-queues", projectId],
-    queryFn: () =>
-      api.get<{ data: AnnotationQueue[] }>(`/v1/projects/${projectId}/annotation-queues`),
-  });
+  const queues = usePaged<AnnotationQueue>(
+    ["annotation-queues", projectId],
+    `/v1/projects/${projectId}/annotation-queues`,
+  );
   const createDefault = useMutation({
     mutationFn: () =>
       api.post<AnnotationQueue>(`/v1/projects/${projectId}/annotation-queues`, {
@@ -63,7 +63,7 @@ export function ReviewPage() {
         <SkeletonRows rows={4} />
       ) : queues.isError ? (
         <ErrorCallout error={queues.error} retry={() => queues.refetch()} />
-      ) : queues.data.data.length === 0 ? (
+      ) : queues.rows.length === 0 ? (
         <Empty
           title="No review queues"
           action={
@@ -96,7 +96,7 @@ export function ReviewPage() {
               </tr>
             </thead>
             <tbody>
-              {queues.data.data.map((q) => (
+              {queues.rows.map((q) => (
                 <tr key={q.id}>
                   <td>
                     <strong>{q.name}</strong>
@@ -118,6 +118,11 @@ export function ReviewPage() {
               ))}
             </tbody>
           </table>
+          <LoadMore
+            hasNext={queues.hasNextPage}
+            isLoading={queues.isFetchingNextPage}
+            onClick={() => queues.fetchNextPage()}
+          />
         </div>
       )}
       <p className="faint review-note">
