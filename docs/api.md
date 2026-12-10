@@ -147,21 +147,28 @@ policy here, then call it; a product team changes the checks without a deploy.
   `GuardPolicy {id, projectId, key, name, stage, checks, redactKinds, onFail, isEnabled, createdAt,
   updatedAt}`. Body `{key, name, stage: "input"|"output", checks, redactKinds?, onFail: "block"|"flag",
   isEnabled?}`; `PATCH` takes any subset. `key` is lower kebab-case 1–64 and unique per project
-  (`409 conflict`).
+  (`409 conflict`). The list is paged newest first (`limit` default 50, max 200, `cursor`).
 - `checks` is 1–20 assertion objects of the **rule** family; a judged check (e.g. `toxicity`,
-  `llm_rubric`) is `400 invalid_request` at `checks/<i>`, because a model call does not belong on the
-  host's hot path. `redactKinds` is a subset of `email`, `phone`, `nik`, `credit_card`, `iban`; an
-  unknown name is `400 invalid_request` at `redactKinds/<i>`. The audit trail records
+  `llm_rubric`) is `400 invalid_request` at `/checks/<i>`, because a model call does not belong on the
+  host's hot path. A `regex` check is compiled when the policy is saved, so a bad pattern is `400` at
+  `/checks/<i>/value` rather than a failed decision. `redactKinds` is a subset of `email`, `phone`,
+  `nik`, `credit_card`, `iban`; an unknown name is `400 invalid_request` at `/redactKinds/<i>`. An
+  empty `redactKinds` means no redaction. The audit trail records
   `guard_policy.created|updated|deleted` with the key and name only.
 - `POST /v1/projects/{p}/guard/{policyKey}` `{text, traceId?}` → `200 {decision, text, violations,
   latencyMs}`. `decision` is `allow` (no check failed), `block` or `flag` (a check failed and the
   policy's `onFail` says what that does). `text` is the input with `redactKinds` applied, on every
-  decision; `violations` is `[{metric, reason}]` for the checks that failed. A missing or disabled
-  policy is `404 not_found`; `text` over `HYPERION_MAX_PAYLOAD_BYTES` is `400 invalid_request` at
-  `/text`. The route writes nothing.
-- Auth: a project API key with `ingest`, `read` or `admin`, or a session with read. An embed token is
-  `403 permission_denied`. A policy edited through these routes is evicted from the serving process's
-  cache at once; another server process may serve the previous version for up to 10 seconds.
+  decision; empty `text` is `allow` with no violations. `traceId` is opaque correlation data, at most
+  128 characters (`400` at `/traceId`). `violations` is `[{metric, reason}]` for the checks that
+  failed. A missing or disabled policy is `404 not_found`; `text` over `HYPERION_MAX_PAYLOAD_BYTES`
+  is `400 invalid_request` at `/text`. The route writes nothing.
+- Auth: a project API key with `ingest`, `read`, `write` or `admin`, or a session with read. An embed
+  token is `403 permission_denied`. Each decision re-reads the policy's `isEnabled` and `updatedAt`
+  (one indexed row), so a disable or an edit takes effect on the next decision in every process; the
+  compiled checks stay cached per process and are rebuilt only when `updatedAt` moves.
+- Known limit: the detector sees text, not encoded or encrypted payloads. A base64, ROT13 or otherwise
+  encoded instruction reaches this route as opaque characters and is not decoded before checking; a
+  host that accepts encoded input must decode it before calling the guard.
 
 ## Red team
 
