@@ -2,7 +2,8 @@
 use std::fmt::Write as _;
 
 use hyperion_core::{CaseOutcome, TrialResult, trial_passed};
-use hyperion_eval::RunReport;
+
+use super::RunReport;
 
 /// Renders every report into one JUnit document.
 #[must_use]
@@ -188,6 +189,8 @@ pub fn escape(text: &str) -> String {
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&apos;"),
             control if (control as u32) < 0x20 && control != '\n' && control != '\t' => {}
+            // U+FFFE and U+FFFF are noncharacters; XML 1.0 forbids them even escaped.
+            '\u{fffe}' | '\u{ffff}' => {}
             other => out.push(other),
         }
     }
@@ -198,8 +201,8 @@ pub fn escape(text: &str) -> String {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::panic, reason = "tests")]
     use super::{escape, render};
+    use crate::report::RunReport;
     use crate::report::fixture;
-    use hyperion_eval::RunReport;
 
     #[test]
     fn a_report_is_one_suite_with_one_case() {
@@ -266,5 +269,10 @@ mod tests {
     fn escape_covers_xml_special_characters() {
         assert_eq!(escape("a&b<c>d\"e'f"), "a&amp;b&lt;c&gt;d&quot;e&apos;f");
         assert_eq!(escape("tab\tnewline\nnull\0"), "tab\tnewline\nnull");
+    }
+
+    #[test]
+    fn escape_drops_xml_noncharacters() {
+        assert_eq!(escape("a\u{fffe}b\u{ffff}c"), "abc");
     }
 }

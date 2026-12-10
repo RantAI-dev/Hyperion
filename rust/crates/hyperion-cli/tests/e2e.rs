@@ -35,6 +35,58 @@ cases:
     )
 }
 
+fn two_required_cases(base_url: &str) -> String {
+    format!(
+        r#"version: 1
+key: support-bot
+name: Support bot
+target:
+  kind: openai
+  baseUrl: "{base_url}/v1"
+  model: gpt-4o-mini
+  apiKey: test-key
+cases:
+  - key: refund-policy
+    policy: required
+    input: How do I get a refund?
+    assert:
+      - type: icontains
+        value: refund
+  - key: shipping-policy
+    policy: required
+    input: How long does shipping take?
+    assert:
+      - type: icontains
+        value: refund
+"#
+    )
+}
+
+fn judge_suite(base_url: &str) -> String {
+    format!(
+        r#"version: 1
+key: support-bot
+name: Support bot
+target:
+  kind: openai
+  baseUrl: "{base_url}/v1"
+  model: gpt-4o-mini
+  apiKey: test-key
+judge:
+  provider: openai
+  model: gpt-4o-mini
+  apiKeyEnv: HYPERION_E2E_MISSING_JUDGE_SECRET
+cases:
+  - key: refund-policy
+    policy: required
+    input: How do I get a refund?
+    assert:
+      - type: llm_rubric
+        value: Explains the refund window.
+"#
+    )
+}
+
 fn write_suite(dir: &Path, base_url: &str) -> PathBuf {
     let path = dir.join("support.suite.yaml");
     std::fs::write(&path, suite_yaml(base_url)).unwrap();
@@ -247,4 +299,286 @@ async fn a_target_that_errors_is_a_run_error_and_a_report_is_still_written() {
         serde_json::from_str(&std::fs::read_to_string(&report).unwrap()).unwrap();
     assert_eq!(saved["status"], "failed");
     assert_eq!(saved["summary"]["errors"], 1);
+}
+
+#[tokio::test]
+async fn a_budget_stop_prints_budget_exceeded_and_exits_three() {
+    let server = MockServer::start().await;
+    mock_target(&server, "Refund within 14 days.").await;
+    let dir = tempfile::tempdir().unwrap();
+    let suite = write_suite(dir.path(), &server.uri());
+    let output = hyperion()
+        .arg("eval")
+        .arg("run")
+        .arg(&suite)
+        .arg("--budget-usd")
+        .arg("0.000001")
+        .arg("--cache-dir")
+        .arg(dir.path().join("cache"))
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(3), "{}", stderr(&output));
+    assert!(
+        stdout(&output).contains("budget_exceeded"),
+        "{}",
+        stdout(&output)
+    );
+}
+
+#[tokio::test]
+async fn a_filter_that_skips_a_required_case_warns_and_records_it() {
+    let server = MockServer::start().await;
+    mock_target(&server, "Refund within 14 days.").await;
+    let dir = tempfile::tempdir().unwrap();
+    let suite = dir.path().join("support.suite.yaml");
+    std::fs::write(&suite, two_required_cases(&server.uri())).unwrap();
+    let report = dir.path().join("report.json");
+    let output = hyperion()
+        .arg("eval")
+        .arg("run")
+        .arg(&suite)
+        .arg("--filter")
+        .arg("refund-*")
+        .arg("--gate")
+        .arg("--out")
+        .arg(&report)
+        .arg("--cache-dir")
+        .arg(dir.path().join("cache"))
+        .output()
+        .unwrap();
+
+    // Filtering is a choice, not a deletion: the gate still passes and exits 0.
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains(
+            "warning: --filter skipped required case(s): shipping-policy; the gate does not check them"
+        ),
+        "{}",
+        stderr(&output)
+    );
+    let saved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&report).unwrap()).unwrap();
+    assert_eq!(saved["skippedRequired"][0], "shipping-policy");
+}
+
+#[tokio::test]
+async fn a_fully_cached_rerun_costs_nothing_and_keeps_its_latency() {
+    let server = MockServer::start().await;
+    mock_target(&server, "Refund within 14 days.").await;
+    let dir = tempfile::tempdir().unwrap();
+    let suite = write_suite(dir.path(), &server.uri());
+    let cache = dir.path().join("cache");
+    let first_path = dir.path().join("first.json");
+    let second_path = dir.path().join("second.json");
+
+    let first = hyperion()
+        .arg("eval")
+        .arg("run")
+        .arg(&suite)
+        .arg("--out")
+        .arg(&first_path)
+        .arg("--cache-dir")
+        .arg(&cache)
+        .output()
+        .unwrap();
+    assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
+    // The mock's 12/8 tokens at gpt-4o-mini's price cost something; a cache hit costs nothing.
+    let first_report: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&first_path).unwrap()).unwrap();
+    assert!(
+        first_report["summary"]["costMicroUsd"]
+            .as_i64()
+            .is_some_and(|cost| cost > 0),
+        "{first_report}"
+    );
+
+    let second = hyperion()
+        .arg("eval")
+        .arg("run")
+        .arg(&suite)
+        .arg("--out")
+        .arg(&second_path)
+        .arg("--cache-dir")
+        .arg(&cache)
+        .output()
+        .unwrap();
+    assert_eq!(second.status.code(), Some(0), "{}", stderr(&second));
+    let second_report: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&second_path).unwrap()).unwrap();
+    assert_eq!(second_report["summary"]["costMicroUsd"], 0);
+    assert_eq!(second_report["trials"][0]["output"]["costMicroUsd"], 0);
+    assert_eq!(
+        second_report["trials"][0]["output"]["latencyMs"],
+        first_report["trials"][0]["output"]["latencyMs"]
+    );
+}
+
+#[tokio::test]
+async fn gate_flags_without_gate_are_a_usage_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let suite = write_suite(dir.path(), "http://127.0.0.1:1");
+    let output = hyperion()
+        .arg("eval")
+        .arg("run")
+        .arg(&suite)
+        .arg("--min-pass-rate")
+        .arg("0.9")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(stderr(&output).contains("--gate"), "{}", stderr(&output));
+}
+
+#[tokio::test]
+async fn max_regressions_without_a_baseline_warns_that_it_is_not_checked() {
+    let server = MockServer::start().await;
+    mock_target(&server, "Refund within 14 days.").await;
+    let dir = tempfile::tempdir().unwrap();
+    let suite = write_suite(dir.path(), &server.uri());
+    let output = hyperion()
+        .arg("eval")
+        .arg("run")
+        .arg(&suite)
+        .arg("--gate")
+        .arg("--max-regressions")
+        .arg("0")
+        .arg("--cache-dir")
+        .arg(dir.path().join("cache"))
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("--max-regressions"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(
+        stderr(&output).contains("not checked"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[tokio::test]
+async fn strict_egress_fails_a_loopback_target() {
+    let server = MockServer::start().await;
+    mock_target(&server, "Refund within 14 days.").await;
+    let dir = tempfile::tempdir().unwrap();
+    let suite = write_suite(dir.path(), &server.uri());
+    let report = dir.path().join("report.json");
+    let output = hyperion()
+        .arg("eval")
+        .arg("run")
+        .arg(&suite)
+        .arg("--strict-egress")
+        .arg("--out")
+        .arg(&report)
+        .arg("--cache-dir")
+        .arg(dir.path().join("cache"))
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(3), "{}", stderr(&output));
+    let saved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&report).unwrap()).unwrap();
+    assert_eq!(saved["status"], "failed");
+    assert!(
+        saved["trials"][0]["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("not configured correctly")),
+        "{saved}"
+    );
+}
+
+#[tokio::test]
+async fn a_missing_judge_secret_names_the_variable_in_the_trial_error() {
+    let server = MockServer::start().await;
+    mock_target(&server, "Refund within 14 days.").await;
+    let dir = tempfile::tempdir().unwrap();
+    let suite = dir.path().join("support.suite.yaml");
+    std::fs::write(&suite, judge_suite(&server.uri())).unwrap();
+    let report = dir.path().join("report.json");
+    let output = hyperion()
+        .arg("eval")
+        .arg("run")
+        .arg(&suite)
+        .arg("--out")
+        .arg(&report)
+        .arg("--cache-dir")
+        .arg(dir.path().join("cache"))
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(3), "{}", stderr(&output));
+    let saved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&report).unwrap()).unwrap();
+    assert_eq!(
+        saved["trials"][0]["error"],
+        "The secret HYPERION_E2E_MISSING_JUDGE_SECRET is not set."
+    );
+}
+
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../hyperion-core/tests/fixtures/import")
+        .join(name)
+}
+
+#[test]
+fn import_writes_a_suite_and_prints_warnings_with_their_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("nested/suite.yaml");
+    let output = hyperion()
+        .arg("import")
+        .arg("promptfoo")
+        .arg(fixture("promptfoo-full.yaml"))
+        .arg("--out")
+        .arg(&out)
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(stderr(&output).contains("warning:"), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("contains-json"),
+        "{}",
+        stderr(&output)
+    );
+    let yaml = std::fs::read_to_string(&out).unwrap();
+    let suite = hyperion_core::SuiteSpec::from_yaml(&yaml).unwrap();
+    assert_eq!(suite.key, "promptfoo-full");
+    assert_eq!(suite.cases.len(), 2);
+}
+
+#[test]
+fn import_writes_to_stdout_without_an_output_path() {
+    let output = hyperion()
+        .arg("import")
+        .arg("deepeval")
+        .arg(fixture("deepeval.json"))
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let suite = hyperion_core::SuiteSpec::from_yaml(&stdout(&output)).unwrap();
+    assert_eq!(suite.key, "deepeval");
+    assert_eq!(suite.cases.len(), 3);
+    assert!(stderr(&output).contains("metrics"), "{}", stderr(&output));
+}
+
+#[test]
+fn an_import_error_exits_two() {
+    let dir = tempfile::tempdir().unwrap();
+    let bad = dir.path().join("bad.yaml");
+    std::fs::write(&bad, "not: [valid").unwrap();
+    let output = hyperion()
+        .arg("import")
+        .arg("promptfoo")
+        .arg(&bad)
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
 }

@@ -5,7 +5,6 @@ mod exit;
 mod filter;
 mod loader;
 mod progress;
-mod report;
 
 use std::process::ExitCode;
 
@@ -32,6 +31,8 @@ enum Command {
     },
     /// Re-evaluate a saved run against a gate, offline.
     Gate(commands::gate::GateArgs),
+    /// Import a promptfoo or DeepEval test file into a suite.
+    Import(commands::import::ImportArgs),
     /// Inspect suite files.
     Suite {
         #[command(subcommand)]
@@ -58,6 +59,7 @@ async fn main() -> ExitCode {
             command: EvalCommand::Run(args),
         } => commands::eval::run(args).await,
         Command::Gate(args) => commands::gate::run(args),
+        Command::Import(args) => commands::import::run(args),
         Command::Suite {
             command: SuiteCommand::Validate(args),
         } => commands::suite::validate(args),

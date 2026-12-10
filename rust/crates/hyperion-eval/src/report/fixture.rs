@@ -2,7 +2,7 @@
 //! also proves the wire format round-trips.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, reason = "tests")]
 
-use hyperion_eval::RunReport;
+use super::RunReport;
 
 /// One suite, one failing case with two trials, a failed gate and a comparison against a baseline.
 pub fn report() -> RunReport {

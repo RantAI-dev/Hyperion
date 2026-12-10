@@ -8,7 +8,8 @@ use hyperion_core::{GateSpec, RunStatus, SuiteSpec};
 use hyperion_eval::{EvalError, RunPlan, RunReport, Runner, finish};
 use hyperion_providers::{
     CachedJudge, CachedTarget, ChatModel, ChatModelConfig, EgressPolicy, EnvSecrets, FsCache,
-    Judge, LlmJudge, PriceTable, ResponseCache, Target, TargetConfig, build_client, build_target,
+    Judge, JudgeRequest, JudgeVerdict, LlmJudge, PriceTable, ProviderError, ResponseCache, Target,
+    TargetConfig, build_client, build_target,
 };
 use serde::Deserialize;
 
@@ -16,7 +17,7 @@ use crate::exit;
 use crate::filter;
 use crate::loader::{self, LoadedSuite};
 use crate::progress::Progress;
-use crate::report::{html, json, junit};
+use hyperion_eval::report::{html, json, junit};
 
 /// Where cached responses live when neither `--cache-dir` nor `--no-cache` is given.
 const DEFAULT_CACHE_DIR: &str = ".hyperion/cache";
@@ -32,7 +33,9 @@ pub struct RunArgs {
     /// Target calls in flight at once, overriding the suite's default.
     #[arg(long, value_name = "N")]
     pub concurrency: Option<u32>,
-    /// Hard budget for one run, in US dollars.
+    /// Hard budget for one run, in US dollars. A trial starts only when spent plus in-flight
+    /// estimates plus its own estimate fit the budget, so overshoot is bounded by in-flight
+    /// trials costing more than estimated.
     #[arg(long, value_name = "USD")]
     pub budget_usd: Option<f64>,
     /// A JSON report to compare against.
@@ -44,7 +47,7 @@ pub struct RunArgs {
     /// Minimum pass rate for the gate, 0 to 1. Needs --gate.
     #[arg(long, value_name = "RATE")]
     pub min_pass_rate: Option<f64>,
-    /// Maximum regressed cases for the gate. Needs --gate.
+    /// Maximum regressed cases for the gate, compared with --baseline. Needs --gate.
     #[arg(long, value_name = "N")]
     pub max_regressions: Option<u32>,
     /// Write the JSON report here.
@@ -56,7 +59,8 @@ pub struct RunArgs {
     /// Write a standalone HTML report here.
     #[arg(long, value_name = "FILE")]
     pub html: Option<PathBuf>,
-    /// Directory for cached target and judge responses.
+    /// Directory for cached target and judge responses. A cache hit costs 0 and keeps the
+    /// recorded latency.
     #[arg(long, value_name = "DIR", conflicts_with = "no_cache")]
     pub cache_dir: Option<PathBuf>,
     /// Never reuse a cached target or judge response.
@@ -65,6 +69,9 @@ pub struct RunArgs {
     /// Run only the cases whose key matches this glob (`*`, `?`).
     #[arg(long, value_name = "GLOB")]
     pub filter: Option<String>,
+    /// Allow `extends` to reach a file outside the working directory.
+    #[arg(long)]
+    pub allow_extends_outside: bool,
     /// Block target and judge calls to private networks.
     #[arg(long)]
     pub strict_egress: bool,
@@ -78,14 +85,20 @@ enum Failure {
 pub async fn run(args: RunArgs) -> u8 {
     match execute(args).await {
         Ok(code) => code,
-        Err(Failure::Usage(message)) => {
+        Err(failure) => {
+            let message = match &failure {
+                Failure::Usage(message) | Failure::Run(message) => message,
+            };
             eprintln!("hyperion eval run: {message}");
-            exit::USAGE
+            failure_code(&failure)
         }
-        Err(Failure::Run(message)) => {
-            eprintln!("hyperion eval run: {message}");
-            exit::RUN_ERROR
-        }
+    }
+}
+
+fn failure_code(failure: &Failure) -> u8 {
+    match failure {
+        Failure::Usage(_) => exit::USAGE,
+        Failure::Run(_) => exit::RUN_ERROR,
     }
 }
 
@@ -103,6 +116,11 @@ async fn execute(args: RunArgs) -> Result<u8, Failure> {
         Some(path) => Some(json::read(path).map_err(Failure::Usage)?),
         None => None,
     };
+    if args.max_regressions.is_some() && baseline.is_none() {
+        eprintln!(
+            "warning: --max-regressions has no --baseline to compare against; it is not checked"
+        );
+    }
 
     let policy = egress_policy(args.strict_egress);
     let client = build_client(&policy).map_err(|error| Failure::Usage(error.to_string()))?;
@@ -111,19 +129,30 @@ async fn execute(args: RunArgs) -> Result<u8, Failure> {
 
     let mut plans = Vec::new();
     for path in &args.suites {
-        let loaded = loader::load(path).map_err(|error| Failure::Usage(error.to_string()))?;
-        let (suite, required_case_keys) = apply_filter(loaded, args.filter.as_deref())?;
-        plans.push(RunPlan {
-            suite,
-            required_case_keys,
-            trials: args.trials,
-            budget_micro_usd,
-            concurrency: args.concurrency,
-        });
+        let loaded = loader::load(path, args.allow_extends_outside)
+            .map_err(|error| Failure::Usage(error.to_string()))?;
+        let (suite, required_case_keys, skipped_required) =
+            apply_filter(loaded, args.filter.as_deref())?;
+        if !skipped_required.is_empty() {
+            eprintln!(
+                "warning: --filter skipped required case(s): {}; the gate does not check them",
+                skipped_required.join(", ")
+            );
+        }
+        plans.push((
+            RunPlan {
+                suite,
+                required_case_keys,
+                trials: args.trials,
+                budget_micro_usd,
+                concurrency: args.concurrency,
+            },
+            skipped_required,
+        ));
     }
 
     let mut reports = Vec::new();
-    for plan in &plans {
+    for (plan, skipped_required) in &plans {
         let target = build_suite_target(&plan.suite, &client, &policy, &prices, cache.clone())?;
         let judge = build_suite_judge(&plan.suite, &client, &policy, &prices, cache.clone())?;
         let runner = Runner::new(target, judge, Arc::clone(&prices));
@@ -137,6 +166,7 @@ async fn execute(args: RunArgs) -> Result<u8, Failure> {
         let progress = Progress::new(expected);
         let mut report = runner.run(plan, &progress).await.map_err(classify)?;
         finish(&mut report, plan, baseline.as_ref(), gate_spec.as_ref());
+        report.skipped_required.clone_from(skipped_required);
         print_summary(&report);
         reports.push(report);
     }
@@ -179,14 +209,14 @@ fn classify(error: EvalError) -> Failure {
     }
 }
 
-/// Keeps the case the filter asks for, and the required keys among them: an explicit filter is a
-/// choice, not a deletion, so it must not look like a required case went missing.
+/// Keeps the case the filter asks for. An explicit filter is a choice, not a deletion, so a
+/// required case it leaves out is reported and not gated instead of looking like a missing case.
 fn apply_filter(
     loaded: LoadedSuite,
     pattern: Option<&str>,
-) -> Result<(SuiteSpec, std::collections::BTreeSet<String>), Failure> {
+) -> Result<(SuiteSpec, std::collections::BTreeSet<String>, Vec<String>), Failure> {
     let Some(pattern) = pattern else {
-        return Ok((loaded.suite, loaded.required_case_keys));
+        return Ok((loaded.suite, loaded.required_case_keys, Vec::new()));
     };
     let mut suite = loaded.suite;
     suite
@@ -195,12 +225,23 @@ fn apply_filter(
     if suite.cases.is_empty() {
         return Err(Failure::Usage(format!("no case key matches \"{pattern}\"")));
     }
+    let skipped_required: Vec<String> = loaded
+        .required_case_keys
+        .iter()
+        .filter(|key| {
+            !suite
+                .cases
+                .iter()
+                .any(|case| case.key.as_str() == key.as_str())
+        })
+        .cloned()
+        .collect();
     let required_case_keys = loaded
         .required_case_keys
         .into_iter()
         .filter(|key| suite.cases.iter().any(|case| &case.key == key))
         .collect();
-    Ok((suite, required_case_keys))
+    Ok((suite, required_case_keys, skipped_required))
 }
 
 fn build_suite_target(
@@ -260,7 +301,7 @@ fn build_suite_judge(
     let api_key = spec
         .api_key_env
         .map(|name| format!("{{{{ secrets.{name} }}}}"));
-    let model = ChatModel::new(
+    let model = match ChatModel::new(
         ChatModelConfig {
             provider: spec.provider,
             model: spec.model,
@@ -273,13 +314,42 @@ fn build_suite_judge(
         client.clone(),
         policy.clone(),
         Arc::clone(prices),
-    )
-    .map_err(|error| Failure::Usage(format!("suite \"{}\": judge: {error}", suite.key)))?;
+    ) {
+        Ok(model) => model,
+        // A missing judge secret must not discard the target's trials: every judge call fails and
+        // the trial's error names the variable the operator has to set.
+        Err(ProviderError::MissingSecret(name)) => {
+            return Ok(Some(Arc::new(MissingSecretJudge { name }) as Arc<dyn Judge>));
+        }
+        Err(error) => {
+            return Err(Failure::Usage(format!(
+                "suite \"{}\": judge: {error}",
+                suite.key
+            )));
+        }
+    };
     let judge: Arc<dyn Judge> = Arc::new(LlmJudge::new(model));
     Ok(Some(match cache {
         Some(cache) => Arc::new(CachedJudge::new(judge, cache)),
         None => judge,
     }))
+}
+
+/// Stands in for a judge whose API key is not in the environment, so the run still measures the
+/// target and every judge trial reports which variable is missing.
+struct MissingSecretJudge {
+    name: String,
+}
+
+#[async_trait::async_trait]
+impl Judge for MissingSecretJudge {
+    async fn judge(&self, _request: &JudgeRequest) -> Result<JudgeVerdict, ProviderError> {
+        Err(ProviderError::MissingSecret(self.name.clone()))
+    }
+
+    fn cache_identity(&self) -> serde_json::Value {
+        serde_json::json!({"kind": "missing-secret", "name": self.name})
+    }
 }
 
 fn build_gate(
@@ -408,4 +478,18 @@ fn exit_code(reports: &[RunReport], gate_requested: bool) -> u8 {
         return exit::GATE_FAILED;
     }
     exit::OK
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Failure, classify, failure_code};
+    use crate::exit;
+    use hyperion_eval::EvalError;
+
+    #[test]
+    fn an_observer_error_is_a_run_error() {
+        let failure = classify(EvalError::Observer("the sink closed".to_owned()));
+        assert!(matches!(failure, Failure::Run(_)));
+        assert_eq!(failure_code(&failure), exit::RUN_ERROR);
+    }
 }

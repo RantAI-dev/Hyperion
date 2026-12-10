@@ -12,6 +12,7 @@ pub enum LoadError {
     Suite { path: PathBuf, message: String },
     Remote { path: PathBuf, entry: String },
     Cycle { path: PathBuf },
+    Outside { path: PathBuf },
     Inherit { path: PathBuf, message: String },
 }
 
@@ -32,6 +33,11 @@ impl fmt::Display for LoadError {
                     path.display()
                 )
             }
+            Self::Outside { path } => write!(
+                formatter,
+                "{}: extends a file outside the working directory; pass --allow-extends-outside to allow it",
+                path.display()
+            ),
             Self::Inherit { path, message } => write!(formatter, "{}: {message}", path.display()),
         }
     }
@@ -46,18 +52,35 @@ pub struct LoadedSuite {
 
 /// Reads `path`, resolves its `extends` chain root first and applies it.
 ///
+/// An `extends` path must stay inside the working directory unless `allow_outside` is set, so a
+/// suite checked into a repository cannot pull in a file from the rest of the machine.
+///
 /// # Errors
 /// `Read` for a missing or unreadable file, `Suite` for YAML or validation errors, `Remote` for a
-/// non-local `extends`, `Cycle` when a chain loops, `Inherit` when a child removes or rewrites a
-/// required case.
-pub fn load(path: &Path) -> Result<LoadedSuite, LoadError> {
+/// non-local `extends`, `Cycle` when a chain loops, `Outside` for an `extends` path that escapes
+/// the working directory, `Inherit` when a child removes or rewrites a required case.
+pub fn load(path: &Path, allow_outside: bool) -> Result<LoadedSuite, LoadError> {
+    let root = std::env::current_dir().map_err(|error| LoadError::Read {
+        path: path.to_path_buf(),
+        message: error.to_string(),
+    })?;
+    load_in(path, &root, allow_outside)
+}
+
+/// [`load`] with the containment root passed in, so tests do not depend on the process directory.
+fn load_in(path: &Path, root: &Path, allow_outside: bool) -> Result<LoadedSuite, LoadError> {
+    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let canonical = std::fs::canonicalize(path).map_err(|error| LoadError::Read {
         path: path.to_path_buf(),
         message: error.to_string(),
     })?;
-    let chain = resolve_chain(&canonical, &mut Vec::new())?;
+    let chain = resolve_chain(&canonical, &root, allow_outside, &mut Vec::new())?;
     let resolved = inherit::resolve(&chain).map_err(|error| LoadError::Inherit {
         path: canonical.clone(),
+        message: error.to_string(),
+    })?;
+    resolved.spec.validate().map_err(|error| LoadError::Suite {
+        path: canonical,
         message: error.to_string(),
     })?;
     let required_case_keys = resolved
@@ -73,7 +96,12 @@ pub fn load(path: &Path) -> Result<LoadedSuite, LoadError> {
     })
 }
 
-fn resolve_chain(path: &Path, stack: &mut Vec<PathBuf>) -> Result<Vec<SuiteSpec>, LoadError> {
+fn resolve_chain(
+    path: &Path,
+    root: &Path,
+    allow_outside: bool,
+    stack: &mut Vec<PathBuf>,
+) -> Result<Vec<SuiteSpec>, LoadError> {
     let canonical = std::fs::canonicalize(path).map_err(|error| LoadError::Read {
         path: path.to_path_buf(),
         message: error.to_string(),
@@ -85,7 +113,9 @@ fn resolve_chain(path: &Path, stack: &mut Vec<PathBuf>) -> Result<Vec<SuiteSpec>
         path: canonical.clone(),
         message: error.to_string(),
     })?;
-    let spec = SuiteSpec::from_yaml(&text).map_err(|error| LoadError::Suite {
+    // A child may declare no cases of its own and only extend; `load_in` validates the resolved
+    // suite, so parsing must not insist on cases here.
+    let spec: SuiteSpec = serde_norway::from_str(&text).map_err(|error| LoadError::Suite {
         path: canonical.clone(),
         message: error.to_string(),
     })?;
@@ -104,7 +134,14 @@ fn resolve_chain(path: &Path, stack: &mut Vec<PathBuf>) -> Result<Vec<SuiteSpec>
             .parent()
             .unwrap_or_else(|| Path::new("."))
             .join(entry);
-        chain.extend(resolve_chain(&parent, stack)?);
+        let parent = std::fs::canonicalize(&parent).map_err(|error| LoadError::Read {
+            path: parent.clone(),
+            message: error.to_string(),
+        })?;
+        if !allow_outside && !parent.starts_with(root) {
+            return Err(LoadError::Outside { path: parent });
+        }
+        chain.extend(resolve_chain(&parent, root, allow_outside, stack)?);
     }
     stack.pop();
     chain.push(spec);
@@ -120,7 +157,8 @@ mod tests {
         clippy::panic,
         reason = "tests"
     )]
-    use super::load;
+    use super::load_in;
+    use std::path::Path;
 
     const BASE: &str = r"
 version: 1
@@ -145,10 +183,16 @@ cases:
     input: hi
 ";
 
-    fn write(dir: &std::path::Path, name: &str, text: &str) -> std::path::PathBuf {
+    fn write(dir: &Path, name: &str, text: &str) -> std::path::PathBuf {
         let path = dir.join(name);
         std::fs::write(&path, text).unwrap();
         path
+    }
+
+    fn suite_with_extends(extends: &str) -> String {
+        format!(
+            "version: 1\nkey: child\nname: Child\nextends: [\"{extends}\"]\ncases:\n  - key: own\n    input: hi\n"
+        )
     }
 
     #[test]
@@ -156,7 +200,7 @@ cases:
         let dir = tempfile::tempdir().unwrap();
         write(dir.path(), "base.yaml", BASE);
         let child = write(dir.path(), "child.yaml", CHILD);
-        let loaded = load(&child).unwrap();
+        let loaded = load_in(&child, dir.path(), false).unwrap();
         let keys: Vec<&str> = loaded
             .suite
             .cases
@@ -186,7 +230,7 @@ cases:
             "leaf.yaml",
             "version: 1\nkey: leaf\nname: Leaf\nextends: [middle.yaml]\ncases:\n  - key: leaf\n    input: hi\n",
         );
-        let loaded = load(&leaf).unwrap();
+        let loaded = load_in(&leaf, dir.path(), false).unwrap();
         let keys: Vec<&str> = loaded
             .suite
             .cases
@@ -200,7 +244,7 @@ cases:
     fn a_missing_parent_names_the_parent_file() {
         let dir = tempfile::tempdir().unwrap();
         let child = write(dir.path(), "child.yaml", CHILD);
-        let error = load(&child).unwrap_err().to_string();
+        let error = load_in(&child, dir.path(), false).unwrap_err().to_string();
         assert!(error.contains("base.yaml"), "{error}");
     }
 
@@ -210,9 +254,9 @@ cases:
         let child = write(
             dir.path(),
             "child.yaml",
-            "version: 1\nkey: child\nname: Child\nextends: [\"https://example.com/base.yaml\"]\ncases: []\n",
+            "version: 1\nkey: child\nname: Child\nextends: [\"https://example.com/base.yaml\"]\ncases:\n  - key: own\n    input: hi\n",
         );
-        let error = load(&child).unwrap_err().to_string();
+        let error = load_in(&child, dir.path(), false).unwrap_err().to_string();
         assert!(error.contains("only local"), "{error}");
     }
 
@@ -222,14 +266,14 @@ cases:
         let a = write(
             dir.path(),
             "a.yaml",
-            "version: 1\nkey: a\nname: A\nextends: [b.yaml]\ncases: []\n",
+            "version: 1\nkey: a\nname: A\nextends: [b.yaml]\ncases:\n  - key: a\n    input: hi\n",
         );
         write(
             dir.path(),
             "b.yaml",
-            "version: 1\nkey: b\nname: B\nextends: [a.yaml]\ncases: []\n",
+            "version: 1\nkey: b\nname: B\nextends: [a.yaml]\ncases:\n  - key: b\n    input: hi\n",
         );
-        let error = load(&a).unwrap_err().to_string();
+        let error = load_in(&a, dir.path(), false).unwrap_err().to_string();
         assert!(error.contains("cycle"), "{error}");
     }
 
@@ -239,9 +283,9 @@ cases:
         let path = write(
             dir.path(),
             "bad.yaml",
-            "version: 1\nkey: NotKebab\nname: Bad\ncases: []\n",
+            "version: 1\nkey: NotKebab\nname: Bad\ncases:\n  - key: own\n    input: hi\n",
         );
-        let error = load(&path).unwrap_err().to_string();
+        let error = load_in(&path, dir.path(), false).unwrap_err().to_string();
         assert!(error.contains("/key"), "{error}");
         assert!(error.contains("lower kebab-case"), "{error}");
     }
@@ -253,9 +297,51 @@ cases:
         let child = write(
             dir.path(),
             "child.yaml",
-            "version: 1\nkey: child\nname: Child\nextends: [base.yaml]\noptOuts:\n  shared: not applicable\ncases: []\n",
+            "version: 1\nkey: child\nname: Child\nextends: [base.yaml]\noptOuts:\n  shared: not applicable\ncases:\n  - key: own\n    input: hi\n",
         );
-        let error = load(&child).unwrap_err().to_string();
+        let error = load_in(&child, dir.path(), false).unwrap_err().to_string();
         assert!(error.contains("required case"), "{error}");
+    }
+
+    #[test]
+    fn an_extends_path_may_not_escape_the_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        write(temp.path(), "escape.yaml", BASE);
+        let child = write(&root, "child.yaml", &suite_with_extends("../escape.yaml"));
+
+        let error = load_in(&child, &root, false).unwrap_err().to_string();
+        assert!(error.contains("outside the working directory"), "{error}");
+        // The same file loads when the caller allows it.
+        assert!(load_in(&child, &root, true).is_ok());
+    }
+
+    #[test]
+    fn an_absolute_extends_outside_the_root_is_refused() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        let outside = write(temp.path(), "absolute.yaml", BASE);
+        let child = write(
+            &root,
+            "child.yaml",
+            &suite_with_extends(&outside.display().to_string()),
+        );
+
+        let error = load_in(&child, &root, false).unwrap_err().to_string();
+        assert!(error.contains("outside the working directory"), "{error}");
+    }
+
+    #[test]
+    fn an_absolute_extends_inside_the_root_is_allowed() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = write(dir.path(), "base.yaml", BASE);
+        let child = write(
+            dir.path(),
+            "child.yaml",
+            &suite_with_extends(&base.display().to_string()),
+        );
+        assert!(load_in(&child, dir.path(), false).is_ok());
     }
 }

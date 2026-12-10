@@ -1,12 +1,13 @@
 //! The evaluation runner: expands a suite into trials, calls the target and judges, scores each
 //! trial with the rules in `hyperion-core`, enforces the budget and aggregates the result.
 //!
-//! The worker persists trials through [`RunObserver`]; the CLI prints them. Nothing here reads a
-//! file, a database or a terminal.
+//! The worker follows a run through [`RunObserver`]; the CLI prints it. The [`report`] module turns
+//! a finished run into JSON, JUnit XML or a standalone HTML page, so the CLI and the API serve the
+//! same report.
 mod error;
 mod observer;
 mod plan;
-mod report;
+pub mod report;
 mod runner;
 mod time;
 

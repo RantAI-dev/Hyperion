@@ -400,12 +400,13 @@ async fn the_budget_stops_scheduling_and_still_aggregates() {
             vec![icontains("refund")],
         ),
     ]));
-    plan.budget_micro_usd = Some(1);
+    plan.budget_micro_usd = Some(350);
     plan.concurrency = Some(1);
     let runner = Runner::new(openai_target(&server.uri()), None, prices());
     let report = runner.run(&plan, &NoopObserver).await.unwrap();
 
-    // One trial ran (it cost 300 micro-USD), then the budget stopped the queue.
+    // One trial ran (it cost 300 micro-USD, the estimator's per-trial figure), then reserving the
+    // next one would pass the 350 micro-USD budget and stopped the queue.
     assert_eq!(report.trials.len(), 1);
     assert_eq!(report.status, RunStatus::Failed);
     assert_eq!(report.error.as_deref(), Some("budget_exceeded"));
@@ -413,6 +414,39 @@ async fn the_budget_stops_scheduling_and_still_aggregates() {
     assert_eq!(report.outcomes[0].trials, 1);
     assert_eq!(report.outcomes[1].trials, 0);
     assert!(!report.outcomes[1].is_passed);
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn the_budget_reserves_in_flight_trials_at_concurrency_eight() {
+    let server = MockServer::start().await;
+    mock_completion(&server, TARGET_MODEL, "Refund within 14 days.", 3).await;
+    let cases = (0..8)
+        .map(|index| {
+            case(
+                &format!("refund-{index}"),
+                "How do I get a refund?",
+                vec![icontains("refund")],
+            )
+        })
+        .collect();
+    let mut plan = plan_for(suite(cases));
+    plan.budget_micro_usd = Some(1_000);
+    plan.concurrency = Some(8);
+    let runner = Runner::new(openai_target(&server.uri()), None, prices());
+    let report = runner.run(&plan, &NoopObserver).await.unwrap();
+
+    // Each trial costs 300 and the estimator knows it: three fit inside 1000 while in flight, and
+    // the fourth reservation does not. More than that would have started under the old check.
+    assert_eq!(report.trials.len(), 3);
+    assert_eq!(report.summary.cost_micro_usd, MicroUsd(900));
+    assert!(
+        report.summary.cost_micro_usd.0 <= 1_000 + 300,
+        "spent {} passed the budget plus one trial",
+        report.summary.cost_micro_usd.0
+    );
+    assert_eq!(report.status, RunStatus::Failed);
+    assert_eq!(report.error.as_deref(), Some("budget_exceeded"));
     server.verify().await;
 }
 
@@ -466,6 +500,45 @@ async fn cancellation_stops_new_trials() {
     assert_eq!(report.trials.len(), 1);
     assert_eq!(report.outcomes.len(), 2);
     assert!(report.error.is_none());
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn an_observer_error_stops_the_run() {
+    struct FailingObserver;
+
+    #[async_trait::async_trait]
+    impl RunObserver for FailingObserver {
+        async fn trial_finished(
+            &self,
+            _trial: &hyperion_core::TrialResult,
+            _done: u32,
+            _total: u32,
+        ) -> Result<(), crate::EvalError> {
+            Err(crate::EvalError::Observer("the sink closed".to_owned()))
+        }
+    }
+
+    let server = MockServer::start().await;
+    mock_completion(&server, TARGET_MODEL, "Refund within 14 days.", 1).await;
+    let mut plan = plan_for(suite(vec![
+        case(
+            "a-refund",
+            "How do I get a refund?",
+            vec![icontains("refund")],
+        ),
+        case(
+            "b-refund",
+            "How do I get a refund?",
+            vec![icontains("refund")],
+        ),
+    ]));
+    plan.concurrency = Some(1);
+    let runner = Runner::new(openai_target(&server.uri()), None, prices());
+    let error = runner.run(&plan, &FailingObserver).await.unwrap_err();
+
+    assert!(matches!(error, crate::EvalError::Observer(_)), "{error}");
+    // The second trial never started after the observer refused the first.
     server.verify().await;
 }
 

@@ -31,8 +31,11 @@ Run a suite locally, without a server:
 
 ```bash
 hyperion eval run examples/support-bot.suite.yaml
-hyperion gate --min-pass-rate 0.9
+hyperion gate report.json --min-pass-rate 0.9
+hyperion import promptfoo promptfooconfig.yaml --out support.suite.yaml
 ```
+
+Every command and flag is in [docs/cli.md](docs/cli.md).
 
 ## Develop
 

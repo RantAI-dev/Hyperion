@@ -4,7 +4,8 @@ use std::fmt::Write as _;
 
 use chrono::{DateTime, Utc};
 use hyperion_core::{CaseChange, CaseOutcome, RunStatus, TrialResult, trial_passed};
-use hyperion_eval::RunReport;
+
+use super::RunReport;
 
 const STYLE: &str = r#"
 :root{--ink:#1b1b1f;--muted:#5b5b66;--line:#d9d9e0;--surface:#ffffff;--sunken:#f6f6f8;--good:#1a7f37;--bad:#b42318}
@@ -56,7 +57,11 @@ section.gate.fail{border-left-color:var(--bad)}
 #[must_use]
 pub fn render(reports: &[RunReport]) -> String {
     let mut out = String::new();
-    out.push_str("<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n");
+    out.push_str("<!doctype html>\n<html lang=\"en\">\n<head>\n");
+    out.push_str(
+        "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data:\">\n",
+    );
+    out.push_str("<meta charset=\"utf-8\">\n");
     out.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
     out.push_str("<meta name=\"generator\" content=\"hyperion\">\n");
     out.push_str("<title>Hyperion run report</title>\n<style>");
@@ -384,7 +389,12 @@ pub fn escape(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::panic, reason = "tests")]
+    #![allow(
+        clippy::unwrap_used,
+        clippy::indexing_slicing,
+        clippy::panic,
+        reason = "tests"
+    )]
     use super::{escape, render};
     use crate::report::fixture;
 
@@ -430,6 +440,36 @@ mod tests {
         let page = render(&[fixture::report(), fixture::other_report()]);
         assert!(page.matches("<header class=\"run\">").count() == 2);
         assert!(page.contains("<h1>greeting-bot</h1>"));
+    }
+
+    #[test]
+    fn a_content_security_policy_is_the_first_head_element() {
+        let page = render(&[fixture::report()]);
+        let head = page.find("<head>").unwrap();
+        let policy = page
+            .find("<meta http-equiv=\"Content-Security-Policy\"")
+            .unwrap();
+        let charset = page.find("<meta charset=\"utf-8\">").unwrap();
+        assert!(head < policy && policy < charset, "{page}");
+        assert!(
+            page.contains(
+                "content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data:\""
+            ),
+            "{page}"
+        );
+    }
+
+    #[test]
+    fn a_style_end_tag_in_text_cannot_break_out() {
+        let mut report = fixture::report();
+        report.error = Some("bad </style><script>alert(1)</script>".to_owned());
+        report.trials[1].scores[0].reason =
+            Some("because </style><script>alert(2)</script>".to_owned());
+        let page = render(std::slice::from_ref(&report));
+        // Only the page's own closing tag survives; the copies in text are escaped.
+        assert_eq!(page.matches("</style>").count(), 1, "{page}");
+        assert!(!page.contains("<script"), "{page}");
+        assert!(page.contains("&lt;/style&gt;"), "{page}");
     }
 
     #[test]

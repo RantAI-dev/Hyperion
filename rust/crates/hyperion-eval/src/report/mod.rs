@@ -1,4 +1,9 @@
-//! The finished run: trials, per-case outcomes, the summary, an optional comparison and gate.
+//! The finished run: trials, per-case outcomes, the summary, an optional comparison and gate,
+//! and the JSON, JUnit and HTML forms of it the CLI and the API both serve.
+pub mod html;
+pub mod json;
+pub mod junit;
+
 use std::collections::BTreeSet;
 
 use chrono::{DateTime, Utc};
@@ -35,6 +40,9 @@ pub struct RunReport {
     pub finished_at: DateTime<Utc>,
     #[serde(default)]
     pub error: Option<String>,
+    /// Required cases an explicit `--filter` left out. The run is not gated on them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped_required: Vec<String>,
 }
 
 /// Recompute outcomes, summary, comparison and gate from `report.trials`.
@@ -92,3 +100,6 @@ pub fn required_keys(report: &RunReport) -> BTreeSet<String> {
         .map(|outcome| outcome.case_key.clone())
         .collect()
 }
+
+#[cfg(test)]
+pub(crate) mod fixture;

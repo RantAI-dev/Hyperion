@@ -11,12 +11,15 @@ pub struct ValidateArgs {
     /// Suite files to check.
     #[arg(required = true, value_name = "FILE")]
     pub files: Vec<PathBuf>,
+    /// Allow `extends` to reach a file outside the working directory.
+    #[arg(long)]
+    pub allow_extends_outside: bool,
 }
 
 pub fn validate(args: ValidateArgs) -> u8 {
     let mut failed = false;
     for path in &args.files {
-        match loader::load(path) {
+        match loader::load(path, args.allow_extends_outside) {
             Ok(loaded) => println!(
                 "{}: ok ({} case(s))",
                 path.display(),

@@ -42,11 +42,34 @@ impl Runner {
         estimate(plan, &self.prices, model)
     }
 
+    /// What one trial of the plan should cost, from the target's own identity (which names its
+    /// model) and the price table. `None` when the target has no priceable model, so the runner
+    /// falls back to the largest trial it has seen.
+    fn trial_estimate(&self, plan: &RunPlan) -> Option<i64> {
+        let identity = self.target.cache_identity();
+        let model = identity.get("model").and_then(serde_json::Value::as_str)?;
+        let priced = estimate(plan, &self.prices, Some(model));
+        if priced.trials == 0 {
+            return None;
+        }
+        let trials = i64::from(priced.trials);
+        let per_trial = priced
+            .estimated_cost_micro_usd
+            .0
+            .saturating_add(trials - 1)
+            .max(0)
+            / trials;
+        (per_trial > 0).then_some(per_trial)
+    }
+
     /// Runs every trial of the plan, at most `plan.concurrency()` at a time.
     ///
-    /// A target or judge error becomes the trial's `error`; the run continues. The budget is
-    /// checked before each trial starts, so a trial that already began is always allowed to
-    /// finish and be counted. A cancelled observer stops new trials the same way.
+    /// A target or judge error becomes the trial's `error`; the run continues. Before a trial
+    /// starts, its estimated cost is reserved against the budget: it starts only when the cost of
+    /// finished trials, the estimates of in-flight trials and its own estimate all fit. A trial
+    /// that already began is always allowed to finish and be counted, so the run can overshoot by
+    /// at most one in-flight trial that costs more than its estimate. A cancelled observer stops
+    /// new trials the same way.
     ///
     /// # Errors
     /// `Config` when a trial task panics, `Render` when a case template is wrong, and whatever
@@ -69,10 +92,15 @@ impl Runner {
         let total = u32::try_from(tasks.len()).unwrap_or(u32::MAX);
         let concurrency = usize::try_from(plan.concurrency()).unwrap_or(1);
         let budget = plan.budget();
+        let per_trial_estimate = self.trial_estimate(plan);
         let semaphore = Arc::new(Semaphore::new(concurrency));
-        let mut join: JoinSet<TrialResult> = JoinSet::new();
+        let mut join: JoinSet<(TrialResult, i64)> = JoinSet::new();
         let mut trials: Vec<TrialResult> = Vec::with_capacity(tasks.len());
         let mut spent = MicroUsd(0);
+        // Micro-USD reserved for trials still in flight, and the largest cost seen so far, which
+        // stands in for an estimate when the plan cannot price the target.
+        let mut reserved = 0i64;
+        let mut largest_actual = 0i64;
         let mut next = 0usize;
         let mut done = 0u32;
         let mut cancelled = false;
@@ -84,8 +112,9 @@ impl Runner {
                     cancelled = true;
                     break;
                 }
+                let estimate = per_trial_estimate.unwrap_or(largest_actual);
                 if let Some(limit) = budget
-                    && spent.0 >= limit
+                    && spent.0.saturating_add(reserved).saturating_add(estimate) > limit
                 {
                     over_budget = true;
                     break;
@@ -96,12 +125,17 @@ impl Runner {
                 let Some(trial) = tasks.get(next) else { break };
                 let (case, index) = trial.clone();
                 next += 1;
+                let reservation = if budget.is_some() { estimate } else { 0 };
+                reserved = reserved.saturating_add(reservation);
                 let target = Arc::clone(&self.target);
                 let judge = self.judge.clone();
                 let defaults = Arc::clone(&defaults);
                 join.spawn(async move {
                     let _permit = permit;
-                    run_trial(target.as_ref(), judge.as_deref(), &case, index, &defaults).await
+                    (
+                        run_trial(target.as_ref(), judge.as_deref(), &case, index, &defaults).await,
+                        reservation,
+                    )
                 });
             }
             if join.is_empty() {
@@ -110,10 +144,13 @@ impl Runner {
             let Some(joined) = join.join_next().await else {
                 break;
             };
-            let trial = joined.map_err(|error| {
+            let (trial, reservation) = joined.map_err(|error| {
                 EvalError::Config(format!("a trial task did not finish: {error}"))
             })?;
-            spent = spent.saturating_add(trial_cost(&trial));
+            reserved = reserved.saturating_sub(reservation);
+            let cost = trial_cost(&trial);
+            spent = spent.saturating_add(cost);
+            largest_actual = largest_actual.max(cost.0);
             done = done.saturating_add(1);
             observer.trial_finished(&trial, done, total).await?;
             trials.push(trial);
@@ -148,6 +185,7 @@ impl Runner {
             started_at,
             finished_at: Utc::now(),
             error,
+            skipped_required: Vec::new(),
         };
         finish(&mut report, plan, None, None);
         Ok(report)
@@ -335,6 +373,7 @@ fn describe(error: &ProviderError) -> String {
         ProviderError::Response(_) => "The target response could not be read.".to_owned(),
         ProviderError::Timeout => "The target did not answer before the timeout.".to_owned(),
         ProviderError::Network(_) => "The target could not be reached.".to_owned(),
-        ProviderError::MissingSecret(_) => "A secret the target needs is not set.".to_owned(),
+        // The name is configuration, not a value; an operator needs it to know what to set.
+        ProviderError::MissingSecret(name) => format!("The secret {name} is not set."),
     }
 }

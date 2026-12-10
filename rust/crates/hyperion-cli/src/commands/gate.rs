@@ -5,7 +5,7 @@ use clap::Args;
 use hyperion_core::{GateReasonCode, GateSpec, compare, evaluate_gate};
 
 use crate::exit;
-use crate::report::json;
+use hyperion_eval::report::json;
 
 #[derive(Debug, Args)]
 pub struct GateArgs {

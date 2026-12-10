@@ -1,7 +1,7 @@
 //! `--out`: the `RunReport` as JSON. One suite writes the object; several write an array of them.
 use std::path::Path;
 
-use hyperion_eval::RunReport;
+use super::RunReport;
 
 /// Writes the reports, creating missing parent directories.
 ///
@@ -32,7 +32,7 @@ pub fn read(path: &Path) -> Result<RunReport, String> {
         serde_json::Value::Array(items) => {
             if items.len() != 1 {
                 return Err(format!(
-                    "{}: holds {} runs; hyperion gate reads one run at a time",
+                    "{}: holds {} runs; read one run at a time",
                     path.display(),
                     items.len()
                 ));
@@ -64,10 +64,34 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::panic, reason = "tests")]
     use super::{read, write, write_text};
     use crate::report::fixture;
+    use std::path::{Path, PathBuf};
+
+    /// A fresh directory under the system temporary directory, removed on drop. The report
+    /// writers are testable without pulling in a temp-directory crate.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new() -> Self {
+            let path =
+                std::env::temp_dir().join(format!("hyperion-report-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
 
     #[test]
     fn one_run_round_trips_as_an_object() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = TempDir::new();
         let path = dir.path().join("nested/report.json");
         write(&path, &[fixture::report()]).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
@@ -80,7 +104,7 @@ mod tests {
 
     #[test]
     fn several_runs_write_an_array() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = TempDir::new();
         let path = dir.path().join("report.json");
         write(&path, &[fixture::report(), fixture::other_report()]).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
@@ -91,7 +115,7 @@ mod tests {
 
     #[test]
     fn a_single_iteration_of_an_array_reads_back() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = TempDir::new();
         let path = dir.path().join("report.json");
         let text = serde_json::to_string(&vec![fixture::report()]).unwrap();
         std::fs::write(&path, text).unwrap();
@@ -100,7 +124,7 @@ mod tests {
 
     #[test]
     fn a_missing_or_invalid_file_names_itself() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = TempDir::new();
         let missing = dir.path().join("nope.json");
         let error = read(&missing).unwrap_err();
         assert!(error.contains("nope.json"), "{error}");
@@ -112,9 +136,30 @@ mod tests {
 
     #[test]
     fn write_text_creates_parent_directories() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = TempDir::new();
         let path = dir.path().join("a/b/report.xml");
         write_text(&path, "<x/>").unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "<x/>");
+    }
+
+    #[test]
+    fn skipped_required_is_written_only_when_the_filter_left_one_out() {
+        let dir = TempDir::new();
+        let empty = dir.path().join("empty.json");
+        write(&empty, &[fixture::report()]).unwrap();
+        let text = std::fs::read_to_string(&empty).unwrap();
+        assert!(!text.contains("skippedRequired"), "{text}");
+
+        let mut report = fixture::report();
+        report.skipped_required = vec!["shipping-policy".to_owned()];
+        let marked = dir.path().join("marked.json");
+        write(&marked, std::slice::from_ref(&report)).unwrap();
+        let text = std::fs::read_to_string(&marked).unwrap();
+        assert!(text.contains("\"skippedRequired\""), "{text}");
+        assert!(text.contains("shipping-policy"), "{text}");
+        assert_eq!(
+            read(&marked).unwrap().skipped_required,
+            report.skipped_required
+        );
     }
 }

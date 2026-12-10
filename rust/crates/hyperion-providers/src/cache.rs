@@ -121,7 +121,8 @@ impl ResponseCache for FsCache {
 /// A target wrapped with cache lookup. The request part of the key includes
 /// messages, vars, and `trial_index` (so each trial is cached separately)
 /// but not `traceparent` or `timeout_ms`. A hit returns the stored output
-/// with its stored latency. Errors are never cached.
+/// with its stored latency and costs nothing, because no model ran. Errors
+/// are never cached.
 pub struct CachedTarget {
     inner: Arc<dyn Target>,
     cache: Arc<dyn ResponseCache>,
@@ -140,8 +141,11 @@ impl Target for CachedTarget {
         let request_part = target_request_part(req);
         let key = cache_key(&self.inner.cache_identity(), &request_part);
         if let Some(stored) = self.cache.get(&key).await
-            && let Ok(output) = serde_json::from_value(stored)
+            && let Ok(mut output) = serde_json::from_value::<TargetOutput>(stored)
         {
+            // A cache hit costs nothing: no model ran. The latency is what the call took when
+            // it did run, and stays with the cached output.
+            output.cost_micro_usd = hyperion_core::MicroUsd(0);
             return Ok(output);
         }
         let output = self.inner.call(req).await?;
@@ -360,6 +364,50 @@ mod tests {
         let mut other = base.clone();
         other.trial_index = 1;
         target.call(&other).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_cached_target_hit_costs_nothing_and_keeps_its_latency() {
+        use super::{CachedTarget, MemoryCache};
+        use crate::error::ProviderError;
+        use crate::target::{Target, TargetRequest};
+        use hyperion_core::{MicroUsd, TargetOutput};
+        use serde_json::{Value, json};
+        use std::sync::Arc;
+
+        struct PricedTarget;
+
+        #[async_trait::async_trait]
+        impl Target for PricedTarget {
+            async fn call(&self, _req: &TargetRequest) -> Result<TargetOutput, ProviderError> {
+                Ok(TargetOutput {
+                    text: "priced".to_string(),
+                    latency_ms: 42,
+                    cost_micro_usd: MicroUsd(100),
+                    ..TargetOutput::default()
+                })
+            }
+
+            fn cache_identity(&self) -> Value {
+                json!({"kind": "priced-test-target"})
+            }
+        }
+
+        let target = CachedTarget::new(Arc::new(PricedTarget), Arc::new(MemoryCache::new()));
+        let req = TargetRequest {
+            messages: vec![hyperion_core::Message {
+                role: hyperion_core::Role::User,
+                content: "hi".to_string(),
+            }],
+            trial_index: 0,
+            ..Default::default()
+        };
+        let first = target.call(&req).await.unwrap();
+        let second = target.call(&req).await.unwrap();
+        assert_eq!(first.cost_micro_usd, MicroUsd(100));
+        assert_eq!(second.cost_micro_usd, MicroUsd(0));
+        assert_eq!(second.latency_ms, first.latency_ms);
+        assert_eq!(second.text, first.text);
     }
 
     #[tokio::test]
