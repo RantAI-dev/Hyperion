@@ -74,6 +74,10 @@ async fn list_orgs(
             }))
         }
         CallerKind::ApiKey(key) => {
+            if key.project_id.is_some() {
+                return Err(AppError::forbidden()
+                    .message("A project key cannot list organisations. Use an org-level key."));
+            }
             let mut tx = state.db().system().await?;
             let org = orgs::by_id(&mut tx, key.org_id).await?;
             tx.commit().await?;

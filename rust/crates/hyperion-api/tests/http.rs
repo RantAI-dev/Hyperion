@@ -109,6 +109,51 @@ async fn every_error_uses_one_body_and_echoes_the_request_id() {
 }
 
 #[tokio::test]
+async fn instants_carry_exactly_three_fractional_digits() {
+    let app = TestApp::new().await;
+    let (cookie, signup) = app.signup("owner@example.com", "Acme").await;
+    let org_id = common::id_of(&signup, "/org/id");
+    assert_millis(&signup["user"]["createdAt"]);
+    assert_millis(&signup["org"]["createdAt"]);
+    assert_millis(&signup["org"]["updatedAt"]);
+
+    let project_id = app.create_project(&cookie, &org_id, "Support").await;
+    let project = app
+        .get(&format!("/v1/projects/{project_id}"), Auth::Cookie(&cookie))
+        .await;
+    assert_eq!(project.status, StatusCode::OK, "{}", project.body);
+    assert_millis(&project.json()["createdAt"]);
+
+    // Audit events are database rows, not an API view, and use the same helper.
+    let events = app
+        .get(
+            &format!("/v1/orgs/{org_id}/audit-events"),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(events.status, StatusCode::OK, "{}", events.body);
+    assert_millis(&events.json()["data"][0]["createdAt"]);
+
+    app.shutdown().await;
+}
+
+fn assert_millis(value: &serde_json::Value) {
+    let text = value.as_str().expect("an instant is a string");
+    assert_eq!(text.len(), 24, "not millisecond precision: {text}");
+    assert!(text.ends_with('Z'), "not UTC with Z: {text}");
+    let bytes = text.as_bytes();
+    assert_eq!(bytes[19], b'.', "no fractional part: {text}");
+    assert!(
+        bytes[20..23].iter().all(|byte| byte.is_ascii_digit()),
+        "not three digits: {text}"
+    );
+    assert!(
+        chrono::DateTime::parse_from_rfc3339(text).is_ok(),
+        "not RFC 3339: {text}"
+    );
+}
+
+#[tokio::test]
 async fn the_web_app_and_the_embed_script_are_served_from_their_directories() {
     let root = std::env::temp_dir().join(format!("hyperion-api-static-{}", Uuid::now_v7()));
     let web: PathBuf = root.join("web");

@@ -72,17 +72,18 @@ pub struct PageRequest {
 }
 
 impl PageRequest {
-    /// Clamps `limit` to `1..=MAX_LIMIT` (default [`DEFAULT_LIMIT`]) and decodes the cursor.
+    /// Keeps `limit` within `1..=MAX_LIMIT` (default [`DEFAULT_LIMIT`]) and decodes the cursor. A
+    /// limit of zero or less is `InvalidLimit`: clamping it would answer a different question
+    /// silently.
     ///
     /// # Errors
-    /// `DbError::InvalidCursor` when `limit` is negative or `cursor` is malformed.
+    /// `DbError::InvalidLimit` when `limit` is zero or negative; `DbError::InvalidCursor` when
+    /// `cursor` is malformed.
     pub fn clamped(limit: Option<i64>, cursor: Option<String>) -> Result<Self, DbError> {
         let limit = match limit {
             None => DEFAULT_LIMIT,
-            Some(value) if value < 0 => return Err(DbError::InvalidCursor),
-            Some(value) => u32::try_from(value)
-                .map_or(MAX_LIMIT, |limit| limit.min(MAX_LIMIT))
-                .max(1),
+            Some(value) if value < 1 => return Err(DbError::InvalidLimit),
+            Some(value) => u32::try_from(value).map_or(MAX_LIMIT, |limit| limit.min(MAX_LIMIT)),
         };
         Ok(Self {
             limit,
@@ -145,7 +146,11 @@ mod tests {
         );
         assert!(matches!(
             PageRequest::clamped(Some(-1), None),
-            Err(DbError::InvalidCursor)
+            Err(DbError::InvalidLimit)
+        ));
+        assert!(matches!(
+            PageRequest::clamped(Some(0), None),
+            Err(DbError::InvalidLimit)
         ));
     }
 

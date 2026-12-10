@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 
+use chrono::Utc;
 use hyperion_db::repo::embed_keys;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
 use serde::{Deserialize, Serialize};
@@ -75,6 +76,10 @@ pub async fn caller(state: &AppState, token: &str, origin: Option<&str>) -> ApiR
     if claims.exp <= claims.iat || claims.exp - claims.iat > MAX_LIFETIME_SECONDS {
         return Err(AppError::unauthenticated());
     }
+    // A clock ahead of ours is skew, up to LEEWAY_SECONDS; further than that is a forged `iat`.
+    if claims.iat > Utc::now().timestamp() + i64::try_from(LEEWAY_SECONDS).unwrap_or(i64::MAX) {
+        return Err(AppError::unauthenticated());
+    }
 
     let mut tx = state.db().tenant(key.org_id).await?;
     let stored = embed_keys::get(&mut tx, key.org_id, key.id).await?;
@@ -82,15 +87,15 @@ pub async fn caller(state: &AppState, token: &str, origin: Option<&str>) -> ApiR
     let stored = stored
         .filter(|row| row.revoked_at.is_none())
         .ok_or_else(AppError::unauthenticated)?;
-    if let (Some(origin), false) = (origin, stored.allowed_origins.is_empty())
-        && !stored
-            .allowed_origins
-            .iter()
-            .any(|allowed| allowed == origin)
-    {
-        return Err(
-            AppError::forbidden().message("This embed key does not allow requests from that site.")
-        );
+    if !stored.allowed_origins.is_empty() {
+        // A restricted key is only usable from a browser page on one of its sites. `null` is the
+        // opaque origin of a sandboxed page, not a match.
+        let allowed =
+            origin.is_some_and(|origin| stored.allowed_origins.iter().any(|site| site == origin));
+        if !allowed {
+            return Err(AppError::forbidden()
+                .message("This embed key does not allow requests from that site."));
+        }
     }
 
     Ok(Caller {

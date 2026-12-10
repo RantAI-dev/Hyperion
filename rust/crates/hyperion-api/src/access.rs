@@ -1,6 +1,10 @@
-//! What a caller may reach. `/v1/orgs/{orgId}` needs membership of that org; `/v1/projects/{id}`
-//! needs membership, an API key for that project or org, or an embed token for it. An id the caller
-//! cannot reach is always `404`, so another tenant's ids look like ids that do not exist.
+//! What a caller may reach. `/v1/orgs/{orgId}` needs membership of that org or an org-level key;
+//! `/v1/projects/{id}` needs membership, an API key for that project or org, or an embed token for
+//! it. An id the caller cannot reach is always `404`, so another tenant's ids look like ids that do
+//! not exist.
+//!
+//! Embed tokens are denied by default: `ProjectAccess` rejects one unless the route declared the
+//! embed view it serves with [`EmbedRoute`]. A route that forgets to declare is closed, not open.
 
 use axum::extract::{FromRequestParts, RawPathParams};
 use axum::http::request::Parts;
@@ -10,6 +14,11 @@ use uuid::Uuid;
 use crate::auth::{Caller, CallerKind};
 use crate::error::{ApiResult, AppError};
 use crate::state::AppState;
+
+/// The embed view a route serves, added to the request by that route's method router. Absent means
+/// no embed token may use the route at all.
+#[derive(Debug, Clone, Copy)]
+pub struct EmbedRoute(pub &'static str);
 
 /// The UUID under a named path parameter, whatever else the route carries.
 async fn path_uuid<S: Send + Sync>(parts: &mut Parts, state: &S, name: &str) -> ApiResult<Uuid> {
@@ -103,15 +112,18 @@ impl FromRequestParts<AppState> for OrgAccess {
                 Some(role.ok_or_else(AppError::not_found)?)
             }
             CallerKind::ApiKey(key) => {
+                if key.project_id.is_some() {
+                    return Err(AppError::forbidden()
+                        .message("A project key cannot reach an organisation-level endpoint."));
+                }
                 if key.org_id != org_id {
                     return Err(AppError::not_found());
                 }
                 None
             }
-            CallerKind::Embed(embed) => {
-                if embed.org_id != org_id {
-                    return Err(AppError::not_found());
-                }
+            // No org route serves an embed view; that is a property of the whole group, so it is
+            // refused before the id is compared.
+            CallerKind::Embed(_) => {
                 return Err(AppError::forbidden()
                     .message("An embed token does not manage an organisation."));
             }
@@ -145,18 +157,6 @@ impl ProjectAccess {
     /// `403 permission_denied`.
     pub fn require(&self, need: Need) -> ApiResult<()> {
         check(&self.caller, self.role.as_deref(), need)
-    }
-
-    /// Rejects an embed token that does not carry `view`.
-    ///
-    /// # Errors
-    /// `403 permission_denied`.
-    pub fn require_embed_view(&self, view: &str) -> ApiResult<()> {
-        if self.caller.embed().is_some() && !self.caller.has_embed_view(view) {
-            return Err(AppError::forbidden()
-                .message("This embed token does not include the view this endpoint serves."));
-        }
-        Ok(())
     }
 
     /// An embed token pinned to one target sees no other target.
@@ -223,6 +223,19 @@ impl FromRequestParts<AppState> for ProjectAccess {
                 })
             }
             CallerKind::Embed(embed) => {
+                // Deny by default: only a route that declared its embed view may use a token.
+                let view = parts
+                    .extensions
+                    .get::<EmbedRoute>()
+                    .map(|route| route.0)
+                    .ok_or_else(|| {
+                        AppError::forbidden().message("No embed view is served on this endpoint.")
+                    })?;
+                if !embed.views.iter().any(|granted| granted == view) {
+                    return Err(AppError::forbidden().message(
+                        "This embed token does not include the view this endpoint serves.",
+                    ));
+                }
                 if embed.project_id != project_id {
                     return Err(AppError::not_found());
                 }

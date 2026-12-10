@@ -26,7 +26,9 @@ pub struct SuiteView {
     pub revision: i32,
     pub is_archived: bool,
     pub case_count: i64,
+    #[serde(serialize_with = "hyperion_db::time::serialize")]
     pub created_at: DateTime<Utc>,
+    #[serde(serialize_with = "hyperion_db::time::serialize")]
     pub updated_at: DateTime<Utc>,
 }
 
@@ -68,7 +70,9 @@ pub struct CaseView {
     pub position: i32,
     pub source_trace_id: Option<String>,
     pub is_archived: bool,
+    #[serde(serialize_with = "hyperion_db::time::serialize")]
     pub created_at: DateTime<Utc>,
+    #[serde(serialize_with = "hyperion_db::time::serialize")]
     pub updated_at: DateTime<Utc>,
 }
 

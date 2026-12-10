@@ -43,6 +43,9 @@ pub struct ApiConfig {
     pub encryption_key: Vec<u8>,
     /// `HYPERION_OPEN_SIGNUP`: whether anyone may create an account.
     pub open_signup: bool,
+    /// `HYPERION_TRUST_PROXY`: whether `X-Forwarded-For` names the client. Only set behind a proxy
+    /// that overwrites the header; otherwise a caller could choose its own IP for the throttle.
+    pub trust_proxy: bool,
     /// `HYPERION_COOKIE_SECURE`: whether the session cookie carries `Secure`.
     pub cookie_secure: bool,
     /// `HYPERION_WEB_DIR`: the built web app, served at `/`.
@@ -82,6 +85,7 @@ impl ApiConfig {
         }
         let encryption_key = decode_key(&required("HYPERION_ENCRYPTION_KEY")?)?;
         let open_signup = boolean("HYPERION_OPEN_SIGNUP")?.unwrap_or(false);
+        let trust_proxy = boolean("HYPERION_TRUST_PROXY")?.unwrap_or(false);
         let cookie_secure = boolean("HYPERION_COOKIE_SECURE")?.unwrap_or(true);
         let web_dir = directory("HYPERION_WEB_DIR")?;
         let embed_dir = directory("HYPERION_EMBED_DIR")?;
@@ -106,6 +110,7 @@ impl ApiConfig {
             public_url,
             encryption_key,
             open_signup,
+            trust_proxy,
             cookie_secure,
             web_dir,
             embed_dir,

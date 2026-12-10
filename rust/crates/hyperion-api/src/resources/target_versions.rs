@@ -87,7 +87,6 @@ async fn list_versions(
     QueryParams(page): QueryParams<PaginationQuery>,
 ) -> ApiResult<Json<List<TargetVersionView>>> {
     access.require(Need::Read)?;
-    access.require_embed_view("agent_quality")?;
     let request = page.request()?;
     let mut tx = state.db().tenant(access.org_id).await?;
     let target =
@@ -107,7 +106,6 @@ async fn get_version(
     PathParams(path): PathParams<VersionPath>,
 ) -> ApiResult<Json<TargetVersionView>> {
     access.require(Need::Read)?;
-    access.require_embed_view("agent_quality")?;
     let mut tx = state.db().tenant(access.org_id).await?;
     let target =
         targets::resolve(&mut tx, access.org_id, access.project_id, &path.target_ref).await?;

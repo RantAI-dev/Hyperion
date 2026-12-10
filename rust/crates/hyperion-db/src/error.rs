@@ -13,6 +13,9 @@ pub enum DbError {
     /// A list cursor was not one this crate produced.
     #[error("invalid cursor")]
     InvalidCursor,
+    /// A list limit was zero or negative. Never clamped silently: the caller asked for nothing.
+    #[error("invalid limit")]
+    InvalidLimit,
     /// The caller asked for a row that cannot exist. The payload says which rule it broke.
     #[error("invalid input: {0}")]
     Invalid(&'static str),

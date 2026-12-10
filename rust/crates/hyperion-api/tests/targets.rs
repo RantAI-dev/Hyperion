@@ -70,6 +70,117 @@ async fn a_target_is_reachable_by_id_and_by_its_key() {
 }
 
 #[tokio::test]
+async fn a_target_config_may_not_carry_a_credential() {
+    let app = TestApp::new().await;
+    let (cookie, signup) = app.signup("owner@example.com", "Acme").await;
+    let org_id = common::id_of(&signup, "/org/id");
+    let project_id = app.create_project(&cookie, &org_id, "Support").await;
+    let path = format!("/v1/projects/{project_id}/targets");
+
+    let cases = [
+        (json!({"openaiApiKey": "plain-text-key"}), "/openaiApiKey"),
+        (json!({"auth": {"bearerToken": "abc"}}), "/auth/bearerToken"),
+        (
+            json!({"headers": {"Authorization": "Bearer abc"}}),
+            "/headers/Authorization",
+        ),
+        (json!({"url": "sk-live-123"}), "/url"),
+    ];
+    for (index, (config, field)) in cases.iter().enumerate() {
+        let reply = app
+            .post(
+                &path,
+                json!({
+                    "key": format!("leaky-{index}"),
+                    "name": "Leaky",
+                    "kind": "openai",
+                    "config": config,
+                }),
+                Auth::Cookie(&cookie),
+            )
+            .await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", reply.body);
+        assert_eq!(reply.code(), "invalid_request");
+        let body = reply.json();
+        let named: Vec<&str> = body
+            .pointer("/error/errors")
+            .and_then(Value::as_array)
+            .map(|errors| {
+                errors
+                    .iter()
+                    .filter_map(|error| error.pointer("/field").and_then(Value::as_str))
+                    .collect()
+            })
+            .unwrap();
+        assert!(named.contains(field), "{} did not name {field}", reply.body);
+    }
+
+    // A reference to a secret by name is the accepted way to point at a credential.
+    let allowed = app
+        .post(
+            &path,
+            json!({
+                "key": "clean",
+                "name": "Clean",
+                "kind": "openai",
+                "config": {"apiKeySecret": "OPENAI_KEY"},
+            }),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(allowed.status, StatusCode::CREATED, "{}", allowed.body);
+
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_page_limit_must_be_positive() {
+    let app = TestApp::new().await;
+    let (cookie, signup) = app.signup("owner@example.com", "Acme").await;
+    let org_id = common::id_of(&signup, "/org/id");
+    let project_id = app.create_project(&cookie, &org_id, "Support").await;
+
+    for limit in ["0", "-1"] {
+        let reply = app
+            .get(
+                &format!("/v1/projects/{project_id}/targets?limit={limit}"),
+                Auth::Cookie(&cookie),
+            )
+            .await;
+        assert_eq!(
+            reply.status,
+            StatusCode::BAD_REQUEST,
+            "{limit}: {}",
+            reply.body
+        );
+        assert_eq!(reply.code(), "invalid_request");
+        assert_eq!(
+            reply.json().pointer("/error/errors/0/field"),
+            Some(&Value::String("limit".to_owned())),
+            "{limit}: {}",
+            reply.body
+        );
+    }
+
+    // Zero on the quality chart is the same question.
+    let target_id = app.create_target(&cookie, &project_id, "agent").await;
+    let empty = app
+        .get(
+            &format!("/v1/projects/{project_id}/targets/{target_id}/quality?limit=0"),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(empty.status, StatusCode::BAD_REQUEST, "{}", empty.body);
+    assert_eq!(empty.code(), "invalid_request");
+    assert_eq!(
+        empty.json().pointer("/error/errors/0/field"),
+        Some(&Value::String("limit".to_owned()))
+    );
+
+    app.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_publish_queues_only_matching_suites_and_is_idempotent() {
     let app = TestApp::new().await;
     let (cookie, signup) = app.signup("owner@example.com", "Acme").await;

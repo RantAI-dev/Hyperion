@@ -15,7 +15,9 @@ pub struct User {
     #[serde(skip_serializing)]
     pub password_hash: Option<String>,
     pub is_instance_admin: bool,
+    #[serde(serialize_with = "crate::time::serialize")]
     pub created_at: DateTime<Utc>,
+    #[serde(serialize_with = "crate::time::serialize")]
     pub updated_at: DateTime<Utc>,
 }
 
@@ -27,9 +29,12 @@ pub struct Session {
     /// SHA-256 of the opaque cookie value; never leaves the server.
     #[serde(skip_serializing)]
     pub token_hash: String,
+    #[serde(serialize_with = "crate::time::serialize")]
     pub expires_at: DateTime<Utc>,
     pub user_agent: String,
+    #[serde(serialize_with = "crate::time::serialize")]
     pub created_at: DateTime<Utc>,
+    #[serde(serialize_with = "crate::time::serialize")]
     pub updated_at: DateTime<Utc>,
 }
 
@@ -40,8 +45,12 @@ pub struct Org {
     pub slug: String,
     pub name: String,
     pub external_id: Option<String>,
+    /// The host org that provisioned this one; `None` for an org an instance admin created.
+    pub provisioned_by_org_id: Option<Uuid>,
     pub settings: Value,
+    #[serde(serialize_with = "crate::time::serialize")]
     pub created_at: DateTime<Utc>,
+    #[serde(serialize_with = "crate::time::serialize")]
     pub updated_at: DateTime<Utc>,
 }
 
@@ -55,7 +64,9 @@ pub struct OrgWithRole {
     pub external_id: Option<String>,
     pub settings: Value,
     pub role: String,
+    #[serde(serialize_with = "crate::time::serialize")]
     pub created_at: DateTime<Utc>,
+    #[serde(serialize_with = "crate::time::serialize")]
     pub updated_at: DateTime<Utc>,
 }
 
@@ -66,7 +77,9 @@ pub struct Membership {
     pub org_id: Uuid,
     pub user_id: Uuid,
     pub role: String,
+    #[serde(serialize_with = "crate::time::serialize")]
     pub created_at: DateTime<Utc>,
+    #[serde(serialize_with = "crate::time::serialize")]
     pub updated_at: DateTime<Utc>,
 }
 
@@ -79,5 +92,6 @@ pub struct Member {
     pub role: String,
     pub email: String,
     pub name: String,
+    #[serde(serialize_with = "crate::time::serialize")]
     pub created_at: DateTime<Utc>,
 }

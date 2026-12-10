@@ -149,7 +149,6 @@ async fn list_suites(
     QueryParams(filter): QueryParams<SuiteFilterQuery>,
 ) -> ApiResult<Json<List<SuiteView>>> {
     access.require(Need::Read)?;
-    access.require_embed_view("case_editor")?;
     let request = page.request()?;
     if let Some(level) = filter.level.as_deref()
         && !matches!(level, "org" | "agent" | "platform")
@@ -275,7 +274,6 @@ async fn get_suite(
     PathParams(path): PathParams<SuitePath>,
 ) -> ApiResult<Json<SuiteDetailView>> {
     access.require(Need::Read)?;
-    access.require_embed_view("case_editor")?;
     let mut tx = state.db().tenant(access.org_id).await?;
     let suite = visible_suite(&mut tx, &access, path.suite_id).await?;
     if let Some(target_id) = suite.target_id {
@@ -378,7 +376,6 @@ async fn resolved_suite(
     PathParams(path): PathParams<SuitePath>,
 ) -> ApiResult<Json<ResolvedSuiteView>> {
     access.require(Need::Read)?;
-    access.require_embed_view("case_editor")?;
     let mut tx = state.db().tenant(access.org_id).await?;
     let suite = visible_suite(&mut tx, &access, path.suite_id).await?;
 
@@ -459,7 +456,6 @@ async fn suite_source(
     PathParams(path): PathParams<SuitePath>,
 ) -> ApiResult<Response> {
     access.require(Need::Read)?;
-    access.require_embed_view("case_editor")?;
     let mut tx = state.db().tenant(access.org_id).await?;
     let suite = visible_suite(&mut tx, &access, path.suite_id).await?;
     let spec = suites::to_spec(&mut tx, access.org_id, suite.id).await?;

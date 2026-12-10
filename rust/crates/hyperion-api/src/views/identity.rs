@@ -13,6 +13,7 @@ pub struct UserView {
     pub email: String,
     pub name: String,
     pub is_instance_admin: bool,
+    #[serde(serialize_with = "hyperion_db::time::serialize")]
     pub created_at: DateTime<Utc>,
 }
 
@@ -35,7 +36,9 @@ pub struct OrgView {
     pub slug: String,
     pub name: String,
     pub external_id: Option<String>,
+    #[serde(serialize_with = "hyperion_db::time::serialize")]
     pub created_at: DateTime<Utc>,
+    #[serde(serialize_with = "hyperion_db::time::serialize")]
     pub updated_at: DateTime<Utc>,
 }
 
@@ -89,6 +92,7 @@ pub struct MemberView {
     pub email: String,
     pub name: String,
     pub role: String,
+    #[serde(serialize_with = "hyperion_db::time::serialize")]
     pub created_at: DateTime<Utc>,
 }
 
@@ -113,7 +117,9 @@ pub struct ProjectView {
     pub name: String,
     pub external_id: Option<String>,
     pub settings: serde_json::Value,
+    #[serde(serialize_with = "hyperion_db::time::serialize")]
     pub created_at: DateTime<Utc>,
+    #[serde(serialize_with = "hyperion_db::time::serialize")]
     pub updated_at: DateTime<Utc>,
 }
 
@@ -141,8 +147,11 @@ pub struct ApiKeyView {
     pub name: String,
     pub prefix: String,
     pub scopes: Vec<String>,
+    #[serde(serialize_with = "hyperion_db::time::serialize_option")]
     pub last_used_at: Option<DateTime<Utc>>,
+    #[serde(serialize_with = "hyperion_db::time::serialize_option")]
     pub revoked_at: Option<DateTime<Utc>>,
+    #[serde(serialize_with = "hyperion_db::time::serialize")]
     pub created_at: DateTime<Utc>,
 }
 
@@ -169,7 +178,9 @@ pub struct EmbedKeyView {
     pub org_id: Uuid,
     pub name: String,
     pub allowed_origins: Vec<String>,
+    #[serde(serialize_with = "hyperion_db::time::serialize_option")]
     pub revoked_at: Option<DateTime<Utc>>,
+    #[serde(serialize_with = "hyperion_db::time::serialize")]
     pub created_at: DateTime<Utc>,
 }
 
@@ -190,7 +201,9 @@ impl From<EmbedKey> for EmbedKeyView {
 #[serde(rename_all = "camelCase")]
 pub struct SecretView {
     pub name: String,
+    #[serde(serialize_with = "hyperion_db::time::serialize")]
     pub created_at: DateTime<Utc>,
+    #[serde(serialize_with = "hyperion_db::time::serialize")]
     pub updated_at: DateTime<Utc>,
 }
 

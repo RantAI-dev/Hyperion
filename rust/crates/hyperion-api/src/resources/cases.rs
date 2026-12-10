@@ -81,7 +81,6 @@ async fn list_cases(
     PathParams(path): PathParams<SuitePath>,
 ) -> ApiResult<Json<List<CaseView>>> {
     access.require(Need::Read)?;
-    access.require_embed_view("case_editor")?;
     let mut tx = state.db().tenant(access.org_id).await?;
     let suite = visible_suite(&mut tx, &access, path.suite_id).await?;
     if let Some(target_id) = suite.target_id {

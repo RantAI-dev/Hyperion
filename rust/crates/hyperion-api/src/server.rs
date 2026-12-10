@@ -102,10 +102,13 @@ pub async fn serve(config: ApiConfig) -> Result<(), ApiStartError> {
         .await
         .map_err(ApiStartError::Bind)?;
     tracing::info!(%listen, "listening");
-    axum::serve(listener, router(state))
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .map_err(ApiStartError::Serve)
+    axum::serve(
+        listener,
+        router(state).into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await
+    .map_err(ApiStartError::Serve)
 }
 
 async fn shutdown_signal() {

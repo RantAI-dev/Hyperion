@@ -89,6 +89,64 @@ async fn ten_failures_block_the_email_for_fifteen_minutes() {
 }
 
 #[tokio::test]
+async fn fifty_failures_from_one_client_block_it_whatever_the_email() {
+    let app = TestApp::with_trust_proxy().await;
+    let _ = app.signup("owner@example.com", "Acme").await;
+    let client = [("X-Forwarded-For", "203.0.113.7")];
+
+    for attempt in 0..50 {
+        let reply = app
+            .send_with(
+                Method::POST,
+                "/v1/auth/login",
+                Some(json!({
+                    "email": format!("guess-{attempt}@example.com"),
+                    "password": "wrong password",
+                })),
+                Auth::None,
+                &client,
+            )
+            .await;
+        assert_eq!(
+            reply.status,
+            StatusCode::UNAUTHORIZED,
+            "failure {attempt} was not a 401"
+        );
+    }
+
+    // A fresh email from the same client is still refused, so one client cannot fan out guesses.
+    let blocked = app
+        .send_with(
+            Method::POST,
+            "/v1/auth/login",
+            Some(json!({"email": "guess-50@example.com", "password": "wrong password"})),
+            Auth::None,
+            &client,
+        )
+        .await;
+    assert_eq!(blocked.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(blocked.code(), "rate_limited");
+    assert!(blocked.header(header::RETRY_AFTER).is_some());
+
+    // Another address is unaffected.
+    let other = app
+        .send_with(
+            Method::POST,
+            "/v1/auth/login",
+            Some(json!({
+                "email": "owner@example.com",
+                "password": "correct horse battery staple",
+            })),
+            Auth::None,
+            &[("X-Forwarded-For", "203.0.113.8")],
+        )
+        .await;
+    assert_eq!(other.status, StatusCode::OK, "{}", other.body);
+
+    app.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_session_mutation_needs_the_csrf_header() {
     let app = TestApp::new().await;
     let (cookie, body) = app.signup("owner@example.com", "Acme").await;

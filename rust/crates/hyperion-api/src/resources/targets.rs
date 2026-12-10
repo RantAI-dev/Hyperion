@@ -3,7 +3,7 @@
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::get;
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use hyperion_db::models::target::Target;
 use hyperion_db::repo::{runs, suites, target_versions, targets};
 use serde::Deserialize;
@@ -11,7 +11,7 @@ use serde_json::Value;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-use crate::access::{Need, ProjectAccess};
+use crate::access::{EmbedRoute, Need, ProjectAccess};
 use crate::error::{ApiResult, AppError};
 use crate::extract::{JsonBody, List, PaginationQuery, PathParams, QueryParams};
 use crate::resources::common::{self, Validation, check_no_secrets};
@@ -27,15 +27,21 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route(
             "/v1/projects/{projectId}/targets",
-            get(list_targets).post(create_target),
+            // The write beside the read is still refused for a token: `require(Need::Write)` is a
+            // session or API-key rule, while the declaration only opens the GET.
+            get(list_targets)
+                .post(create_target)
+                .layer(Extension(EmbedRoute("agent_quality"))),
         )
         .route(
             &format!("/v1/projects/{{projectId}}/targets/{TARGET_PARAM}"),
-            get(get_target).patch(patch_target),
+            get(get_target)
+                .patch(patch_target)
+                .layer(Extension(EmbedRoute("agent_quality"))),
         )
         .route(
             &format!("/v1/projects/{{projectId}}/targets/{TARGET_PARAM}/quality"),
-            get(quality),
+            get(quality).layer(Extension(EmbedRoute("agent_quality"))),
         )
 }
 
@@ -98,7 +104,6 @@ async fn list_targets(
     QueryParams(filter): QueryParams<TargetFilter>,
 ) -> ApiResult<Json<List<TargetView>>> {
     access.require(Need::Read)?;
-    access.require_embed_view("agent_quality")?;
     let include_archived = filter.include_archived.unwrap_or(false);
     let mut tx = state.db().tenant(access.org_id).await?;
 
@@ -195,7 +200,6 @@ async fn get_target(
     PathParams(path): PathParams<TargetPath>,
 ) -> ApiResult<Json<TargetView>> {
     access.require(Need::Read)?;
-    access.require_embed_view("agent_quality")?;
     let mut tx = state.db().tenant(access.org_id).await?;
     let target = resolve(&mut tx, access.org_id, access.project_id, &path.target_ref).await?;
     access.require_target(target.id)?;
@@ -270,12 +274,7 @@ async fn quality(
     QueryParams(query): QueryParams<QualityQuery>,
 ) -> ApiResult<Json<QualityList>> {
     access.require(Need::Read)?;
-    access.require_embed_view("agent_quality")?;
     let limit = query.limit.unwrap_or(20);
-    if limit < 0 {
-        return Err(AppError::field("limit", "Use a limit of 1 or more."));
-    }
-    let limit = u32::try_from(limit).map_or(200, |limit| limit.clamp(1, 200));
 
     let mut tx = state.db().tenant(access.org_id).await?;
     let target = resolve(&mut tx, access.org_id, access.project_id, &path.target_ref).await?;
@@ -284,7 +283,7 @@ async fn quality(
         &mut tx,
         access.org_id,
         target.id,
-        &hyperion_db::PageRequest::clamped(Some(i64::from(limit)), None)?,
+        &hyperion_db::PageRequest::clamped(Some(limit), None)?,
     )
     .await?;
 

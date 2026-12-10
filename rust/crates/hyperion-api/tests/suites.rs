@@ -70,6 +70,21 @@ async fn suite_source_round_trips_and_a_repeat_is_a_no_op() {
         )
         .await;
     let suite_id = common::id_of(&suites.json(), "/data/0/id");
+    // A `SuiteSpec` must carry at least one case (hyperion-core, since 7769a0b), so the suite is
+    // given one before its source is read back.
+    let created_case = app
+        .post(
+            &format!("/v1/projects/{project_id}/suites/{suite_id}/cases"),
+            json!({"spec": case("refund")}),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(
+        created_case.status,
+        StatusCode::CREATED,
+        "{}",
+        created_case.body
+    );
     let source = app
         .get(
             &format!("/v1/projects/{project_id}/suites/{suite_id}/source"),
@@ -85,7 +100,8 @@ async fn suite_source_round_trips_and_a_repeat_is_a_no_op() {
     );
     let parsed = SuiteSpec::from_yaml(&source.body).unwrap();
     assert_eq!(parsed.key, "support-bot");
-    assert!(parsed.cases.is_empty());
+    assert_eq!(parsed.cases.len(), 1);
+    assert_eq!(parsed.cases[0].key, "refund");
 
     let pushed = spec("support-bot", vec![case("refund"), case("greeting")]);
     let body = serde_json::to_string(&pushed).unwrap();

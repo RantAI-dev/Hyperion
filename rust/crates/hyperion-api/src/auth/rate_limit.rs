@@ -1,16 +1,19 @@
-//! Login throttling: 10 failures per email per 15 minutes, kept in memory for this process. One
-//! server process is the common deployment; a restart forgets the failures.
+//! Login throttling, kept in memory for this process. Two counters bound a guessing campaign:
+//! 10 failures per email and 50 per client address, each per 15 minutes. The address counter is
+//! what stops one client from spreading guesses over many email names. A restart forgets both.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// The most failures allowed inside [`WINDOW`].
+/// The most failures allowed for one email inside [`WINDOW`].
 pub const MAX_FAILURES: usize = 10;
+/// The most failures allowed from one client address inside [`WINDOW`].
+pub const MAX_CLIENT_FAILURES: usize = 50;
 /// How far back failures are counted.
 pub const WINDOW: Duration = Duration::from_secs(15 * 60);
 
-/// Per-email failure counts.
+/// Failure counts, keyed by `email:<lower case>` or `ip:<address>`.
 #[derive(Debug)]
 pub struct LoginLimiter {
     failures: Mutex<HashMap<String, Vec<Instant>>>,
@@ -33,12 +36,37 @@ impl LoginLimiter {
     /// Seconds until this email may try again, or `None` when it may try now.
     #[must_use]
     pub fn blocked_for(&self, email: &str) -> Option<u64> {
-        let key = email.to_lowercase();
+        self.blocked_for_key(&email_key(email), MAX_FAILURES)
+    }
+
+    /// Records one failed attempt for an email, dropping anything older than the window.
+    pub fn record_failure(&self, email: &str) {
+        self.record_key(&email_key(email));
+    }
+
+    /// Forgets the failures for an email after a successful sign-in. The address counter is not
+    /// cleared: a successful guess must not reopen the campaign for every other email.
+    pub fn clear(&self, email: &str) {
+        self.lock().remove(&email_key(email));
+    }
+
+    /// Seconds until this client address may try again, or `None` when it may try now.
+    #[must_use]
+    pub fn blocked_for_client(&self, client: &str) -> Option<u64> {
+        self.blocked_for_key(&ip_key(client), MAX_CLIENT_FAILURES)
+    }
+
+    /// Records one failed attempt for a client address.
+    pub fn record_client_failure(&self, client: &str) {
+        self.record_key(&ip_key(client));
+    }
+
+    fn blocked_for_key(&self, key: &str, max: usize) -> Option<u64> {
         let now = Instant::now();
         let mut failures = self.lock();
-        let recent = failures.get_mut(&key)?;
+        let recent = failures.get_mut(key)?;
         recent.retain(|at| now.duration_since(*at) < WINDOW);
-        if recent.len() < MAX_FAILURES {
+        if recent.len() < max {
             return None;
         }
         let oldest = recent.first()?;
@@ -46,19 +74,12 @@ impl LoginLimiter {
         Some(WINDOW.saturating_sub(elapsed).as_secs().max(1))
     }
 
-    /// Records one failed attempt, dropping anything older than the window.
-    pub fn record_failure(&self, email: &str) {
-        let key = email.to_lowercase();
+    fn record_key(&self, key: &str) {
         let now = Instant::now();
         let mut failures = self.lock();
-        let recent = failures.entry(key).or_default();
+        let recent = failures.entry(key.to_owned()).or_default();
         recent.retain(|at| now.duration_since(*at) < WINDOW);
         recent.push(now);
-    }
-
-    /// Forgets the failures for an email after a successful sign-in.
-    pub fn clear(&self, email: &str) {
-        self.lock().remove(&email.to_lowercase());
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Vec<Instant>>> {
@@ -67,6 +88,14 @@ impl LoginLimiter {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
+}
+
+fn email_key(email: &str) -> String {
+    format!("email:{}", email.to_lowercase())
+}
+
+fn ip_key(client: &str) -> String {
+    format!("ip:{client}")
 }
 
 #[cfg(test)]
@@ -83,5 +112,21 @@ mod tests {
         assert!(limiter.blocked_for("a@example.com").is_some());
         limiter.clear("a@example.com");
         assert!(limiter.blocked_for("a@example.com").is_none());
+    }
+
+    #[test]
+    fn one_client_is_bounded_across_many_emails() {
+        let limiter = LoginLimiter::new();
+        for attempt in 0..MAX_CLIENT_FAILURES {
+            assert!(limiter.blocked_for_client("203.0.113.7").is_none());
+            limiter.record_client_failure("203.0.113.7");
+            assert!(
+                limiter
+                    .blocked_for(&format!("guess-{attempt}@example.com"))
+                    .is_none()
+            );
+        }
+        assert!(limiter.blocked_for_client("203.0.113.7").is_some());
+        assert!(limiter.blocked_for_client("203.0.113.8").is_none());
     }
 }

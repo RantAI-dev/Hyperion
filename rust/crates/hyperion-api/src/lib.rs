@@ -7,6 +7,7 @@
 pub mod access;
 pub mod api_error;
 pub mod auth;
+pub mod client_ip;
 pub mod config;
 pub mod crypto;
 pub mod error;

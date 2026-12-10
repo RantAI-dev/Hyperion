@@ -166,23 +166,37 @@ pub async fn unique_org_slug(conn: &mut PgConnection, base: &str) -> ApiResult<S
     Ok(format!("{base}-{}", Uuid::now_v7().simple()))
 }
 
-/// Field names whose string value must be a `{{ secrets.NAME }}` reference, never a value.
-const SECRET_FIELDS: [&str; 6] = [
+/// Words that mark a key as carrying a credential. A key is normalised (lower case, `_` and `-`
+/// removed) before the test, so `x-api-key`, `apiKey` and `APIKEY` all match.
+const SECRET_WORDS: [&str; 10] = [
     "apikey",
-    "api_key",
-    "authorization",
+    "secret",
     "token",
     "password",
-    "secret",
+    "passwd",
+    "authorization",
+    "bearer",
+    "credential",
+    "privatekey",
+    "accesskey",
 ];
 
-/// Rejects a target config that appears to carry a secret value.
+/// A key ending in one of these names, with a `SCREAMING_SNAKE_CASE` value, is a reference to a
+/// project secret rather than a value.
+const REFERENCE_SUFFIXES: [&str; 3] = ["secret", "secretname", "env"];
+
+/// A value starting with one of these is a credential whatever its key says.
+const SECRET_PREFIXES: [&str; 5] = ["Bearer ", "sk-", "sk-ant-", "hyp_sk_", "AKIA"];
+
+/// Rejects a target config that carries a secret value. The whole JSON is walked, including nested
+/// objects, arrays and `headers`, so a credential cannot hide one level down.
 ///
 /// # Errors
-/// `400 invalid_request` naming the field.
+/// `400 invalid_request` with one entry per offending field path.
 pub fn check_no_secrets(config: &Value) -> ApiResult<()> {
     let mut errors = Vec::new();
-    scan_secrets(config, "", &mut errors);
+    scan_keys(config, "", &mut errors);
+    scan_values(config, "", &mut errors);
     if errors.is_empty() {
         Ok(())
     } else {
@@ -190,35 +204,91 @@ pub fn check_no_secrets(config: &Value) -> ApiResult<()> {
     }
 }
 
-fn scan_secrets(value: &Value, pointer: &str, errors: &mut Vec<FieldError>) {
+/// Every key that looks like a credential must be a secret reference.
+fn scan_keys(value: &Value, pointer: &str, errors: &mut Vec<FieldError>) {
     match value {
         Value::Object(map) => {
             for (key, child) in map {
                 let field = format!("{pointer}/{key}");
-                let normalised = key.to_ascii_lowercase().replace(['-', ' '], "_");
-                if SECRET_FIELDS.contains(&normalised.as_str())
-                    && let Some(text) = child.as_str()
-                    && !text.is_empty()
-                    && !text.contains("{{")
-                {
-                    errors.push(FieldError {
-                        field: field.clone(),
-                        code: "invalid_request",
-                        message:
-                            "A secret is stored as a secret and referenced as {{ secrets.NAME }}."
-                                .to_owned(),
-                    });
+                if is_credential_key(key) && !is_secret_reference(key, child) {
+                    push_once(errors, &field);
                 }
-                scan_secrets(child, &field, errors);
+                scan_keys(child, &field, errors);
             }
         }
         Value::Array(items) => {
             for (index, child) in items.iter().enumerate() {
-                scan_secrets(child, &format!("{pointer}/{index}"), errors);
+                scan_keys(child, &format!("{pointer}/{index}"), errors);
             }
         }
         _ => {}
     }
+}
+
+/// Every string that begins like a credential is refused, whatever its key is called.
+fn scan_values(value: &Value, pointer: &str, errors: &mut Vec<FieldError>) {
+    match value {
+        Value::String(text) => {
+            if SECRET_PREFIXES
+                .iter()
+                .any(|prefix| text.starts_with(prefix))
+            {
+                push_once(errors, if pointer.is_empty() { "/" } else { pointer });
+            }
+        }
+        Value::Object(map) => {
+            for (key, child) in map {
+                scan_values(child, &format!("{pointer}/{key}"), errors);
+            }
+        }
+        Value::Array(items) => {
+            for (index, child) in items.iter().enumerate() {
+                scan_values(child, &format!("{pointer}/{index}"), errors);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn push_once(errors: &mut Vec<FieldError>, field: &str) {
+    if errors.iter().any(|error| error.field == field) {
+        return;
+    }
+    errors.push(FieldError {
+        field: field.to_owned(),
+        code: "invalid_request",
+        message: "Store a secret as a project secret and reference its name, or remove the value."
+            .to_owned(),
+    });
+}
+
+fn normalise(key: &str) -> String {
+    key.to_ascii_lowercase()
+        .chars()
+        .filter(|character| *character != '_' && *character != '-')
+        .collect()
+}
+
+fn is_credential_key(key: &str) -> bool {
+    let normalised = normalise(key);
+    SECRET_WORDS.iter().any(|word| normalised.contains(*word))
+}
+
+/// A reference is `…Secret`, `…SecretName` or `…Env` bound to `SCREAMING_SNAKE_CASE`.
+fn is_secret_reference(key: &str, value: &Value) -> bool {
+    let normalised = normalise(key);
+    REFERENCE_SUFFIXES
+        .iter()
+        .any(|suffix| normalised.ends_with(suffix))
+        && value.as_str().is_some_and(is_secret_name)
+}
+
+fn is_secret_name(value: &str) -> bool {
+    let mut bytes = value.bytes();
+    let first = bytes.next();
+    first.is_some_and(|byte| byte.is_ascii_uppercase())
+        && value.len() <= 64
+        && bytes.all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
 }
 
 /// `scheme://host[:port]`, no path: the only form an embed key's origins may take.
@@ -281,9 +351,19 @@ mod tests {
     #[test]
     fn a_secret_value_in_config_is_rejected() {
         assert!(check_no_secrets(&serde_json::json!({"url": "https://example.com"})).is_ok());
+        assert!(check_no_secrets(&serde_json::json!({"apiKeySecret": "OPENAI_KEY"})).is_ok());
         assert!(
-            check_no_secrets(&serde_json::json!({"apiKey": "{{ secrets.OPENAI_KEY }}"})).is_ok()
+            check_no_secrets(&serde_json::json!({"apiKeySecret": "{{ secrets.OPENAI_KEY }}"}))
+                .is_err()
         );
         assert!(check_no_secrets(&serde_json::json!({"apiKey": "plain-text-secret-123"})).is_err());
+        assert!(check_no_secrets(&serde_json::json!({"auth": {"bearerToken": "abc"}})).is_err());
+        assert!(
+            check_no_secrets(&serde_json::json!({
+                "headers": {"Authorization": "Bearer abc"}
+            }))
+            .is_err()
+        );
+        assert!(check_no_secrets(&serde_json::json!({"url": "sk-live-123"})).is_err());
     }
 }

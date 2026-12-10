@@ -17,6 +17,7 @@ Names are `SCREAMING_SNAKE_CASE`, the unit is in a name that has one, and boolea
 | `HYPERION_ENCRYPTION_KEY` | — (required) | Base64 of exactly 32 bytes (standard or URL-safe alphabet, padding optional), for example `openssl rand -base64 32`. AES-256-GCM encrypts project secrets and embed key secrets with it. The server refuses to start without it and never prints it. |
 | `HYPERION_OPEN_SIGNUP` | `false` | `true` lets anyone create an account. `false` allows only the first account on an empty instance; everyone else needs an invitation (`POST /v1/orgs/{orgId}/members`) or the closed-instance error. |
 | `HYPERION_COOKIE_SECURE` | `true` | Adds `Secure` to the `hyperion_session` cookie. Keep it `true` behind HTTPS; set `false` only for local development over plain HTTP, where the browser would otherwise drop the cookie. |
+| `HYPERION_TRUST_PROXY` | `false` | `true` makes the login throttle read the client address from the first `X-Forwarded-For` entry. Set it only behind a proxy that overwrites that header; otherwise a caller chooses its own address. `false` uses the socket address. |
 | `HYPERION_WEB_DIR` | — (unset) | Directory holding the built web app (`web/dist`). Served at `/`, with `index.html` as the fallback for client-side routes that are not under `/v1` or `/otlp`. Unset means the server serves no web app and unknown paths answer the JSON `404`. |
 | `HYPERION_EMBED_DIR` | — (unset) | Directory holding the built embed bundle (`packages/embed/dist`). `GET /embed/hyperion.js` serves `hyperion.js` from it with `Cache-Control: public, max-age=300` and an ETag. Unset means that route is a JSON `404`. |
 | `HYPERION_MAX_BODY_BYTES` | `10485760` (10 MiB) | Largest accepted request body, in bytes, across every route. A larger body is `413 payload_too_large`. Accepts `1` to `1073741824`. |
@@ -26,9 +27,10 @@ Names are `SCREAMING_SNAKE_CASE`, the unit is in a name that has one, and boolea
 - **Request timeout** is 30 seconds. A request still running after that answers `504 timeout`; the
   handler's transaction rolls back.
 - **Session lifetime** is 30 days, slid forward at most once a day on use.
-- **Login throttle** is 10 failures per email per 15 minutes, kept in memory for the process that
-  served the attempts. A restart forgets the failures; a deployment with several server processes
-  throttles per process.
+- **Login throttle** is 10 failures per email and 50 per client address, each per 15 minutes, kept in
+  memory for the process that served the attempts. A restart forgets the failures; a deployment with
+  several server processes throttles per process. The address comes from the socket, or from
+  `X-Forwarded-For` when `HYPERION_TRUST_PROXY=true`.
 - **API keys** are `hyp_sk_` followed by 32 base62 characters, stored as SHA-256 plus a display
   prefix. `last_used_at` is written at most once a minute.
 - **Embed tokens** are HS256 JWTs signed with an embed key secret, valid for at most one hour, with

@@ -11,6 +11,7 @@ use hyperion_db::repo::{memberships, orgs, sessions, users};
 use serde::{Deserialize, Serialize};
 
 use crate::auth::{Caller, password, session};
+use crate::client_ip::ClientIp;
 use crate::error::{ApiResult, AppError};
 use crate::extract::JsonBody;
 use crate::resources::common::{self, Validation, slugify, unique_org_slug};
@@ -136,13 +137,25 @@ async fn signup(
 
 async fn login(
     State(state): State<AppState>,
+    client: ClientIp,
     headers: HeaderMap,
     JsonBody(request): JsonBody<LoginRequest>,
 ) -> ApiResult<Response> {
     let email = request.email.trim().to_owned();
-    if let Some(seconds) = state.logins().blocked_for(&email) {
+    let client = client.0.map(|ip| ip.to_string());
+    let wait = state
+        .logins()
+        .blocked_for(&email)
+        .into_iter()
+        .chain(
+            client
+                .as_deref()
+                .and_then(|key| state.logins().blocked_for_client(key)),
+        )
+        .max();
+    if let Some(seconds) = wait {
         return Err(AppError::new(crate::error_codes::ErrorCode::RateLimited)
-            .message("Too many failed sign-ins for this email. Try again later.")
+            .message("Too many failed sign-ins. Try again later.")
             .retry_after(seconds));
     }
 
@@ -167,6 +180,9 @@ async fn login(
 
     if !verified {
         state.logins().record_failure(&email);
+        if let Some(key) = client.as_deref() {
+            state.logins().record_client_failure(key);
+        }
         if let Some(row) = &user
             && state.logins().blocked_for(&email).is_some()
         {

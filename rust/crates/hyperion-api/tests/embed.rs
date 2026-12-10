@@ -140,6 +140,15 @@ async fn a_valid_token_reads_one_view_and_the_origin_is_echoed() {
     assert_eq!(disallowed.status, StatusCode::FORBIDDEN);
     assert_eq!(disallowed.code(), "permission_denied");
 
+    // A restricted key needs an Origin; a server-side caller must use an API key. `null` is the
+    // opaque origin of a sandboxed page, so it is not a match either.
+    let missing = get_target(&embed, &token, &embed.target_a, None).await;
+    assert_eq!(missing.status, StatusCode::FORBIDDEN);
+    assert_eq!(missing.code(), "permission_denied");
+    let null_origin = get_target(&embed, &token, &embed.target_a, Some("null")).await;
+    assert_eq!(null_origin.status, StatusCode::FORBIDDEN);
+    assert_eq!(null_origin.code(), "permission_denied");
+
     embed.app.shutdown().await;
 }
 
@@ -161,6 +170,17 @@ async fn lifetime_key_and_revocation_are_enforced() {
     let long = sign(embed.key_id, &embed.secret, &too_long);
     let reply = get_target(&embed, &long, &embed.target_a, None).await;
     assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+
+    // `iat` more than the 30-second leeway ahead of us is a forged token.
+    let future = Utc::now().timestamp() + 31;
+    let mut ahead = claims(&embed.org_id, &embed.project_id, None, &["agent_quality"]);
+    ahead.iss = embed.key_id.to_string();
+    ahead.iat = future;
+    ahead.exp = future + 600;
+    let ahead = sign(embed.key_id, &embed.secret, &ahead);
+    let reply = get_target(&embed, &ahead, &embed.target_a, None).await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(reply.code(), "unauthenticated");
 
     let wrong_key = Uuid::now_v7();
     let mut unknown = claims(&embed.org_id, &embed.project_id, None, &["agent_quality"]);
@@ -252,6 +272,242 @@ async fn the_target_claim_hides_every_other_target() {
     let data = listed.json()["data"].as_array().unwrap().clone();
     assert_eq!(data.len(), 1);
     assert_eq!(data[0]["id"], embed.target_a);
+
+    embed.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_embed_token_reaches_only_the_routes_the_table_names() {
+    let embed = setup(vec![]).await;
+    let project = embed.project_id.clone();
+    let target_a = embed.target_a.clone();
+    let cookie = embed.cookie.clone();
+
+    let suite = embed
+        .app
+        .create_suite(
+            &cookie,
+            &project,
+            "embed-suite",
+            "agent",
+            Some(&target_a),
+            &["publish"],
+            None,
+        )
+        .await;
+    let case = embed
+        .app
+        .post(
+            &format!("/v1/projects/{project}/suites/{suite}/cases"),
+            json!({"spec": {"key": "one", "input": "hello"}}),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(case.status, StatusCode::CREATED, "{}", case.body);
+    let case = common::id_of(&case.json(), "/id");
+    let version = embed
+        .app
+        .post(
+            &format!("/v1/projects/{project}/targets/{target_a}/versions"),
+            json!({"label": "v1"}),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(version.status, StatusCode::CREATED, "{}", version.body);
+    let version = common::id_of(&version.json(), "/version/id");
+    let _api_key = embed.app.create_api_key(&cookie, &project, &["read"]).await;
+    let api_key_id = {
+        let keys = embed
+            .app
+            .get(
+                &format!("/v1/projects/{project}/api-keys"),
+                Auth::Cookie(&cookie),
+            )
+            .await;
+        common::id_of(&keys.json(), "/data/0/id")
+    };
+
+    let mut claims = claims(
+        &embed.org_id,
+        &project,
+        None,
+        &["agent_quality", "run_diff", "trace"],
+    );
+    claims.iss = embed.key_id.to_string();
+    claims.permissions = vec![
+        "read".to_owned(),
+        "write_cases".to_owned(),
+        "feedback".to_owned(),
+    ];
+    let token = sign(embed.key_id, &embed.secret, &claims);
+
+    let allowed: Vec<(Method, String)> = vec![
+        (Method::GET, format!("/v1/projects/{project}/targets")),
+        (
+            Method::GET,
+            format!("/v1/projects/{project}/targets/{target_a}"),
+        ),
+        (
+            Method::GET,
+            format!("/v1/projects/{project}/targets/{target_a}/quality"),
+        ),
+    ];
+    for (method, path) in &allowed {
+        let reply = embed
+            .app
+            .send(method.clone(), path, None, Auth::Bearer(&token))
+            .await;
+        assert_eq!(
+            reply.status,
+            StatusCode::OK,
+            "{method} {path}: {}",
+            reply.body
+        );
+    }
+
+    let suite_source = serde_json::to_string(&json!({
+        "version": 1,
+        "key": "embed-suite",
+        "name": "Pushed",
+        "cases": [],
+    }))
+    .unwrap();
+    let closed: Vec<(Method, String, Option<String>)> = vec![
+        (Method::GET, format!("/v1/projects/{project}"), None),
+        (
+            Method::PATCH,
+            format!("/v1/projects/{project}"),
+            Some(json!({"name": "Nope"}).to_string()),
+        ),
+        (
+            Method::GET,
+            format!("/v1/projects/{project}/api-keys"),
+            None,
+        ),
+        (
+            Method::POST,
+            format!("/v1/projects/{project}/api-keys"),
+            Some(json!({"name": "nope", "scopes": ["read"]}).to_string()),
+        ),
+        (
+            Method::DELETE,
+            format!("/v1/projects/{project}/api-keys/{api_key_id}"),
+            None,
+        ),
+        (Method::GET, format!("/v1/projects/{project}/secrets"), None),
+        (
+            Method::PUT,
+            format!("/v1/projects/{project}/secrets/OPENAI_KEY"),
+            Some(json!({"value": "nope"}).to_string()),
+        ),
+        (
+            Method::DELETE,
+            format!("/v1/projects/{project}/secrets/OPENAI_KEY"),
+            None,
+        ),
+        (
+            Method::POST,
+            format!("/v1/projects/{project}/targets"),
+            Some(json!({"key": "nope", "name": "Nope", "kind": "http", "config": {}}).to_string()),
+        ),
+        (
+            Method::PATCH,
+            format!("/v1/projects/{project}/targets/{target_a}"),
+            Some(json!({"name": "Nope"}).to_string()),
+        ),
+        (
+            Method::GET,
+            format!("/v1/projects/{project}/targets/{target_a}/versions"),
+            None,
+        ),
+        (
+            Method::GET,
+            format!("/v1/projects/{project}/targets/{target_a}/versions/{version}"),
+            None,
+        ),
+        (
+            Method::POST,
+            format!("/v1/projects/{project}/targets/{target_a}/versions"),
+            Some(json!({"label": "nope"}).to_string()),
+        ),
+        (Method::GET, format!("/v1/projects/{project}/suites"), None),
+        (
+            Method::POST,
+            format!("/v1/projects/{project}/suites"),
+            Some(json!({"key": "nope", "name": "Nope", "level": "org"}).to_string()),
+        ),
+        (
+            Method::GET,
+            format!("/v1/projects/{project}/suites/{suite}"),
+            None,
+        ),
+        (
+            Method::PATCH,
+            format!("/v1/projects/{project}/suites/{suite}"),
+            Some(json!({"name": "Nope"}).to_string()),
+        ),
+        (
+            Method::POST,
+            format!("/v1/projects/{project}/suites/{suite}/archive"),
+            Some(json!({}).to_string()),
+        ),
+        (
+            Method::GET,
+            format!("/v1/projects/{project}/suites/{suite}/resolved"),
+            None,
+        ),
+        (
+            Method::GET,
+            format!("/v1/projects/{project}/suites/{suite}/source"),
+            None,
+        ),
+        (
+            Method::GET,
+            format!("/v1/projects/{project}/suites/{suite}/cases"),
+            None,
+        ),
+        (
+            Method::POST,
+            format!("/v1/projects/{project}/suites/{suite}/cases"),
+            Some(json!({"spec": {"key": "nope", "input": "nope"}}).to_string()),
+        ),
+        (
+            Method::POST,
+            format!("/v1/projects/{project}/suites/{suite}/opt-outs"),
+            Some(json!({"caseId": case, "reason": "nope"}).to_string()),
+        ),
+        (
+            Method::PATCH,
+            format!("/v1/projects/{project}/cases/{case}"),
+            Some(json!({"policy": "required"}).to_string()),
+        ),
+        (
+            Method::POST,
+            format!("/v1/projects/{project}/cases/{case}/archive"),
+            Some(json!({}).to_string()),
+        ),
+        (
+            Method::PUT,
+            format!(
+                "/v1/projects/{project}/suites/by-key/embed-suite/source?level=agent&targetKey=agent-a"
+            ),
+            Some(suite_source),
+        ),
+    ];
+    for (method, path, body) in closed {
+        let reply = embed
+            .app
+            .send_raw(method.clone(), &path, body, Auth::Bearer(&token), false)
+            .await;
+        assert_eq!(
+            reply.status,
+            StatusCode::FORBIDDEN,
+            "{method} {path} answered {} ({})",
+            reply.status,
+            reply.body
+        );
+        assert_eq!(reply.code(), "permission_denied", "{method} {path}");
+    }
 
     embed.app.shutdown().await;
 }

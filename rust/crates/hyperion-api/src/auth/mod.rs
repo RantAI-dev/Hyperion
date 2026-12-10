@@ -116,15 +116,6 @@ impl Caller {
             .ok_or_else(|| AppError::forbidden().message("This endpoint needs a signed-in person."))
     }
 
-    /// True when an embed token may use this view on this request.
-    #[must_use]
-    pub fn has_embed_view(&self, view: &str) -> bool {
-        match self.embed() {
-            Some(embed) => embed.views.iter().any(|granted| granted == view),
-            None => true,
-        }
-    }
-
     /// The target an embed token is pinned to, if any.
     #[must_use]
     pub fn embed_target(&self) -> Option<Uuid> {

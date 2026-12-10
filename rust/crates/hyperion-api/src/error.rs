@@ -141,6 +141,7 @@ impl From<DbError> for AppError {
             DbError::InvalidCursor => {
                 Self::field("cursor", "The cursor is not one this API produced.")
             }
+            DbError::InvalidLimit => Self::field("limit", "Use a limit of 1 or more."),
             DbError::Invalid(reason) => Self::new(ErrorCode::InvalidRequest).message(*reason),
             DbError::Sqlx(source) => {
                 tracing::error!(error = %source, "database error");

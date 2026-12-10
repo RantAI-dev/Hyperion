@@ -19,6 +19,7 @@ pub struct TargetVersionView {
     pub kb_snapshot_hash: Option<String>,
     pub change_kinds: Vec<String>,
     pub metadata: Value,
+    #[serde(serialize_with = "hyperion_db::time::serialize")]
     pub published_at: DateTime<Utc>,
 }
 
@@ -52,7 +53,9 @@ pub struct TargetView {
     pub config: Value,
     pub is_redteam_allowed: bool,
     pub is_archived: bool,
+    #[serde(serialize_with = "hyperion_db::time::serialize")]
     pub created_at: DateTime<Utc>,
+    #[serde(serialize_with = "hyperion_db::time::serialize")]
     pub updated_at: DateTime<Utc>,
     pub latest_version: Option<TargetVersionView>,
 }

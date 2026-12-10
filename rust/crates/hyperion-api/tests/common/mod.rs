@@ -79,6 +79,21 @@ impl TestApp {
         web_dir: Option<std::path::PathBuf>,
         embed_dir: Option<std::path::PathBuf>,
     ) -> Self {
+        Self::with_options(open_signup, web_dir, embed_dir, false).await
+    }
+
+    /// A fresh database that believes a proxy sets `X-Forwarded-For`.
+    pub async fn with_trust_proxy() -> Self {
+        Self::with_options(true, None, None, true).await
+    }
+
+    /// A fresh database and the router on top of it, with every option set.
+    pub async fn with_options(
+        open_signup: bool,
+        web_dir: Option<std::path::PathBuf>,
+        embed_dir: Option<std::path::PathBuf>,
+        trust_proxy: bool,
+    ) -> Self {
         let db = TestDb::new().await;
         let config = ApiConfig {
             database_url: String::new(),
@@ -86,6 +101,7 @@ impl TestApp {
             public_url: None,
             encryption_key: vec![7_u8; 32],
             open_signup,
+            trust_proxy,
             cookie_secure: false,
             web_dir,
             embed_dir,
@@ -307,6 +323,19 @@ impl TestApp {
         let reply = self
             .post(
                 &format!("/v1/projects/{project_id}/api-keys"),
+                serde_json::json!({"name": "test", "scopes": scopes}),
+                Auth::Cookie(cookie),
+            )
+            .await;
+        assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
+        reply.json()["secret"].as_str().unwrap().to_owned()
+    }
+
+    /// Creates an org-level API key and returns the one-time secret.
+    pub async fn create_org_api_key(&self, cookie: &str, org_id: &str, scopes: &[&str]) -> String {
+        let reply = self
+            .post(
+                &format!("/v1/orgs/{org_id}/api-keys"),
                 serde_json::json!({"name": "test", "scopes": scopes}),
                 Auth::Cookie(cookie),
             )

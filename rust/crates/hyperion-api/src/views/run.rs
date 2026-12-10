@@ -59,8 +59,11 @@ pub struct RunView {
     pub estimated_cost_micro_usd: Option<i64>,
     pub budget_micro_usd: Option<i64>,
     pub is_redteam: bool,
+    #[serde(serialize_with = "hyperion_db::time::serialize_option")]
     pub started_at: Option<DateTime<Utc>>,
+    #[serde(serialize_with = "hyperion_db::time::serialize_option")]
     pub finished_at: Option<DateTime<Utc>>,
+    #[serde(serialize_with = "hyperion_db::time::serialize")]
     pub created_at: DateTime<Utc>,
     pub suite: RunSuiteView,
     pub target: RunTargetView,
