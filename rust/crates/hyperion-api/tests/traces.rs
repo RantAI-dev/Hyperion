@@ -1133,6 +1133,69 @@ async fn online_evaluators_are_validated_and_crud() {
 }
 
 #[tokio::test]
+async fn an_online_evaluator_judge_is_cleared_by_null_and_kept_when_absent() {
+    let setup = setup().await;
+    let judge = setup
+        .app
+        .post(
+            &format!("/v1/projects/{}/judges", setup.project_id),
+            json!({
+                "key": "grader",
+                "name": "Grader",
+                "provider": "openai",
+                "model": "gpt-4o-mini"
+            }),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(judge.status, StatusCode::CREATED, "{}", judge.body);
+    let judge_id = id_of(&judge.json(), "/id");
+
+    let created = setup
+        .app
+        .post(
+            &format!("/v1/projects/{}/online-evaluators", setup.project_id),
+            json!({
+                "name": "quality",
+                "assertion": {"type": "contains", "value": "hi"},
+                "sampleRate": 0.5,
+                "judgeId": judge_id
+            }),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    assert_eq!(created.json()["judgeId"], judge_id);
+    let id = id_of(&created.json(), "/id");
+
+    // Absent keeps the judge.
+    let kept = setup
+        .app
+        .patch(
+            &format!("/v1/projects/{}/online-evaluators/{id}", setup.project_id),
+            json!({"sampleRate": 0.25}),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(kept.status, StatusCode::OK, "{}", kept.body);
+    assert_eq!(kept.json()["judgeId"], judge_id);
+
+    // `null` clears it.
+    let cleared = setup
+        .app
+        .patch(
+            &format!("/v1/projects/{}/online-evaluators/{id}", setup.project_id),
+            json!({"judgeId": null}),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(cleared.status, StatusCode::OK, "{}", cleared.body);
+    assert!(cleared.json()["judgeId"].is_null(), "{}", cleared.body);
+
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_partial_export_reports_the_rejected_spans() {
     let setup = setup().await;
     let trace_id = "ccddeeff00112233445566778899aabb";

@@ -61,7 +61,7 @@ struct EvaluatorPatch {
     #[serde(default)]
     filter: Option<Value>,
     /// `Some(None)` clears the judge; an absent key leaves it alone.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "common::double_option")]
     judge_id: Option<Option<Uuid>>,
     #[serde(default)]
     is_enabled: Option<bool>,

@@ -7,14 +7,13 @@ use axum::{Json, Router};
 use hyperion_db::models::monitor::Slo;
 use hyperion_db::repo::{slos, targets};
 use serde::Deserialize;
-use serde::de::Deserializer;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
 use crate::access::{Need, ProjectAccess};
 use crate::error::{ApiResult, AppError};
 use crate::extract::{JsonBody, List, PaginationQuery, PathParams, QueryParams};
-use crate::resources::common::Validation;
+use crate::resources::common::{Validation, double_option};
 use crate::state::AppState;
 use crate::views::monitor::{AlertView, SloView};
 
@@ -268,16 +267,6 @@ fn objective_range(indicator: &str) -> Option<(f64, f64)> {
             Some((0.0, 1.0))
         }
     }
-}
-
-/// Tells a missing field (`None`) from an explicit `null` (`Some(None)`): serde's plain
-/// `Option<Option<T>>` collapses both to `None`, so a PATCH could never clear a target.
-fn double_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    Option::<T>::deserialize(deserializer).map(Some)
 }
 
 /// `^[a-z0-9][a-z0-9_.:-]{0,63}$`: a metric name the score table can carry.

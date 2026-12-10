@@ -4,6 +4,7 @@
 use axum::http::HeaderMap;
 use hyperion_db::repo::audit;
 use hyperion_db::repo::orgs;
+use serde::Deserialize;
 use serde_json::Value;
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -169,9 +170,10 @@ pub async fn unique_org_slug(conn: &mut PgConnection, base: &str) -> ApiResult<S
 
 /// Words that mark a key as carrying a credential. A key is normalised (lower case, `_` and `-`
 /// removed) before the test, so `x-api-key`, `apiKey` and `APIKEY` all match.
-const SECRET_WORDS: [&str; 10] = [
+const SECRET_WORDS: [&str; 12] = [
     "apikey",
     "secret",
+    "secretkey",
     "token",
     "password",
     "passwd",
@@ -180,10 +182,11 @@ const SECRET_WORDS: [&str; 10] = [
     "credential",
     "privatekey",
     "accesskey",
+    "accesskeyid",
 ];
 
-/// A key ending in one of these names, with a `SCREAMING_SNAKE_CASE` value, is a reference to a
-/// project secret rather than a value.
+/// A key that is, or ends with, one of these names, with a `SCREAMING_SNAKE_CASE` value, is a
+/// reference to a project secret rather than a value.
 const REFERENCE_SUFFIXES: [&str; 3] = ["secret", "secretname", "env"];
 
 /// A value starting with one of these is a credential whatever its key says.
@@ -274,9 +277,13 @@ fn normalise(key: &str) -> String {
         .collect()
 }
 
+/// A credential is a key whose normalised name is, or ends with, a credential word: `apiToken`,
+/// `x-api-key`, `clientSecret`, `Authorization`. A key that merely contains one names a setting —
+/// `response.tokensInput`, `tokenBudget`, `maxTokens` — and is not a credential, so a target can
+/// map its usage counts.
 fn is_credential_key(key: &str) -> bool {
     let normalised = normalise(key);
-    SECRET_WORDS.iter().any(|word| normalised.contains(*word))
+    SECRET_WORDS.iter().any(|word| normalised.ends_with(*word))
 }
 
 /// A reference is `…Secret`, `…SecretName` or `…Env` bound to `SCREAMING_SNAKE_CASE`.
@@ -389,6 +396,16 @@ pub fn idempotency_key(headers: &HeaderMap) -> ApiResult<Option<&str>> {
     }
 }
 
+/// Tells a missing field (`None`) from an explicit `null` (`Some(None)`) in a PATCH body: serde's
+/// plain `Option<Option<T>>` collapses both to `None`, so the field could never be cleared.
+pub fn double_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -429,6 +446,61 @@ mod tests {
             .is_err()
         );
         assert!(check_no_secrets(&serde_json::json!({"url": "sk-live-123"})).is_err());
+    }
+
+    #[test]
+    fn a_mapping_key_that_contains_a_credential_word_is_not_a_credential() {
+        // A key that names a usage count or a budget is a mapping, not a secret.
+        for key in [
+            "tokensInput",
+            "tokensOutput",
+            "inputTokens",
+            "outputTokens",
+            "prompt_tokens",
+            "maxTokens",
+            "tokenBudget",
+        ] {
+            let config = serde_json::json!({"response": {key: "/usage/prompt_tokens"}});
+            assert!(check_no_secrets(&config).is_ok(), "{key} was refused");
+        }
+        assert!(
+            check_no_secrets(&serde_json::json!({
+                "response": {"text": "/output", "tokensInput": "/usage/prompt_tokens"}
+            }))
+            .is_ok()
+        );
+
+        // A key that is, or ends with, a credential word must still be a reference.
+        for (key, value) in [
+            ("apiToken", "sk-live-123"),
+            ("accessToken", "abc"),
+            ("apiKey", "plain-text"),
+            ("x-api-key", "plain-text"),
+            ("clientSecret", "plain-text"),
+            ("secretKey", "hunter2"),
+            ("accessKeyId", "abc123"),
+            ("password", "hunter2"),
+            ("bearerToken", "abc"),
+            ("privateKey", "abc"),
+            ("credential", "abc"),
+        ] {
+            let config = serde_json::json!({"headers": {key: value}});
+            assert!(check_no_secrets(&config).is_err(), "{key} was accepted");
+        }
+        assert!(
+            check_no_secrets(&serde_json::json!({"headers": {"Authorization": "Bearer abc"}}))
+                .is_err()
+        );
+        // The same keys as references are fine.
+        assert!(
+            check_no_secrets(&serde_json::json!({
+                "headers": {"Authorization": "Bearer {{ secrets.AGENT_TOKEN }}"}
+            }))
+            .is_ok()
+        );
+        assert!(
+            check_no_secrets(&serde_json::json!({"apiToken": "{{ secrets.API_TOKEN }}"})).is_ok()
+        );
     }
 
     #[test]
