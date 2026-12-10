@@ -180,15 +180,18 @@
   gap: var(--s-2);
 }
 
+/* The user's words sit on the page; the agent's reply is the raised surface, so a long
+   conversation reads as call and answer without a coloured rail down either side. */
 .turn-msg {
   display: grid;
   gap: var(--s-1);
-  padding: var(--s-3) var(--s-4);
-  border-left: 2px solid var(--grid);
+  padding: 0 var(--s-4);
 }
 
 .turn-msg[data-role="assistant"] {
-  border-left-color: var(--blue);
+  padding: var(--s-3) var(--s-4);
+  border: 1px solid var(--grid-faint);
+  border-radius: var(--radius);
   background: var(--paper-raised);
 }
 
