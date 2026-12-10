@@ -12,6 +12,24 @@ pub const OWNER: &str = "owner";
 ///
 /// # Errors
 /// `DbError::Conflict` when the user is already a member.
+/// The oldest organisation this person belongs to, for a global setting that must be audited
+/// somewhere; `None` when they belong to none.
+///
+/// # Errors
+/// A driver error.
+pub async fn first_org_for_user(
+    conn: &mut PgConnection,
+    user_id: Uuid,
+) -> Result<Option<Uuid>, DbError> {
+    let org = sqlx::query_scalar::<_, Uuid>(
+        "select org_id from memberships where user_id = $1 order by created_at, org_id limit 1",
+    )
+    .bind(user_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(org)
+}
+
 pub async fn add(
     conn: &mut PgConnection,
     org_id: Uuid,

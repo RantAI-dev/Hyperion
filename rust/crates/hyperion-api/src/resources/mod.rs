@@ -1,6 +1,7 @@
 //! One module per resource group. Each owns its paths and returns a router, so a later slice adds
 //! a file here instead of editing the handlers in another one.
 
+pub mod admin;
 pub mod annotation;
 pub mod api_keys;
 pub mod auth;
@@ -45,6 +46,7 @@ use crate::state::AppState;
 pub fn router() -> Router<AppState> {
     Router::new()
         .merge(health::routes())
+        .merge(admin::routes())
         .merge(auth::routes())
         .merge(me::routes())
         .merge(orgs::routes())
