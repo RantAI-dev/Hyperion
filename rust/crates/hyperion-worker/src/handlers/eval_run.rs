@@ -87,16 +87,14 @@ fn required_keys(suite: &SuiteSpec) -> BTreeSet<String> {
         .collect()
 }
 
-/// Rebuilds the baseline run from its stored trials and scores so [`finish`] can compare.
-async fn baseline_report(
+/// Rebuilds a finished run from its stored trials and scores, as a report, without running it
+/// again: a retried scan whose run already finished reads its result back instead of re-attacking.
+pub(super) async fn stored_report(
     conn: &mut PgConnection,
     org_id: Uuid,
-    baseline: &Run,
-) -> Result<Option<RunReport>, JobError> {
-    if baseline.summary.is_none() {
-        return Ok(None);
-    }
-    let suite = suite_for(&mut *conn, org_id, baseline).await?;
+    run: &Run,
+) -> Result<RunReport, JobError> {
+    let suite = suite_for(&mut *conn, org_id, run).await?;
     let plan = RunPlan {
         suite,
         required_case_keys: BTreeSet::new(),
@@ -104,10 +102,10 @@ async fn baseline_report(
         budget_micro_usd: None,
         concurrency: None,
     };
-    let rows = trials::list(&mut *conn, org_id, baseline.id)
+    let rows = trials::list(&mut *conn, org_id, run.id)
         .await
         .map_err(JobError::from)?;
-    let all_scores = scores::list_for_run(&mut *conn, org_id, baseline.id)
+    let all_scores = scores::list_for_run(&mut *conn, org_id, run.id)
         .await
         .map_err(JobError::from)?;
     let mut by_trial: BTreeMap<Uuid, Vec<ScoreRecord>> = BTreeMap::new();
@@ -122,19 +120,31 @@ async fn baseline_report(
         .collect();
     let mut report = RunReport {
         suite_key: plan.suite.key.clone(),
-        status: status_from_str(&baseline.status),
+        status: status_from_str(&run.status),
         trials,
         outcomes: Vec::new(),
-        summary: summarize(&[], &[]),
+        summary: Some(summarize(&[], &[])),
         comparison: None,
         gate: None,
-        started_at: baseline.started_at.unwrap_or(baseline.created_at),
-        finished_at: baseline.finished_at.unwrap_or(baseline.updated_at),
+        started_at: run.started_at.unwrap_or(run.created_at),
+        finished_at: run.finished_at.unwrap_or(run.updated_at),
         error: None,
         skipped_required: Vec::new(),
     };
     finish(&mut report, &plan, None, None);
-    Ok(Some(report))
+    Ok(report)
+}
+
+/// Rebuilds the baseline run from its stored trials and scores so [`finish`] can compare.
+async fn baseline_report(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    baseline: &Run,
+) -> Result<Option<RunReport>, JobError> {
+    if baseline.summary.is_none() {
+        return Ok(None);
+    }
+    stored_report(conn, org_id, baseline).await.map(Some)
 }
 
 fn trial_result(trial: &Trial, scores: Vec<ScoreRecord>) -> TrialResult {
@@ -235,15 +245,33 @@ pub async fn handle(worker: &Worker, job: &ClaimedJob) -> Result<(), JobError> {
         .await
         .map_err(JobError::from)?
         .ok_or_else(JobError::not_found)?;
+    tx.commit().await.map_err(JobError::from)?;
     if is_terminal(&run) {
-        tx.commit().await.map_err(JobError::from)?;
         return Ok(());
     }
+    execute(worker, job, &run).await.map(|_report| ())
+}
+
+/// Runs one stored run against its target, whatever queued it: `eval_run`, or a red-team scan.
+/// Persists the trials, the summary, the gate and the comparison, and emits `run.completed`.
+/// The caller checks that the run has not finished already.
+///
+/// # Errors
+/// A permanent error when the run or its configuration cannot be used; a transient one when the
+/// observer could not write and another attempt may succeed.
+pub(super) async fn execute(
+    worker: &Worker,
+    job: &ClaimedJob,
+    run: &Run,
+) -> Result<RunReport, JobError> {
+    let org_id = job.org_id;
+
+    let mut tx = worker.db.tenant(org_id).await.map_err(JobError::from)?;
     let suite_row = suites::get(&mut tx, org_id, run.suite_id)
         .await
         .map_err(JobError::from)?
         .ok_or_else(JobError::not_found)?;
-    let suite = match suite_for(&mut tx, org_id, &run).await {
+    let suite = match suite_for(&mut tx, org_id, run).await {
         Ok(suite) => suite,
         Err(error) => {
             drop(tx);
@@ -391,7 +419,7 @@ pub async fn handle(worker: &Worker, job: &ClaimedJob) -> Result<(), JobError> {
         org_id,
         run.id,
         report.status,
-        Some(&report.summary),
+        report.summary.as_ref(),
         gate_value.as_ref(),
         comparison.as_ref(),
         error.as_ref(),
@@ -399,7 +427,7 @@ pub async fn handle(worker: &Worker, job: &ClaimedJob) -> Result<(), JobError> {
     .await
     .map_err(JobError::from)?;
 
-    let completed = event_data(&run, &report);
+    let completed = event_data(run, &report);
     crate::events::emit(
         &mut tx,
         org_id,
@@ -419,7 +447,7 @@ pub async fn handle(worker: &Worker, job: &ClaimedJob) -> Result<(), JobError> {
         .await?;
     }
     tx.commit().await.map_err(JobError::from)?;
-    Ok(())
+    Ok(report)
 }
 
 /// Fails with a lease-lost outcome when the queue no longer has this worker on the job.

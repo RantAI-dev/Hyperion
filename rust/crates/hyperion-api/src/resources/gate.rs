@@ -8,7 +8,9 @@ use std::time::Duration;
 use axum::extract::State;
 use axum::routing::post;
 use axum::{Json, Router};
-use hyperion_core::{ComparisonReport, GateResult, GateSpec, evaluate_gate};
+use hyperion_core::{
+    ComparisonReport, GateReason, GateReasonCode, GateResult, GateSpec, evaluate_gate,
+};
 use hyperion_db::models::run::Run;
 use hyperion_db::repo::{runs, suites, target_versions};
 use serde::Deserialize;
@@ -116,6 +118,22 @@ async fn gate(
         return Err(
             AppError::new(ErrorCode::RunNotFinished).details(serde_json::json!({"runId": run.id}))
         );
+    }
+    // A run that failed or was cancelled has no summary to gate on. It cannot pass, and the
+    // reason names its status so CI fails cleanly instead of on a 500.
+    if matches!(run.status.as_str(), "failed" | "cancelled") {
+        return Ok(Json(GateResponse {
+            is_passed: false,
+            reasons: vec![GateReason {
+                code: GateReasonCode::RunNotSuccessful,
+                message: format!(
+                    "The run {} before it finished, so the gate cannot pass.",
+                    run.status
+                ),
+            }],
+            run_id: run.id,
+            comparison: None,
+        }));
     }
 
     let spec = run_data::spec_of(&run)?;

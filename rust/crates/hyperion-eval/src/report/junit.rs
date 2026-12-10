@@ -77,11 +77,20 @@ fn render_suite(out: &mut String, report: &RunReport) {
         counts.skipped,
         secs(counts.seconds)
     );
+    let pass_rate = report
+        .summary
+        .as_ref()
+        .map(|summary| {
+            format!(
+                "<property name=\"passRate\" value=\"{:.4}\"/>",
+                summary.pass_rate
+            )
+        })
+        .unwrap_or_default();
     let _ = writeln!(
         out,
-        "    <properties><property name=\"status\" value=\"{}\"/><property name=\"passRate\" value=\"{:.4}\"/></properties>",
-        report.status.as_str(),
-        report.summary.pass_rate
+        "    <properties><property name=\"status\" value=\"{}\"/>{pass_rate}</properties>",
+        report.status.as_str()
     );
     for outcome in &report.outcomes {
         render_case(out, report, outcome);
@@ -263,6 +272,23 @@ mod tests {
         let xml = render(&[report]);
         assert!(xml.contains("skipped=\"1\""));
         assert!(xml.contains("<skipped/>"));
+    }
+
+    #[test]
+    fn a_report_without_a_summary_omits_the_pass_rate_property() {
+        let mut report = fixture::report();
+        report.summary = None;
+        report.status = hyperion_core::RunStatus::Failed;
+        let xml = render(std::slice::from_ref(&report));
+        assert!(
+            xml.contains("<property name=\"status\" value=\"failed\"/>"),
+            "{xml}"
+        );
+        assert!(!xml.contains("passRate"), "{xml}");
+        assert!(
+            xml.contains("<testcase classname=\"support-bot\" name=\"refund-policy\""),
+            "{xml}"
+        );
     }
 
     #[test]

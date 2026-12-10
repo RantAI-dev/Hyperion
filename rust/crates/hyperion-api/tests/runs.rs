@@ -602,6 +602,162 @@ async fn the_junit_report_is_a_well_formed_testsuites_document() {
 }
 
 #[tokio::test]
+async fn a_failed_or_cancelled_run_still_has_reports_and_a_gate() {
+    let setup = setup().await;
+    let path = format!("/v1/projects/{}/runs", setup.project_id);
+    let created = setup
+        .app
+        .post(&path, run_body(&setup), Auth::Cookie(&setup.cookie))
+        .await;
+    let run_id = id_of(&created.json(), "/id");
+    setup
+        .app
+        .add_trial(
+            &setup.org_id,
+            &setup.project_id,
+            &run_id,
+            "greeting",
+            0,
+            false,
+            "hi",
+            5,
+        )
+        .await;
+    // A failed run carries no summary: the worker records one only for a run it could measure.
+    {
+        let mut tx = setup.app.tenant(&setup.org_id).await;
+        hyperion_db::repo::runs::finish(
+            &mut tx,
+            Uuid::parse_str(&setup.org_id).unwrap(),
+            Uuid::parse_str(&run_id).unwrap(),
+            hyperion_core::RunStatus::Failed,
+            None,
+            None,
+            None,
+            Some(&json!({"code": "internal", "message": "Something went wrong on our side."})),
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    let html = setup
+        .app
+        .get(
+            &format!(
+                "/v1/projects/{}/runs/{run_id}/report.html",
+                setup.project_id
+            ),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(html.status, StatusCode::OK, "{}", html.body);
+    assert!(
+        html.body
+            .contains("No summary: the run failed before it finished."),
+        "{}",
+        html.body
+    );
+    assert!(html.body.contains("Run failed"), "{}", html.body);
+    assert!(html.body.contains("greeting"), "{}", html.body);
+
+    let junit = setup
+        .app
+        .get(
+            &format!("/v1/projects/{}/runs/{run_id}/junit.xml", setup.project_id),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(junit.status, StatusCode::OK, "{}", junit.body);
+    assert!(junit.body.contains("<testsuites"), "{}", junit.body);
+    assert!(
+        junit
+            .body
+            .contains("<property name=\"status\" value=\"failed\"/>"),
+        "{}",
+        junit.body
+    );
+
+    let gate = setup
+        .app
+        .post(
+            &format!("/v1/projects/{}/gate", setup.project_id),
+            json!({"runId": run_id}),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(gate.status, StatusCode::OK, "{}", gate.body);
+    assert_eq!(gate.json()["isPassed"], false);
+    assert_eq!(gate.json()["reasons"][0]["code"], "run_not_successful");
+    assert!(
+        gate.json()["reasons"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("failed"),
+        "{}",
+        gate.body
+    );
+
+    // A cancelled run is the other way to stop without a summary.
+    let created = setup
+        .app
+        .post(&path, run_body(&setup), Auth::Cookie(&setup.cookie))
+        .await;
+    let cancelled_id = id_of(&created.json(), "/id");
+    let cancelled = setup
+        .app
+        .post(
+            &format!(
+                "/v1/projects/{}/runs/{cancelled_id}/cancel",
+                setup.project_id
+            ),
+            json!({}),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(cancelled.status, StatusCode::OK, "{}", cancelled.body);
+
+    let html = setup
+        .app
+        .get(
+            &format!(
+                "/v1/projects/{}/runs/{cancelled_id}/report.html",
+                setup.project_id
+            ),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(html.status, StatusCode::OK, "{}", html.body);
+    assert!(
+        html.body
+            .contains("No summary: the run was cancelled before it finished."),
+        "{}",
+        html.body
+    );
+
+    let gate = setup
+        .app
+        .post(
+            &format!("/v1/projects/{}/gate", setup.project_id),
+            json!({"runId": cancelled_id}),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(gate.status, StatusCode::OK, "{}", gate.body);
+    assert_eq!(gate.json()["isPassed"], false);
+    assert!(
+        gate.json()["reasons"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("cancelled"),
+        "{}",
+        gate.body
+    );
+
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
 async fn the_gate_needs_a_finished_run_and_honours_an_override() {
     let setup = setup().await;
     let path = format!("/v1/projects/{}/runs", setup.project_id);

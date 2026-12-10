@@ -43,10 +43,16 @@ fn execute(args: &GateArgs) -> Result<u8, String> {
     let comparison = match &args.baseline {
         Some(path) => {
             let base = json::read(path)?;
+            let (Some(base_summary), Some(head_summary)) = (&base.summary, &report.summary) else {
+                return Err(format!(
+                    "{}: a report to compare has no summary",
+                    args.report.display()
+                ));
+            };
             Some(compare(
-                &base.summary,
+                base_summary,
                 &base.outcomes,
-                &report.summary,
+                head_summary,
                 &report.outcomes,
             ))
         }
@@ -58,9 +64,17 @@ fn execute(args: &GateArgs) -> Result<u8, String> {
         ..GateSpec::default()
     };
     let required = hyperion_eval::required_keys(&report);
+    let Some(summary) = &report.summary else {
+        println!("gate: failed");
+        println!(
+            "  run_not_successful  The run {} before it finished, so the gate cannot pass.",
+            report.status.as_str()
+        );
+        return Ok(exit::GATE_FAILED);
+    };
     let result = evaluate_gate(
         &spec,
-        &report.summary,
+        summary,
         &report.outcomes,
         &required,
         comparison.as_ref(),
@@ -89,6 +103,7 @@ fn execute(args: &GateArgs) -> Result<u8, String> {
 /// The `snake_case` name of a reason code, as the JSON report spells it.
 fn code_name(code: GateReasonCode) -> &'static str {
     match code {
+        GateReasonCode::RunNotSuccessful => "run_not_successful",
         GateReasonCode::PassRateBelowMinimum => "pass_rate_below_minimum",
         GateReasonCode::TooManyRegressions => "too_many_regressions",
         GateReasonCode::RequiredCaseFailed => "required_case_failed",

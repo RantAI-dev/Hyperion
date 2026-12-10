@@ -191,7 +191,7 @@ impl Runner {
             trials,
             // `finish` derives these from the trials below; the placeholders are overwritten.
             outcomes: Vec::new(),
-            summary: summarize(&[], &[]),
+            summary: Some(summarize(&[], &[])),
             comparison: None,
             gate: None,
             started_at,
