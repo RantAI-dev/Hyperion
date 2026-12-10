@@ -1,0 +1,9 @@
+.git
+**/node_modules
+rust/target
+web/dist
+packages/*/dist
+.env
+.env.*
+.plans
+.t3
