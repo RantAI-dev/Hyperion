@@ -516,3 +516,67 @@ async fn a_disabled_webhook_finishes_without_a_delivery_row() {
     );
     fixture.drop().await;
 }
+
+#[tokio::test]
+async fn the_stale_requeue_closes_the_run_of_the_job_it_gives_up_on() {
+    let fixture = Fixture::new().await;
+    let (target_id, version_id) = fixture
+        .target(
+            "http",
+            serde_json::json!({"url": "https://example.test/t"}),
+            None,
+        )
+        .await;
+    let spec = support::suite(
+        "stale-suite",
+        vec![support::case("refund", "where?", Vec::new())],
+    );
+    let suite_id = fixture.suite("stale-suite", serde_json::json!({})).await;
+    let run_id = fixture
+        .run(
+            suite_id, target_id, version_id, &spec, "running", None, None,
+        )
+        .await;
+    fixture
+        .webhook("https://example.test/hook", &["run.completed"], "whsec")
+        .await;
+    let job_id = fixture
+        .enqueue("eval_run", serde_json::json!({"runId": run_id}), None)
+        .await;
+    let kinds = vec!["eval_run".to_owned()];
+    let _ = jobs::claim(fixture.db(), "dead-worker", &kinds)
+        .await
+        .unwrap()
+        .unwrap();
+    fixture
+        .sql("update jobs set max_attempts = 1, locked_at = now() - interval '1 hour' where true")
+        .await;
+
+    schedule::requeue_and_evaluate(fixture.db(), &WorkerConfig::for_test("postgres://unused"))
+        .await
+        .unwrap();
+
+    let mut tx = fixture.db().tenant(fixture.org).await.unwrap();
+    let job = jobs::get(&mut tx, fixture.org, job_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let run = hyperion_db::repo::runs::get(&mut tx, fixture.org, run_id)
+        .await
+        .unwrap()
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(job.status, "failed");
+    assert_eq!(job.last_error.as_deref(), Some("job_stale"));
+    assert_eq!(run.status, "failed", "the run does not stay running");
+    assert!(run.finished_at.is_some());
+    assert!(
+        fixture
+            .jobs_of_kind("webhook")
+            .await
+            .iter()
+            .any(|job| job.payload["data"]["status"] == "failed"),
+        "run.completed names the status it closed with"
+    );
+    fixture.drop().await;
+}
