@@ -20,7 +20,7 @@ project (or its org) with the scope, or an embed token whose `project` claim mat
 gets `403 permission_denied`.
 
 Embed token claims: `{ "iss": "<embedKeyId>", "org": "<orgId>", "project": "<projectId>",
-"target": "<targetId>" | null, "views": ["agent_quality", "run_diff", "trace", "case_editor"],
+"target": "<targetId>" | null, "views": ["agent_quality", "run_diff", "trace"],
 "permissions": ["read"] | ["read", "write_cases", "feedback"], "sub": "<host user id>", "iat", "exp" }`;
 `exp - iat ≤ 3600`. With `target` set, every target-scoped list is filtered to it and other targets are `404`.
 
@@ -199,7 +199,7 @@ Server rules for embed-token requests:
   `Access-Control-Allow-Headers: Authorization, Content-Type`, `Access-Control-Allow-Methods: GET, POST`,
   `Vary: Origin`, and never `Allow-Credentials` (embed requests carry no cookie). When the embed key has
   `allowedOrigins` (`POST …/embed-keys` `{name, allowedOrigins?: string[]}`), a request whose `Origin` is not
-  listed is `403 permission_denied`.
+  listed, is `null`, or is missing is `403 permission_denied`. An `iat` more than 30 s in the future is refused.
 - A route is allowed only if the token's `views` include the view in the table above and its method is
   covered by `permissions` (`read` for GET; `feedback` for `POST …/feedback`; `write_cases` for
   `POST …/traces/{traceId}/cases`). Anything else is `403 permission_denied`.
