@@ -8,10 +8,11 @@ import { ApiKeys } from "./ApiKeys";
 import { AuditLog } from "./AuditLog";
 import { Embedding } from "./Embedding";
 import { Members } from "./Members";
+import { ModelPrices } from "./ModelPrices";
 import { ProjectForm } from "./ProjectForm";
 import { Secrets } from "./Secrets";
 
-type Tab = "project" | "keys" | "secrets" | "members" | "embed" | "audit";
+type Tab = "project" | "keys" | "secrets" | "members" | "embed" | "audit" | "prices";
 
 const TABS: [Tab, string][] = [
   ["project", "Project"],
@@ -20,6 +21,7 @@ const TABS: [Tab, string][] = [
   ["members", "Members"],
   ["embed", "Embedding"],
   ["audit", "Audit log"],
+  ["prices", "Model prices"],
 ];
 
 export function SettingsPage() {
@@ -39,8 +41,12 @@ export function SettingsPage() {
   const p = project.data;
   const role = me.data.orgs.find((o) => o.org.id === p.orgId)?.role;
   const isAdmin = role === "owner" || role === "admin";
-  // The audit log is for owners and admins only; anyone else lands on the project tab.
-  const tabs = TABS.filter(([id]) => id !== "audit" || isAdmin);
+  const isInstanceAdmin = me.data.user.isInstanceAdmin;
+  // The audit log is for owners and admins, and the price list for whoever runs this instance;
+  // anyone else lands on the project tab.
+  const tabs = TABS.filter(
+    ([id]) => (id !== "audit" || isAdmin) && (id !== "prices" || isInstanceAdmin),
+  );
   const tab: Tab = tabs.find(([id]) => id === search.tab)?.[0] ?? "project";
   return (
     <>
@@ -62,7 +68,7 @@ export function SettingsPage() {
           </button>
         ))}
       </div>
-      {!isAdmin && tab !== "members" && tab !== "audit" ? (
+      {!isAdmin && tab !== "members" && tab !== "audit" && tab !== "prices" ? (
         <p className="muted">
           Only owners and admins can change these settings. You can still read them.
         </p>
@@ -75,6 +81,7 @@ export function SettingsPage() {
       ) : null}
       {tab === "embed" ? <Embedding orgId={p.orgId} projectId={p.id} /> : null}
       {tab === "audit" ? <AuditLog orgId={p.orgId} projectId={p.id} /> : null}
+      {tab === "prices" ? <ModelPrices /> : null}
     </>
   );
 }

@@ -716,8 +716,11 @@
 .tabs {
   display: flex;
   gap: var(--s-1);
-  border-bottom: 1px solid var(--grid);
+  /* The rule is a shadow, not a border, so the selected tab's underline can sit on it without
+     overflowing a scroll container and growing a scrollbar. */
+  box-shadow: inset 0 -1px 0 var(--grid);
   overflow-x: auto;
+  scrollbar-width: thin;
 }
 
 .tab {
@@ -730,7 +733,6 @@
   text-decoration: none;
   cursor: pointer;
   border-bottom: 2px solid transparent;
-  margin-bottom: -1px;
   white-space: nowrap;
 }
 

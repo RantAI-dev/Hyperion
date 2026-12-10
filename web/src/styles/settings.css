@@ -1,0 +1,50 @@
+/* Model prices: an editable table, so the inputs sit flush in their cells. */
+
+.prices {
+  display: grid;
+  gap: var(--s-3);
+}
+
+.prices-table td {
+  padding-block: var(--s-1);
+  vertical-align: top;
+}
+
+.prices-table .input {
+  width: 100%;
+  min-width: 8rem;
+}
+
+.prices-table td.num .input {
+  min-width: 6rem;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.prices-table td:last-child {
+  width: 1%;
+  vertical-align: middle;
+}
+
+.prices-table .field-error {
+  display: block;
+  margin-top: var(--s-1);
+}
+
+.prices-rule {
+  max-width: 70ch;
+  font-size: var(--text-sm);
+}
+
+.prices-actions {
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.prices-save {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  flex-wrap: wrap;
+}

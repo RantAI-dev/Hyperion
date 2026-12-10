@@ -193,3 +193,13 @@ export interface AnnotationItem {
   reason: string;
   createdAt: Instant;
 }
+
+// ---- Instance administration ---------------------------------------------------------------------
+
+/** One row of the instance's price list; a model takes the row with the longest matching prefix. */
+export interface ModelPrice {
+  provider: string;
+  modelPrefix: string;
+  inputMicroUsdPerMtok: number;
+  outputMicroUsdPerMtok: number;
+}
