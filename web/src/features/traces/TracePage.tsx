@@ -9,6 +9,7 @@ import { PageHead, Section } from "../../components/Page";
 import { api } from "../../lib/api";
 import { ago, cost, count, ms, usd, when } from "../../lib/format";
 import { useProjectId } from "../../lib/hooks";
+import { useMe } from "../../lib/session";
 import type { Span, TraceDetail } from "../../lib/types";
 import { ReplayDialog } from "./ReplayDialog";
 import { TraceToCaseDialog } from "./TraceToCaseDialog";
@@ -21,6 +22,7 @@ export function TracePage() {
   const [selected, setSelected] = useState<string | null>(null);
   const [isAdding, setAdding] = useState(false);
   const [isReplaying, setReplaying] = useState(false);
+  const me = useMe();
   const trace = useQuery({
     queryKey: ["trace", projectId, traceId],
     queryFn: () => api.get<TraceDetail>(`/v1/projects/${projectId}/traces/${traceId}`),
@@ -42,7 +44,17 @@ export function TracePage() {
         description={
           <>
             {when(t.startedAt)}, {ms(t.durationMs)}, {count(t.tokensInput + t.tokensOutput)} tokens,{" "}
-            {cost(t.costMicroUsd, t.isCostPartial)}
+            {t.costMicroUsd === null ? "cost unknown" : cost(t.costMicroUsd, t.isCostPartial)}
+            {(t.costMicroUsd === null || t.isCostPartial) && me.data?.user.isInstanceAdmin ? (
+              <>
+                {" "}
+                (
+                <Link to={`${base}/settings`} search={{ tab: "prices" }}>
+                  price {t.model ?? "the model"}
+                </Link>
+                )
+              </>
+            ) : null}
             {t.status === "error" ? (
               <>
                 {" "}
