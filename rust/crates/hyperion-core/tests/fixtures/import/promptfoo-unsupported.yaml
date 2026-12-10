@@ -1,0 +1,21 @@
+description: Unsupported types fixture
+prompts:
+  - "Hi {{name}}"
+providers: anthropic:messages:claude-3-5-sonnet
+tests:
+  - description: Unsupported asserts get skipped
+    vars:
+      name: Ada
+    assert:
+      - type: javascript
+        value: "({output}) => output.includes('hi')"
+      - type: python
+        value: "output == 'hi'"
+      - type: webhook
+        value: https://example.com/check
+      - type: select-best
+        value: best
+      - type: something-unknown
+        value: x
+      - type: contains
+        value: hi

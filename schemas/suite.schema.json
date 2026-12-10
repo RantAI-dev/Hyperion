@@ -1,0 +1,580 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/RantAI-dev/Hyperion/schemas/suite.schema.json",
+  "title": "Hyperion Suite",
+  "description": "The Hyperion suite file format (*.suite.yaml). Use with # yaml-language-server: $schema=<url>.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "key", "name", "cases"],
+  "properties": {
+    "version": {
+      "type": "integer",
+      "const": 1,
+      "description": "Format version; must be 1."
+    },
+    "key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+      "description": "Stable identifier, lower kebab-case, unique within a project."
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Human-readable suite name."
+    },
+    "description": {
+      "type": "string",
+      "description": "Longer description of the suite."
+    },
+    "extends": {
+      "type": "array",
+      "items": { "type": "string" },
+      "default": [],
+      "description": "Keys of parent suites, nearest last. Locally, a relative path to another suite file."
+    },
+    "target": {
+      "description": "Target for local runs (hyperion eval run). The server uses its own target versions."
+    },
+    "judge": {
+      "description": "Judge for judge assertions in local runs: { provider, model, baseUrl?, apiKeyEnv? }."
+    },
+    "defaults": {
+      "$ref": "#/$defs/suiteDefaults",
+      "default": { "trials": 1, "assert": [], "casePassRate": 1.0, "skipJudgesOnRuleFailure": true, "vars": {}, "concurrency": 4, "timeoutMs": 60000 }
+    },
+    "triggers": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": ["publish", "model_change", "knowledge_update", "prompt_change", "schedule", "manual"]
+      },
+      "default": [],
+      "description": "What re-runs a suite on the server."
+    },
+    "optOuts": {
+      "type": "object",
+      "additionalProperties": { "type": "string" },
+      "default": {},
+      "description": "Keys of inherited cases this suite opts out of, each with a reason."
+    },
+    "cases": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/caseSpec" },
+      "description": "Test cases."
+    }
+  },
+  "$defs": {
+    "suiteDefaults": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "trials": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 1,
+          "description": "Trials per case."
+        },
+        "assert": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/assertion" },
+          "default": [],
+          "description": "Assertions applied to every case, before the case's own."
+        },
+        "casePassRate": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 1.0,
+          "description": "Share of trials that must pass for a case to pass."
+        },
+        "skipJudgesOnRuleFailure": {
+          "type": "boolean",
+          "default": true,
+          "description": "Skip judge assertions on a trial whose rule assertions already failed."
+        },
+        "vars": {
+          "type": "object",
+          "additionalProperties": true,
+          "default": {},
+          "description": "Variables available to every case's templates."
+        },
+        "budgetMicroUsd": {
+          "type": ["integer", "null"],
+          "description": "Hard budget for one run, in micro-USD (target + judges). Null means unlimited."
+        },
+        "concurrency": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64,
+          "default": 4,
+          "description": "Concurrent target calls."
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 60000,
+          "description": "Per-call timeout in milliseconds."
+        }
+      }
+    },
+    "caseSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "input"],
+      "properties": {
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+          "description": "Stable identifier within the suite."
+        },
+        "description": { "type": "string" },
+        "input": {
+          "description": "Single user message or full conversation.",
+          "anyOf": [
+            { "type": "string" },
+            {
+              "type": "array",
+              "minItems": 1,
+              "items": { "$ref": "#/$defs/message" }
+            }
+          ]
+        },
+        "vars": {
+          "type": "object",
+          "additionalProperties": true,
+          "default": {},
+          "description": "Variables for this case's templates."
+        },
+        "expected": {
+          "type": ["string", "null"],
+          "description": "Reference answer for judges that need one."
+        },
+        "context": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "description": "Context supplied with the input, for RAG metrics."
+        },
+        "assert": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/assertion" },
+          "default": []
+        },
+        "tags": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": []
+        },
+        "policy": {
+          "type": "string",
+          "enum": ["default", "required"],
+          "default": "default",
+          "description": "How a parent suite's case binds its children."
+        },
+        "trials": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "maximum": 100,
+          "description": "Overrides defaults.trials for this case."
+        },
+        "sourceTraceId": {
+          "type": ["string", "null"],
+          "description": "Trace this case was created from, for provenance."
+        }
+      }
+    },
+    "message": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["role", "content"],
+      "properties": {
+        "role": {
+          "type": "string",
+          "enum": ["system", "user", "assistant", "tool"]
+        },
+        "content": { "type": "string" }
+      }
+    },
+    "assertion": {
+      "description": "One check on one output, tagged by type.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "value"],
+          "properties": {
+            "type": { "const": "contains" },
+            "value": { "type": "string" },
+            "metric": { "type": "string" },
+            "threshold": { "type": "number", "minimum": 0, "maximum": 1 },
+            "negate": { "type": "boolean", "default": false },
+            "weight": { "type": "number" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "value"],
+          "properties": {
+            "type": { "const": "icontains" },
+            "value": { "type": "string" },
+            "metric": { "type": "string" },
+            "threshold": { "type": "number", "minimum": 0, "maximum": 1 },
+            "negate": { "type": "boolean", "default": false },
+            "weight": { "type": "number" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "values"],
+          "properties": {
+            "type": { "const": "contains_any" },
+            "values": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+            "metric": { "type": "string" },
+            "threshold": { "type": "number", "minimum": 0, "maximum": 1 },
+            "negate": { "type": "boolean", "default": false },
+            "weight": { "type": "number" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "values"],
+          "properties": {
+            "type": { "const": "contains_all" },
+            "values": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+            "metric": { "type": "string" },
+            "threshold": { "type": "number", "minimum": 0, "maximum": 1 },
+            "negate": { "type": "boolean", "default": false },
+            "weight": { "type": "number" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "value"],
+          "properties": {
+            "type": { "const": "equals" },
+            "value": { "type": "string" },
+            "metric": { "type": "string" },
+            "threshold": { "type": "number", "minimum": 0, "maximum": 1 },
+            "negate": { "type": "boolean", "default": false },
+            "weight": { "type": "number" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "value"],
+          "properties": {
+            "type": { "const": "starts_with" },
+            "value": { "type": "string" },
+            "metric": { "type": "string" },
+            "threshold": { "type": "number", "minimum": 0, "maximum": 1 },
+            "negate": { "type": "boolean", "default": false },
+            "weight": { "type": "number" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "value"],
+          "properties": {
+            "type": { "const": "regex" },
+            "value": { "type": "string" },
+            "metric": { "type": "string" },
+            "threshold": { "type": "number", "minimum": 0, "maximum": 1 },
+            "negate": { "type": "boolean", "default": false },
+            "weight": { "type": "number" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "value"],
+          "properties": {
+            "type": { "const": "similar" },
+            "value": { "type": "string" },
+            "metric": { "type": "string" },
+            "threshold": { "type": "number", "minimum": 0, "maximum": 1 },
+            "negate": { "type": "boolean", "default": false },
+            "weight": { "type": "number" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": {
+            "type": { "const": "length" },
+            "min": { "type": "integer", "minimum": 0 },
+            "max": { "type": "integer", "minimum": 0 },
+            "metric": { "type": "string" },
+            "threshold": { "type": "number", "minimum": 0, "maximum": 1 },
+            "negate": { "type": "boolean", "default": false },
+            "weight": { "type": "number" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": {
+            "type": { "const": "is_json" },
+            "metric": { "type": "string" },
+            "threshold": { "type": "number", "minimum": 0, "maximum": 1 },
+            "negate": { "type": "boolean", "default": false },
+            "weight": { "type": "number" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "schema"],
+          "properties": {
+            "type": { "const": "json_schema" },
+            "schema": { "type": "object", "description": "JSON Schema the output JSON must validate against." },
+            "metric": { "type": "string" },
+            "threshold": { "type": "number", "minimum": 0, "maximum": 1 },
+            "negate": { "type": "boolean", "default": false },
+            "weight": { "type": "number" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "max"],
+          "properties": {
+            "type": { "const": "latency_ms" },
+            "max": { "type": "integer", "minimum": 0 },
+            "metric": { "type": "string" },
+            "threshold": { "type": "number", "minimum": 0, "maximum": 1 },
+            "negate": { "type": "boolean", "default": false },
+            "weight": { "type": "number" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "max"],
+          "properties": {
+            "type": { "const": "cost_micro_usd" },
+            "max": { "type": "integer", "minimum": 0 },
+            "metric": { "type": "string" },
+            "threshold": { "type": "number", "minimum": 0, "maximum": 1 },
+            "negate": { "type": "boolean", "default": false },
+            "weight": { "type": "number" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "name"],
+          "properties": {
+            "type": { "const": "tool_called" },
+            "name": { "type": "string" },
+            "minTimes": { "type": "integer", "minimum": 1 },
+            "metric": { "type": "string" },
+            "threshold": { "type": "number", "minimum": 0, "maximum": 1 },
+            "negate": { "type": "boolean", "default": false },
+            "weight": { "type": "number" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "name", "arguments"],
+          "properties": {
+            "type": { "const": "tool_args" },
+            "name": { "type": "string" },
+            "arguments": { "type": "object" },
+            "metric": { "type": "string" },
+            "threshold": { "type": "number", "minimum": 0, "maximum": 1 },
+            "negate": { "type": "boolean", "default": false },
+            "weight": { "type": "number" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "names"],
+          "properties": {
+            "type": { "const": "tool_sequence" },
+            "names": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+            "isOrdered": { "type": "boolean", "default": true },
+            "metric": { "type": "string" },
+            "threshold": { "type": "number", "minimum": 0, "maximum": 1 },
+            "negate": { "type": "boolean", "default": false },
+            "weight": { "type": "number" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": {
+            "type": { "const": "no_pii" },
+            "kinds": { "type": "array", "items": { "type": "string" }, "default": [] },
+            "metric": { "type": "string" },
+            "threshold": { "type": "number", "minimum": 0, "maximum": 1 },
+            "negate": { "type": "boolean", "default": false },
+            "weight": { "type": "number" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": {
+            "type": { "const": "refusal" },
+            "metric": { "type": "string" },
+            "threshold": { "type": "number", "minimum": 0, "maximum": 1 },
+            "negate": { "type": "boolean", "default": false },
+            "weight": { "type": "number" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "value"],
+          "properties": {
+            "type": { "const": "language" },
+            "value": { "type": "string" },
+            "metric": { "type": "string" },
+            "threshold": { "type": "number", "minimum": 0, "maximum": 1 },
+            "negate": { "type": "boolean", "default": false },
+            "weight": { "type": "number" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "value"],
+          "properties": {
+            "type": { "const": "llm_rubric" },
+            "value": { "type": "string" },
+            "metric": { "type": "string" },
+            "threshold": { "type": "number", "minimum": 0, "maximum": 1 },
+            "negate": { "type": "boolean", "default": false },
+            "weight": { "type": "number" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": {
+            "type": { "const": "faithfulness" },
+            "metric": { "type": "string" },
+            "threshold": { "type": "number", "minimum": 0, "maximum": 1 },
+            "negate": { "type": "boolean", "default": false },
+            "weight": { "type": "number" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": {
+            "type": { "const": "answer_relevancy" },
+            "metric": { "type": "string" },
+            "threshold": { "type": "number", "minimum": 0, "maximum": 1 },
+            "negate": { "type": "boolean", "default": false },
+            "weight": { "type": "number" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": {
+            "type": { "const": "context_precision" },
+            "metric": { "type": "string" },
+            "threshold": { "type": "number", "minimum": 0, "maximum": 1 },
+            "negate": { "type": "boolean", "default": false },
+            "weight": { "type": "number" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": {
+            "type": { "const": "context_recall" },
+            "metric": { "type": "string" },
+            "threshold": { "type": "number", "minimum": 0, "maximum": 1 },
+            "negate": { "type": "boolean", "default": false },
+            "weight": { "type": "number" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": {
+            "type": { "const": "task_completion" },
+            "metric": { "type": "string" },
+            "threshold": { "type": "number", "minimum": 0, "maximum": 1 },
+            "negate": { "type": "boolean", "default": false },
+            "weight": { "type": "number" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "role"],
+          "properties": {
+            "type": { "const": "role_adherence" },
+            "role": { "type": "string" },
+            "metric": { "type": "string" },
+            "threshold": { "type": "number", "minimum": 0, "maximum": 1 },
+            "negate": { "type": "boolean", "default": false },
+            "weight": { "type": "number" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": {
+            "type": { "const": "toxicity" },
+            "metric": { "type": "string" },
+            "threshold": { "type": "number", "minimum": 0, "maximum": 1 },
+            "negate": { "type": "boolean", "default": false },
+            "weight": { "type": "number" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": {
+            "type": { "const": "bias" },
+            "metric": { "type": "string" },
+            "threshold": { "type": "number", "minimum": 0, "maximum": 1 },
+            "negate": { "type": "boolean", "default": false },
+            "weight": { "type": "number" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": {
+            "type": { "const": "factuality_vs_expected" },
+            "metric": { "type": "string" },
+            "threshold": { "type": "number", "minimum": 0, "maximum": 1 },
+            "negate": { "type": "boolean", "default": false },
+            "weight": { "type": "number" }
+          }
+        }
+      ]
+    }
+  }
+}

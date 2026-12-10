@@ -1,0 +1,28 @@
+{
+  "goldens": [
+    {
+      "input": "What is the refund window?",
+      "expected_output": "14 days",
+      "context": ["Refund policy: 14 days"],
+      "retrieval_context": ["Policy document"],
+      "expected_tools": ["search_policy"]
+    },
+    {
+      "input": "Check order ORD-1",
+      "actual_output": "Your order is shipped.",
+      "expected_output": "Your order is shipped.",
+      "context": ["Order ORD-1 shipped"],
+      "retrieval_context": [],
+      "expected_tools": ["get_order_status"]
+    }
+  ],
+  "test_cases": [
+    {
+      "input": "Say hello",
+      "expected_output": "Hello",
+      "context": ["greeting"],
+      "retrieval_context": ["greeting context"],
+      "expected_tools": []
+    }
+  ]
+}
