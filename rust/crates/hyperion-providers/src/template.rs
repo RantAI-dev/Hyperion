@@ -23,8 +23,18 @@ impl SecretResolver for EnvSecrets {
 }
 
 /// Reads secrets from an in-memory map, for tests and embedded use.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct MapSecrets(pub BTreeMap<String, String>);
+
+// Never print values: a Debug leak would land in logs and test output.
+impl std::fmt::Debug for MapSecrets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MapSecrets")
+            .field("keys", &self.0.keys().collect::<Vec<_>>())
+            .field("values", &"<redacted>")
+            .finish()
+    }
+}
 
 impl SecretResolver for MapSecrets {
     fn get(&self, name: &str) -> Option<String> {
@@ -157,12 +167,23 @@ fn environment() -> minijinja::Environment<'static> {
     // Strict undefined turns a missing `{{ secrets.X }}` into an error here,
     // but secrets are resolved up front so this only fires on typos.
     env.set_undefined_behavior(minijinja::UndefinedBehavior::Strict);
+    // minijinja prints bools Python-style (True/False); templates here
+    // interpolate into JSON-shaped bodies, so print them JSON-style.
+    env.set_formatter(|out, state, value| {
+        if value.kind() == minijinja::value::ValueKind::Bool {
+            let s = minijinja::Value::from(if value.is_true() { "true" } else { "false" });
+            return minijinja::escape_formatter(out, state, &s);
+        }
+        minijinja::escape_formatter(out, state, value)
+    });
     env
 }
 
 fn to_mini(value: &serde_json::Value) -> minijinja::Value {
     match value {
-        serde_json::Value::Null => minijinja::Value::from(()),
+        // Null renders as an empty string; minijinja would print "none" for
+        // its unit value, which would leak into mixed strings.
+        serde_json::Value::Null => minijinja::Value::from(""),
         serde_json::Value::Bool(b) => minijinja::Value::from(*b),
         serde_json::Value::Number(n) => {
             if let Some(i) = n.as_i64() {
@@ -276,6 +297,28 @@ mod tests {
         assert_eq!(out.len(), 2);
         assert!(out.contains("OPENAI_API_KEY"));
         assert!(out.contains("X1"));
+    }
+
+    #[test]
+    fn debug_redacts_values() {
+        let mut map = std::collections::BTreeMap::new();
+        map.insert("KEY".to_string(), "s3cr3t-value".to_string());
+        let debug = format!("{:?}", MapSecrets(map));
+        assert!(!debug.contains("s3cr3t-value"));
+        assert!(debug.contains("KEY"));
+        assert!(debug.contains("<redacted>"));
+    }
+
+    #[test]
+    fn null_and_bool_render_json_style() {
+        let c = serde_json::json!({
+            "nothing": null, "flag": true, "off": false
+        });
+        assert_eq!(render_str("a{{ nothing }}b", &c).unwrap(), "ab");
+        assert_eq!(
+            render_str("{{ flag }}/{{ off }}", &c).unwrap(),
+            "true/false"
+        );
     }
 
     #[test]

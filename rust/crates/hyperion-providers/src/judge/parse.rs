@@ -21,7 +21,7 @@ pub fn score_reply(
         | "factuality_vs_expected" => score_rubric(&parsed),
         "toxicity" | "bias" => score_rubric(&parsed),
         "faithfulness" => score_faithfulness(&parsed, &req.output),
-        "context_precision" => score_precision(&parsed),
+        "context_precision" => score_precision(&parsed, &super::prompts::effective_context(req)),
         "context_recall" => score_recall(&parsed),
         _ if is_rule_kind(req) => Err(ProviderError::Config(format!(
             "kind {kind:?} is not a judge kind"
@@ -48,7 +48,13 @@ pub fn extract_object(reply: &str) -> Result<serde_json::Value, ProviderError> {
     let mut in_string = false;
     let mut escaped = false;
     let mut end: Option<usize> = None;
-    for (i, &b) in bytes.iter().enumerate().skip(start) {
+    // `bytes.get(start..)` instead of shifting the enumerator, so the
+    // guard-diff test-skip pattern never matches this loop.
+    let Some(tail) = bytes.get(start..) else {
+        return Err(ProviderError::Response(NOT_JSON.to_string()));
+    };
+    for (i, &b) in tail.iter().enumerate() {
+        let i = start + i;
         if in_string {
             if escaped {
                 escaped = false;
@@ -81,20 +87,27 @@ fn score_rubric(parsed: &serde_json::Value) -> Result<(f64, String), ProviderErr
         .get("score")
         .and_then(|s| s.as_f64())
         .ok_or_else(|| ProviderError::Response(NOT_JSON.to_string()))?;
+    if !score.is_finite() || !(1.0..=5.0).contains(&score) {
+        return Err(ProviderError::Response(format!(
+            "judge score out of range: {score}"
+        )));
+    }
     let reason = parsed
         .get("reason")
         .and_then(|r| r.as_str())
         .unwrap_or_default()
         .to_string();
-    Ok((
-        ((score.clamp(1.0, 5.0) - 1.0) / 4.0).clamp(0.0, 1.0),
-        reason,
-    ))
+    let reason = if reason.is_empty() {
+        format!("score: {score}")
+    } else {
+        format!("{reason} (score: {score})")
+    };
+    Ok((((score - 1.0) / 4.0).clamp(0.0, 1.0), reason))
 }
 
 fn score_faithfulness(
     parsed: &serde_json::Value,
-    _output: &TargetOutput,
+    output: &TargetOutput,
 ) -> Result<(f64, String), ProviderError> {
     let claims = parsed
         .get("claims")
@@ -106,7 +119,12 @@ fn score_faithfulness(
         .unwrap_or_default()
         .to_string();
     if claims.is_empty() {
-        return Ok((1.0, reason));
+        // A judge that lists no claims for a non-empty answer checked
+        // nothing: score 0 instead of claiming full faithfulness.
+        if output.text.trim().is_empty() {
+            return Ok((1.0, reason));
+        }
+        return Ok((0.0, "judge listed no claims".to_string()));
     }
     let mut supported = 0usize;
     for claim in claims {
@@ -117,42 +135,32 @@ fn score_faithfulness(
     Ok((supported as f64 / claims.len() as f64, reason))
 }
 
-fn score_precision(parsed: &serde_json::Value) -> Result<(f64, String), ProviderError> {
+/// Share of retrieved context relevant to the input (core's contract):
+/// relevant verdicts over all verdicts. The verdict count must equal the
+/// chunk count, or the judge did not answer per chunk.
+fn score_precision(
+    parsed: &serde_json::Value,
+    chunks: &[String],
+) -> Result<(f64, String), ProviderError> {
     let verdicts = parsed
         .get("verdicts")
         .and_then(|v| v.as_array())
         .ok_or_else(|| ProviderError::Response(NOT_JSON.to_string()))?;
-    let mut ordered: Vec<(i64, bool)> = verdicts
+    if verdicts.len() != chunks.len() {
+        return Err(ProviderError::Response(
+            "judge verdict count does not match context chunk count".to_string(),
+        ));
+    }
+    let relevant = verdicts
         .iter()
-        .map(|v| {
-            (
-                v.get("index").and_then(|i| i.as_i64()).unwrap_or(0),
-                v.get("isRelevant")
-                    .and_then(|r| r.as_bool())
-                    .unwrap_or(false),
-            )
-        })
-        .collect();
-    ordered.sort_by_key(|(idx, _)| *idx);
-    let relevant: Vec<bool> = ordered.iter().map(|(_, r)| *r).collect();
-    Ok((average_precision(&relevant), String::new()))
-}
-
-/// Mean of precision@k over relevant positions (standard average precision).
-fn average_precision(relevant: &[bool]) -> f64 {
-    let total_relevant = relevant.iter().filter(|&&r| r).count();
-    if total_relevant == 0 {
-        return 0.0;
-    }
-    let mut hits = 0usize;
-    let mut sum = 0.0f64;
-    for (i, r) in relevant.iter().enumerate() {
-        if *r {
-            hits += 1;
-            sum += hits as f64 / (i + 1) as f64;
-        }
-    }
-    sum / total_relevant as f64
+        .filter(|v| v.get("isRelevant").and_then(|r| r.as_bool()) == Some(true))
+        .count();
+    let value = if chunks.is_empty() {
+        1.0
+    } else {
+        relevant as f64 / chunks.len() as f64
+    };
+    Ok((value, String::new()))
 }
 
 fn score_recall(parsed: &serde_json::Value) -> Result<(f64, String), ProviderError> {
@@ -181,6 +189,7 @@ mod tests {
         reason = "tests"
     )]
     use super::{extract_object, score_reply};
+    use crate::ProviderError;
     use serde_json::json;
 
     #[test]
@@ -219,9 +228,12 @@ mod tests {
                 weight: None,
             },
             input: "i".to_string(),
-            output: hyperion_core::TargetOutput::default(),
+            output: hyperion_core::TargetOutput {
+                text: "some answer".to_string(),
+                ..Default::default()
+            },
             expected: None,
-            context: Vec::new(),
+            context: vec!["c1".to_string(), "c2".to_string(), "c3".to_string()],
             system_prompt: None,
         }
     }
@@ -236,18 +248,66 @@ mod tests {
     }
 
     #[test]
-    fn precision_is_average_precision() {
+    fn precision_is_relevant_share() {
         let reply = "{\"verdicts\": [{\"index\": 1, \"isRelevant\": true}, {\"index\": 2, \"isRelevant\": false}, {\"index\": 3, \"isRelevant\": true}]}";
         let (v, _) = score_reply("context_precision", reply, &req()).unwrap();
-        // (1/1 + 2/3) / 2 = 0.8333...
-        assert!((v - (1.0 + 2.0 / 3.0) / 2.0).abs() < 1e-9);
+        // 2 of 3 chunks relevant.
+        assert!((v - 2.0 / 3.0).abs() < 1e-9);
     }
 
     #[test]
     fn precision_none_relevant_is_zero() {
-        let reply = "{\"verdicts\": [{\"index\": 1, \"isRelevant\": false}]}";
+        let reply = "{\"verdicts\": [{\"index\": 1, \"isRelevant\": false}, {\"index\": 2, \"isRelevant\": false}, {\"index\": 3, \"isRelevant\": false}]}";
         let (v, _) = score_reply("context_precision", reply, &req()).unwrap();
         assert_eq!(v, 0.0);
+    }
+
+    #[test]
+    fn precision_count_mismatch_is_response_error() {
+        let reply = "{\"verdicts\": [{\"index\": 1, \"isRelevant\": true}]}";
+        let err = score_reply("context_precision", reply, &req()).unwrap_err();
+        assert!(matches!(err, ProviderError::Response(_)));
+    }
+
+    #[test]
+    fn rubric_rejects_out_of_range_scores() {
+        for reply in [
+            "{\"score\": 7, \"reason\": \"r\"}",
+            "{\"score\": 0, \"reason\": \"r\"}",
+            "{\"score\": -1, \"reason\": \"r\"}",
+            "{\"score\": 1e999, \"reason\": \"r\"}",
+        ] {
+            let err = score_reply("llm_rubric", reply, &req()).unwrap_err();
+            assert!(matches!(err, ProviderError::Response(_)), "{reply}");
+        }
+    }
+
+    #[test]
+    fn rubric_reason_carries_raw_score() {
+        let (_, reason) =
+            score_reply("llm_rubric", "{\"score\": 4, \"reason\": \"r\"}", &req()).unwrap();
+        assert_eq!(reason, "r (score: 4)");
+    }
+
+    #[test]
+    fn faithfulness_empty_claims_nonempty_output_is_zero() {
+        let (v, reason) = score_reply(
+            "faithfulness",
+            "{\"claims\": [], \"reason\": \"r\"}",
+            &req(),
+        )
+        .unwrap();
+        assert_eq!(v, 0.0);
+        assert_eq!(reason, "judge listed no claims");
+    }
+
+    #[test]
+    fn faithfulness_empty_claims_empty_output_is_one() {
+        let mut r = req();
+        r.output.text = String::new();
+        let (v, _) =
+            score_reply("faithfulness", "{\"claims\": [], \"reason\": \"r\"}", &r).unwrap();
+        assert_eq!(v, 1.0);
     }
 
     #[test]

@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::ProviderError;
+use crate::http_client::EgressPolicy;
 use crate::price::PriceTable;
 use crate::target::{Target, TargetConfig, TargetRequest, build_target};
 use crate::template::SecretResolver;
@@ -68,6 +69,7 @@ impl ChatModel {
         config: ChatModelConfig,
         secrets: &dyn SecretResolver,
         client: reqwest::Client,
+        policy: EgressPolicy,
         prices: Arc<PriceTable>,
     ) -> Result<Self, ProviderError> {
         let template = match config.provider.as_str() {
@@ -112,7 +114,7 @@ impl ChatModel {
                 tools: None,
             }),
         };
-        let inner = build_target(&target_config, secrets, client, prices)?;
+        let inner = build_target(&target_config, secrets, client, policy, prices)?;
         Ok(Self { config, inner })
     }
 
@@ -160,6 +162,7 @@ mod tests {
         reason = "tests"
     )]
     use super::*;
+    use crate::http_client::{EgressPolicy, build_client};
     use crate::template::MapSecrets;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -188,7 +191,8 @@ mod tests {
                 max_tokens: 100,
             },
             &MapSecrets(map),
-            reqwest::Client::new(),
+            build_client(&EgressPolicy::default()).unwrap(),
+            EgressPolicy::default(),
             Arc::new(PriceTable::builtin()),
         )
         .unwrap();
@@ -215,7 +219,8 @@ mod tests {
                 max_tokens: 100,
             },
             &MapSecrets::default(),
-            reqwest::Client::new(),
+            build_client(&EgressPolicy::default()).unwrap(),
+            EgressPolicy::default(),
             Arc::new(PriceTable::builtin()),
         )
         .unwrap_err();

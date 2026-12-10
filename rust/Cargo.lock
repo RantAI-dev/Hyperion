@@ -1460,7 +1460,6 @@ name = "hyperion-providers"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "chrono",
  "hex",
  "hyperion-core",
  "minijinja",

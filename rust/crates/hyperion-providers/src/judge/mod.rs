@@ -2,7 +2,7 @@
 pub mod parse;
 pub mod prompts;
 
-use hyperion_core::{Assertion, MicroUsd, TargetOutput, TokenUsage};
+use hyperion_core::{Assertion, MetricFamily, MicroUsd, TargetOutput, TokenUsage};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -53,6 +53,13 @@ impl LlmJudge {
 #[async_trait::async_trait]
 impl Judge for LlmJudge {
     async fn judge(&self, req: &JudgeRequest) -> Result<JudgeVerdict, ProviderError> {
+        // Rule kinds never reach the model: check before building messages.
+        if req.assertion.kind.family() != MetricFamily::Judge {
+            return Err(ProviderError::Config(format!(
+                "kind {:?} is not a judge kind",
+                req.assertion.kind.name()
+            )));
+        }
         let kind = req.assertion.kind.name();
         let messages = prompts::build_messages(kind, req);
         let completion = self.model.complete(&messages).await?;
@@ -83,12 +90,13 @@ mod tests {
     )]
     use super::*;
     use crate::chat::{ChatModel, ChatModelConfig};
+    use crate::http_client::{EgressPolicy, build_client};
     use crate::price::PriceTable;
     use crate::template::MapSecrets;
-    use hyperion_core::{AssertionKind, Role};
+    use hyperion_core::AssertionKind;
     use std::collections::BTreeMap;
     use std::sync::Arc;
-    use wiremock::matchers::{method, path};
+    use wiremock::matchers::{body_partial_json, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn judge_request(kind: AssertionKind) -> JudgeRequest {
@@ -134,7 +142,8 @@ mod tests {
                 max_tokens: 500,
             },
             &MapSecrets(map),
-            reqwest::Client::new(),
+            build_client(&EgressPolicy::default()).unwrap(),
+            EgressPolicy::default(),
             Arc::new(PriceTable::builtin()),
         )
         .unwrap();
@@ -153,7 +162,7 @@ mod tests {
         .await
         .unwrap();
         assert!((verdict.value - 0.75).abs() < 1e-9);
-        assert_eq!(verdict.reason, "ok");
+        assert_eq!(verdict.reason, "ok (score: 4)");
     }
 
     #[tokio::test]
@@ -179,15 +188,44 @@ mod tests {
 
     #[tokio::test]
     async fn rule_kind_is_config_error() {
-        let err = run(
-            AssertionKind::Contains {
-                value: "x".to_string(),
+        // The model must never be called for a rule kind: zero calls.
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "model": "gpt-4o-mini",
+                "choices": [{"message": {"content": "{}"}}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1}
+            })))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let mut map = BTreeMap::new();
+        map.insert("KEY".to_string(), "k".to_string());
+        let model = ChatModel::new(
+            ChatModelConfig {
+                provider: "openai".to_string(),
+                model: "gpt-4o-mini".to_string(),
+                base_url: Some(format!("{}/v1", server.uri())),
+                api_key: Some("{{ secrets.KEY }}".to_string()),
+                temperature: 0.0,
+                max_tokens: 500,
             },
-            "{}",
+            &MapSecrets(map),
+            build_client(&EgressPolicy::default()).unwrap(),
+            EgressPolicy::default(),
+            Arc::new(PriceTable::builtin()),
         )
-        .await
-        .unwrap_err();
+        .unwrap();
+        let judge = LlmJudge::new(model);
+        let err = judge
+            .judge(&judge_request(AssertionKind::Contains {
+                value: "x".to_string(),
+            }))
+            .await
+            .unwrap_err();
         assert!(matches!(err, ProviderError::Config(_)));
+        server.verify().await;
     }
 
     #[tokio::test]
@@ -196,6 +234,11 @@ mod tests {
         let reply = "{\"reason\": \"in role\", \"score\": 5}";
         Mock::given(method("POST"))
             .and(path("/v1/chat/completions"))
+            // The first message must be the system prompt for the role.
+            .and(body_partial_json(serde_json::json!({
+                "model": "gpt-4o-mini",
+                "messages": [{"role": "system"}, {"role": "user"}]
+            })))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "model": "gpt-4o-mini",
                 "choices": [{"message": {"content": reply}}],
@@ -215,7 +258,8 @@ mod tests {
                 max_tokens: 500,
             },
             &MapSecrets(map),
-            reqwest::Client::new(),
+            build_client(&EgressPolicy::default()).unwrap(),
+            EgressPolicy::default(),
             Arc::new(PriceTable::builtin()),
         )
         .unwrap();
@@ -241,6 +285,5 @@ mod tests {
         };
         let verdict = judge.judge(&req).await.unwrap();
         assert!((verdict.value - 1.0).abs() < 1e-9);
-        let _ = Role::User;
     }
 }

@@ -183,8 +183,10 @@ impl Judge for CachedJudge {
         let request_part = judge_request_part(req);
         let key = cache_key(&self.inner.cache_identity(), &request_part);
         if let Some(stored) = self.cache.get(&key).await
-            && let Ok(verdict) = serde_json::from_value(stored)
+            && let Ok(mut verdict) = serde_json::from_value::<JudgeVerdict>(stored)
         {
+            // A cache hit costs nothing: no model ran.
+            verdict.cost_micro_usd = hyperion_core::MicroUsd(0);
             return Ok(verdict);
         }
         let verdict = self.inner.judge(req).await?;
@@ -199,14 +201,13 @@ impl Judge for CachedJudge {
     }
 }
 
+/// Judge-view of the output: only what the judge scores. The identity of
+/// the judge itself is already in the key via `cache_identity`.
 fn judge_request_part(req: &JudgeRequest) -> Value {
     serde_json::json!({
-        "assertion": req.assertion,
-        "input": req.input,
-        "output": req.output,
-        "expected": req.expected,
-        "context": req.context,
-        "systemPrompt": req.system_prompt,
+        "outputText": req.output.text,
+        "toolCalls": req.output.tool_calls,
+        "retrievedContext": req.output.retrieved_context,
     })
 }
 
@@ -219,6 +220,7 @@ mod tests {
         reason = "tests"
     )]
     use super::{FsCache, MemoryCache, ResponseCache, cache_key};
+    use crate::http_client::{EgressPolicy, build_client};
     use serde_json::json;
 
     #[test]
@@ -273,11 +275,13 @@ mod tests {
                 tokens_output: None,
                 model: None,
             },
+            retry_on_5xx: false,
         });
         let inner = build_target(
             &config,
             &MapSecrets::default(),
-            reqwest::Client::new(),
+            build_client(&EgressPolicy::default()).unwrap(),
+            EgressPolicy::default(),
             Arc::new(PriceTable::builtin()),
         )
         .unwrap();
@@ -333,11 +337,13 @@ mod tests {
                 tokens_output: None,
                 model: None,
             },
+            retry_on_5xx: false,
         });
         let inner = build_target(
             &config,
             &MapSecrets::default(),
-            reqwest::Client::new(),
+            build_client(&EgressPolicy::default()).unwrap(),
+            EgressPolicy::default(),
             Arc::new(PriceTable::builtin()),
         )
         .unwrap();

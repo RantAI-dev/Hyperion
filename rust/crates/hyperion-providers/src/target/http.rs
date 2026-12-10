@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use super::{Target, TargetRequest, template_context};
 use crate::error::ProviderError;
-use crate::http_client::execute_with_retries;
+use crate::http_client::{EgressPolicy, Runner, latency_since, trace_id_from_headers};
 use crate::price::PriceTable;
 use crate::template::{render_json, render_str};
 
@@ -39,6 +39,10 @@ fn default_body() -> Option<Value> {
     Some(serde_json::json!({"input": "{{ input }}"}))
 }
 
+fn default_retry_on_5xx() -> bool {
+    false
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HttpTargetConfig {
@@ -50,12 +54,16 @@ pub struct HttpTargetConfig {
     #[serde(default = "default_body")]
     pub body: Option<Value>,
     pub response: ResponseMapping,
+    /// Retries POST on 5xx. Off by default: a retry could re-run the agent.
+    #[serde(default = "default_retry_on_5xx")]
+    pub retry_on_5xx: bool,
 }
 
 pub struct HttpTarget {
     config: HttpTargetConfig,
     secrets: BTreeMap<String, String>,
     client: reqwest::Client,
+    policy: EgressPolicy,
     prices: Arc<PriceTable>,
 }
 
@@ -65,12 +73,14 @@ impl HttpTarget {
         config: HttpTargetConfig,
         secrets: BTreeMap<String, String>,
         client: reqwest::Client,
+        policy: EgressPolicy,
         prices: Arc<PriceTable>,
     ) -> Self {
         Self {
             config,
             secrets,
             client,
+            policy,
             prices,
         }
     }
@@ -93,17 +103,17 @@ impl Target for HttpTarget {
             None => None,
         };
         let started = Instant::now();
-        let sent = execute_with_retries(
-            &self.client,
-            &self.config.method,
-            &url,
-            &headers,
-            body.as_ref(),
-            req.timeout_ms,
-        )
-        .await?;
-        let latency_ms = u64::try_from(started.elapsed().as_millis().min(u128::from(u32::MAX)))
-            .unwrap_or(u64::MAX);
+        let sent = Runner::new(&self.client, &self.policy)
+            .execute_with_retries(
+                &self.config.method,
+                &url,
+                &headers,
+                body.as_ref(),
+                req.timeout_ms,
+                self.config.retry_on_5xx,
+            )
+            .await?;
+        let latency_ms = latency_since(started);
         build_output(&sent, &self.config.response, &self.prices, latency_ms)
     }
 
@@ -115,6 +125,7 @@ impl Target for HttpTarget {
             "headers": self.config.headers,
             "body": self.config.body,
             "response": self.config.response,
+            "retryOn5xx": self.config.retry_on_5xx,
         })
     }
 }
@@ -125,16 +136,15 @@ fn build_output(
     prices: &PriceTable,
     latency_ms: u64,
 ) -> Result<TargetOutput, ProviderError> {
+    let parsed: Value = serde_json::from_slice(&sent.body).unwrap_or(Value::Null);
     let text = if mapping.text.is_empty() {
         String::from_utf8_lossy(&sent.body).to_string()
     } else {
-        let parsed: Value = serde_json::from_slice(&sent.body).unwrap_or(Value::Null);
         let value = pointer_or_error(&parsed, &mapping.text)?;
         value
             .as_str()
             .map_or_else(|| value.to_string(), str::to_string)
     };
-    let parsed: Value = serde_json::from_slice(&sent.body).unwrap_or(Value::Null);
     let tool_calls = match &mapping.tool_calls {
         None => Vec::new(),
         Some(pointer) => parse_tool_calls(&parsed, pointer)?,
@@ -151,11 +161,7 @@ fn build_output(
     };
     let model = pointer_as_string(&parsed, mapping.model.as_deref())?;
     let cost_micro_usd = model.map_or(hyperion_core::MicroUsd(0), |m| prices.cost(&m, tokens));
-    let trace_id = sent
-        .headers
-        .get("traceparent")
-        .or_else(|| sent.headers.get("x-trace-id"))
-        .cloned();
+    let trace_id = trace_id_from_headers(&sent.headers);
     Ok(TargetOutput {
         text,
         tool_calls,
@@ -240,20 +246,24 @@ fn pointer_as_u64(parsed: &Value, pointer: Option<&str>) -> Result<u64, Provider
 
 fn pointer_or_error_number(parsed: &Value, pointer: &str) -> Result<u64, ProviderError> {
     let value = pointer_or_error(parsed, pointer)?;
+    token_count_value(&value)
+        .ok_or_else(|| ProviderError::Response(format!("{pointer} is not a non-negative integer")))
+}
+
+/// A valid token count: a non-negative integer, or an integral non-negative
+/// float. Anything else (negatives, strings) is a response error.
+pub fn token_count_value(value: &Value) -> Option<u64> {
     if let Some(n) = value.as_u64() {
-        return Ok(n);
+        return Some(n);
     }
-    if let Some(n) = value.as_f64() {
-        return Ok(n as u64);
-    }
-    if let Some(s) = value.as_str()
-        && let Ok(n) = s.parse::<u64>()
+    if let Some(n) = value.as_f64()
+        && n.is_finite()
+        && n >= 0.0
+        && n.fract() == 0.0
     {
-        return Ok(n);
+        return u64::try_from(n as i128).ok();
     }
-    Err(ProviderError::Response(format!(
-        "{pointer} is not a number"
-    )))
+    None
 }
 
 fn pointer_as_string(
@@ -262,12 +272,7 @@ fn pointer_as_string(
 ) -> Result<Option<String>, ProviderError> {
     match pointer {
         None => Ok(None),
-        Some(p) => Ok(Some(
-            pointer_or_error(parsed, p)?
-                .as_str()
-                .unwrap_or_default()
-                .to_string(),
-        )),
+        Some(p) => Ok(pointer_or_error(parsed, p)?.as_str().map(str::to_string)),
     }
 }
 
@@ -280,10 +285,11 @@ mod tests {
         reason = "tests"
     )]
     use super::*;
+    use crate::http_client::{EgressPolicy, build_client};
     use hyperion_core::{Message, Role};
     use std::collections::BTreeMap;
     use std::sync::Arc;
-    use wiremock::matchers::{method, path};
+    use wiremock::matchers::{body_json, header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn request(text: &str) -> TargetRequest {
@@ -308,13 +314,41 @@ mod tests {
             headers,
             body: Some(serde_json::json!({"q": "{{ input }}"})),
             response: mapping,
+            retry_on_5xx: false,
         };
         let mut secrets = BTreeMap::new();
         secrets.insert("KEY".to_string(), "s-secret".to_string());
         Arc::new(HttpTarget::new(
             cfg,
             secrets,
-            reqwest::Client::new(),
+            build_client(&EgressPolicy::default()).unwrap(),
+            EgressPolicy::default(),
+            Arc::new(PriceTable::builtin()),
+        ))
+    }
+
+    fn target_retry_5xx(
+        server: &MockServer,
+        header: &str,
+        mapping: ResponseMapping,
+    ) -> Arc<dyn Target> {
+        let mut headers = BTreeMap::new();
+        headers.insert("X-Api-Key".to_string(), header.to_string());
+        let cfg = HttpTargetConfig {
+            method: "POST".to_string(),
+            url: format!("{}/t", server.uri()),
+            headers,
+            body: Some(serde_json::json!({"q": "{{ input }}"})),
+            response: mapping,
+            retry_on_5xx: true,
+        };
+        let mut secrets = BTreeMap::new();
+        secrets.insert("KEY".to_string(), "s-secret".to_string());
+        Arc::new(HttpTarget::new(
+            cfg,
+            secrets,
+            build_client(&EgressPolicy::default()).unwrap(),
+            EgressPolicy::default(),
             Arc::new(PriceTable::builtin()),
         ))
     }
@@ -329,8 +363,11 @@ mod tests {
             "usage": {"in": 10, "out": 20},
             "model": "gpt-4o-mini"
         });
+        // Body must be the rendered template, header the rendered secret.
         Mock::given(method("POST"))
             .and(path("/t"))
+            .and(body_json(serde_json::json!({"q": "hi"})))
+            .and(header("X-Api-Key", "Bearer s-secret"))
             .respond_with(ResponseTemplate::new(200).set_body_json(body))
             .expect(1)
             .mount(&server)
@@ -403,46 +440,84 @@ mod tests {
         assert_eq!(out.text, "plain text answer");
     }
 
+    fn output_mapping() -> ResponseMapping {
+        ResponseMapping {
+            text: "/output".to_string(),
+            tool_calls: None,
+            context: None,
+            tokens_input: None,
+            tokens_output: None,
+            model: None,
+        }
+    }
+
     #[tokio::test]
     async fn retries_500_then_succeeds() {
         let server = MockServer::start().await;
-        let t = target(
-            &server,
-            "x",
-            ResponseMapping {
-                text: "/output".to_string(),
-                tool_calls: None,
-                context: None,
-                tokens_input: None,
-                tokens_output: None,
-                model: None,
-            },
-        );
-        let failing = Mock::given(method("POST"))
+        // Both mocks mounted before the call: one 500 (once), then success.
+        Mock::given(method("POST"))
             .and(path("/t"))
             .respond_with(ResponseTemplate::new(500))
             .expect(1)
-            .mount_as_scoped(&server)
+            .up_to_n_times(1)
+            .with_priority(1)
+            .mount(&server)
             .await;
-        let req = request("hi");
-        let call = tokio::spawn(async move { t.call(&req).await });
-        tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            failing.wait_until_satisfied(),
-        )
-        .await
-        .unwrap();
-        drop(failing);
         Mock::given(method("POST"))
             .and(path("/t"))
             .respond_with(
                 ResponseTemplate::new(200).set_body_json(serde_json::json!({"output": "ok"})),
             )
             .expect(1)
+            .with_priority(2)
             .mount(&server)
             .await;
-        let out = call.await.unwrap().unwrap();
+        let t = target_retry_5xx(&server, "x", output_mapping());
+        let out = t.call(&request("hi")).await.unwrap();
         assert_eq!(out.text, "ok");
+        server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn post_500_does_not_retry_by_default() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/t"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let t = target(&server, "x", output_mapping());
+        let err = t.call(&request("hi")).await.unwrap_err();
+        assert!(matches!(err, ProviderError::Upstream { status: 500 }));
+        server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn redirect_is_not_followed() {
+        let first = MockServer::start().await;
+        let second = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/t"))
+            .respond_with(
+                ResponseTemplate::new(307).insert_header("Location", format!("{}/t", second.uri())),
+            )
+            .expect(1)
+            .mount(&first)
+            .await;
+        // A redirect would forward the secret header here: must get 0 calls.
+        Mock::given(method("POST"))
+            .and(path("/t"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"output": "leaked"})),
+            )
+            .expect(0)
+            .mount(&second)
+            .await;
+        let t = target(&first, "Bearer {{ secrets.KEY }}", output_mapping());
+        let err = t.call(&request("hi")).await.unwrap_err();
+        assert!(matches!(err, ProviderError::Upstream { status: 307 }));
+        second.verify().await;
     }
 
     #[tokio::test]
@@ -460,31 +535,25 @@ mod tests {
                 model: None,
             },
         );
-        let failing = Mock::given(method("POST"))
+        Mock::given(method("POST"))
             .and(path("/t"))
             .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "1"))
             .expect(1)
-            .mount_as_scoped(&server)
+            .up_to_n_times(1)
+            .with_priority(1)
+            .mount(&server)
             .await;
-        let req = request("hi");
-        let started = std::time::Instant::now();
-        let call = tokio::spawn(async move { t.call(&req).await });
-        tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            failing.wait_until_satisfied(),
-        )
-        .await
-        .unwrap();
-        drop(failing);
         Mock::given(method("POST"))
             .and(path("/t"))
             .respond_with(
                 ResponseTemplate::new(200).set_body_json(serde_json::json!({"output": "ok"})),
             )
             .expect(1)
+            .with_priority(2)
             .mount(&server)
             .await;
-        let out = call.await.unwrap().unwrap();
+        let started = std::time::Instant::now();
+        let out = t.call(&request("hi")).await.unwrap();
         assert_eq!(out.text, "ok");
         assert!(started.elapsed() >= std::time::Duration::from_millis(900));
     }
@@ -578,6 +647,11 @@ mod tests {
     #[tokio::test]
     async fn secret_not_in_identity_or_error() {
         let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/t"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"other": 1})))
+            .mount(&server)
+            .await;
         let t = target(
             &server,
             "Bearer {{ secrets.KEY }}",
@@ -592,5 +666,169 @@ mod tests {
         );
         let identity = serde_json::to_string(&t.cache_identity()).unwrap();
         assert!(!identity.contains("s-secret"));
+        // The error path must stay clean too, in both Display and Debug.
+        let err = t.call(&request("hi")).await.unwrap_err();
+        assert!(!err.to_string().contains("s-secret"));
+        assert!(!format!("{err:?}").contains("s-secret"));
+    }
+
+    #[tokio::test]
+    async fn negative_token_count_is_response_error() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/t"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "output": "ok", "usage": {"in": -5, "out": 1}
+            })))
+            .mount(&server)
+            .await;
+        let t = target(
+            &server,
+            "x",
+            ResponseMapping {
+                text: "/output".to_string(),
+                tool_calls: None,
+                context: None,
+                tokens_input: Some("/usage/in".to_string()),
+                tokens_output: Some("/usage/out".to_string()),
+                model: None,
+            },
+        );
+        let err = t.call(&request("hi")).await.unwrap_err();
+        assert!(matches!(err, ProviderError::Response(_)));
+    }
+
+    #[tokio::test]
+    async fn string_token_count_is_response_error() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/t"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "output": "ok", "usage": {"in": "10", "out": 1}
+            })))
+            .mount(&server)
+            .await;
+        let t = target(
+            &server,
+            "x",
+            ResponseMapping {
+                text: "/output".to_string(),
+                tool_calls: None,
+                context: None,
+                tokens_input: Some("/usage/in".to_string()),
+                tokens_output: Some("/usage/out".to_string()),
+                model: None,
+            },
+        );
+        let err = t.call(&request("hi")).await.unwrap_err();
+        assert!(matches!(err, ProviderError::Response(_)));
+    }
+
+    #[tokio::test]
+    async fn integral_float_token_count_is_accepted() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/t"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "output": "ok", "usage": {"in": 10.0, "out": 1}
+            })))
+            .mount(&server)
+            .await;
+        let t = target(
+            &server,
+            "x",
+            ResponseMapping {
+                text: "/output".to_string(),
+                tool_calls: None,
+                context: None,
+                tokens_input: Some("/usage/in".to_string()),
+                tokens_output: Some("/usage/out".to_string()),
+                model: None,
+            },
+        );
+        let out = t.call(&request("hi")).await.unwrap();
+        assert_eq!(out.tokens.input, 10);
+    }
+
+    #[tokio::test]
+    async fn non_string_model_costs_zero() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/t"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "output": "ok", "usage": {"in": 10, "out": 10}, "model": 42
+            })))
+            .mount(&server)
+            .await;
+        let t = target(
+            &server,
+            "x",
+            ResponseMapping {
+                text: "/output".to_string(),
+                tool_calls: None,
+                context: None,
+                tokens_input: Some("/usage/in".to_string()),
+                tokens_output: Some("/usage/out".to_string()),
+                model: Some("/model".to_string()),
+            },
+        );
+        let out = t.call(&request("hi")).await.unwrap();
+        assert_eq!(out.cost_micro_usd.0, 0);
+    }
+
+    #[tokio::test]
+    async fn traceparent_header_gives_trace_id() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/t"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header(
+                        "traceparent",
+                        "00-0af7651916cd43dd8448eb211c80319c-b9c7c989f97918e1-01",
+                    )
+                    .set_body_json(serde_json::json!({"output": "ok"})),
+            )
+            .mount(&server)
+            .await;
+        let t = target(&server, "x", output_mapping());
+        let out = t.call(&request("hi")).await.unwrap();
+        assert_eq!(
+            out.trace_id.as_deref(),
+            Some("0af7651916cd43dd8448eb211c80319c")
+        );
+    }
+
+    #[tokio::test]
+    async fn body_over_cap_is_response_error() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/t"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("x".repeat(1024)))
+            .mount(&server)
+            .await;
+        let policy = EgressPolicy {
+            max_body_bytes: 64,
+            ..Default::default()
+        };
+        let mut headers = BTreeMap::new();
+        headers.insert("X-Api-Key".to_string(), "x".to_string());
+        let cfg = HttpTargetConfig {
+            method: "POST".to_string(),
+            url: format!("{}/t", server.uri()),
+            headers,
+            body: Some(serde_json::json!({"q": "{{ input }}"})),
+            response: output_mapping(),
+            retry_on_5xx: false,
+        };
+        let t = Arc::new(HttpTarget::new(
+            cfg,
+            BTreeMap::new(),
+            build_client(&policy).unwrap(),
+            policy,
+            Arc::new(PriceTable::builtin()),
+        ));
+        let err = t.call(&request("hi")).await.unwrap_err();
+        assert!(matches!(err, ProviderError::Response(_)));
     }
 }

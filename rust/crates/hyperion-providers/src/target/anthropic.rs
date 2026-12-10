@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use super::{Target, TargetRequest, template_context};
 use crate::error::ProviderError;
-use crate::http_client::execute_with_retries;
+use crate::http_client::{EgressPolicy, Runner, latency_since, trace_id_from_headers};
 use crate::price::PriceTable;
 use crate::template::render_str;
 
@@ -47,6 +47,7 @@ pub struct AnthropicTarget {
     config: AnthropicConfig,
     secrets: BTreeMap<String, String>,
     client: reqwest::Client,
+    policy: EgressPolicy,
     prices: Arc<PriceTable>,
 }
 
@@ -56,12 +57,14 @@ impl AnthropicTarget {
         config: AnthropicConfig,
         secrets: BTreeMap<String, String>,
         client: reqwest::Client,
+        policy: EgressPolicy,
         prices: Arc<PriceTable>,
     ) -> Self {
         Self {
             config,
             secrets,
             client,
+            policy,
             prices,
         }
     }
@@ -86,7 +89,7 @@ pub fn build_request_body(
             Role::Assistant => {
                 messages.push(serde_json::json!({"role": "assistant", "content": m.content}))
             }
-            Role::Tool => messages.push(serde_json::json!({"role": "user", "content": m.content})),
+            Role::Tool => messages.push(serde_json::json!({"role": "user", "content": format!("Tool result: {}", m.content)})),
         }
     }
     let mut body = serde_json::json!({
@@ -153,15 +156,22 @@ pub fn parse_response(
         }
     }
     let usage = parsed.get("usage");
-    let input = usage
-        .and_then(|u| u.get("input_tokens"))
-        .and_then(|n| n.as_u64())
-        .unwrap_or(0);
-    let output = usage
-        .and_then(|u| u.get("output_tokens"))
-        .and_then(|n| n.as_u64())
-        .unwrap_or(0);
-    let tokens = TokenUsage { input, output };
+    let token = |name: &str| -> Result<u64, ProviderError> {
+        match usage.and_then(|u| u.get(name)) {
+            None => Ok(0),
+            Some(value) => super::http::token_count_value(value).ok_or_else(|| {
+                ProviderError::Response(format!("usage.{name} is not a non-negative integer"))
+            }),
+        }
+    };
+    // Cache tokens are input too: prompt caching still costs a read.
+    let input = token("input_tokens")?
+        + token("cache_creation_input_tokens")?
+        + token("cache_read_input_tokens")?;
+    let tokens = TokenUsage {
+        input,
+        output: token("output_tokens")?,
+    };
     let model = parsed
         .get("model")
         .and_then(|m| m.as_str())
@@ -193,25 +203,15 @@ impl Target for AnthropicTarget {
             headers.insert("traceparent".to_string(), traceparent.clone());
         }
         let started = Instant::now();
-        let sent = execute_with_retries(
-            &self.client,
-            "POST",
-            &url,
-            &headers,
-            Some(&body),
-            req.timeout_ms,
-        )
-        .await?;
-        let latency_ms = u64::try_from(started.elapsed().as_millis().min(u128::from(u32::MAX)))
-            .unwrap_or(u64::MAX);
+        // LLM completions are idempotent: 5xx/429 still retry.
+        let sent = Runner::new(&self.client, &self.policy)
+            .execute_with_retries("POST", &url, &headers, Some(&body), req.timeout_ms, true)
+            .await?;
+        let latency_ms = latency_since(started);
         let parsed: Value = serde_json::from_slice(&sent.body)
             .map_err(|_| ProviderError::Response("response was not valid JSON".to_string()))?;
         let mut out = parse_response(&parsed, &self.prices, &self.config.model, latency_ms)?;
-        out.trace_id = sent
-            .headers
-            .get("traceparent")
-            .or_else(|| sent.headers.get("x-trace-id"))
-            .cloned();
+        out.trace_id = trace_id_from_headers(&sent.headers);
         Ok(out)
     }
 
@@ -237,6 +237,7 @@ mod tests {
         reason = "tests"
     )]
     use super::*;
+    use crate::http_client::{EgressPolicy, build_client};
     use std::sync::Arc;
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -273,7 +274,8 @@ mod tests {
         let target = AnthropicTarget::new(
             cfg,
             secrets,
-            reqwest::Client::new(),
+            build_client(&EgressPolicy::default()).unwrap(),
+            EgressPolicy::default(),
             Arc::new(PriceTable::builtin()),
         );
         let req = TargetRequest {
@@ -296,5 +298,42 @@ mod tests {
         assert_eq!((out.tokens.input, out.tokens.output), (5, 7));
         // (5*800000 + 7*4000000)/1e6 = 32.
         assert_eq!(out.cost_micro_usd.0, 32);
+    }
+
+    #[tokio::test]
+    async fn cache_tokens_count_as_input() {
+        let server = MockServer::start().await;
+        let body = serde_json::json!({
+            "content": [{"type": "text", "text": "hi"}],
+            "usage": {"input_tokens": 5, "output_tokens": 7,
+                      "cache_creation_input_tokens": 3, "cache_read_input_tokens": 2},
+            "model": "claude-3-5-haiku-20241022"
+        });
+        Mock::given(method("POST"))
+            .and(path("/v1/messages"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .mount(&server)
+            .await;
+        let cfg = AnthropicConfig {
+            base_url: server.uri(),
+            model: "claude-3-5-haiku".to_string(),
+            api_key: "{{ secrets.KEY }}".to_string(),
+            system_prompt: None,
+            temperature: None,
+            max_tokens: 1024,
+            tools: None,
+        };
+        let mut secrets = BTreeMap::new();
+        secrets.insert("KEY".to_string(), "k".to_string());
+        let target = AnthropicTarget::new(
+            cfg,
+            secrets,
+            build_client(&EgressPolicy::default()).unwrap(),
+            EgressPolicy::default(),
+            Arc::new(PriceTable::builtin()),
+        );
+        let out = target.call(&TargetRequest::default()).await.unwrap();
+        assert_eq!(out.tokens.input, 10);
+        assert_eq!(out.tokens.output, 7);
     }
 }

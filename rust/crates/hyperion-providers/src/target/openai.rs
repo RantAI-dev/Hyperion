@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use super::{Target, TargetRequest, role_name, template_context};
 use crate::error::ProviderError;
-use crate::http_client::execute_with_retries;
+use crate::http_client::{EgressPolicy, Runner, latency_since, trace_id_from_headers};
 use crate::price::PriceTable;
 use crate::template::render_str;
 
@@ -45,6 +45,7 @@ pub struct OpenAiTarget {
     config: OpenAiConfig,
     secrets: BTreeMap<String, String>,
     client: reqwest::Client,
+    policy: EgressPolicy,
     prices: Arc<PriceTable>,
 }
 
@@ -54,12 +55,14 @@ impl OpenAiTarget {
         config: OpenAiConfig,
         secrets: BTreeMap<String, String>,
         client: reqwest::Client,
+        policy: EgressPolicy,
         prices: Arc<PriceTable>,
     ) -> Self {
         Self {
             config,
             secrets,
             client,
+            policy,
             prices,
         }
     }
@@ -78,7 +81,12 @@ pub fn build_request_body(
         messages.push(serde_json::json!({"role": "system", "content": render_str(prompt, &ctx)?}));
     }
     for m in &req.messages {
-        messages.push(serde_json::json!({"role": role_name(m.role), "content": m.content}));
+        match m.role {
+            // Core's message type carries no tool_call_id, so a tool result
+            // is rendered as a user message, the same as Anthropic does.
+            Role::Tool => messages.push(serde_json::json!({"role": "user", "content": format!("Tool result: {}", m.content)})),
+            role => messages.push(serde_json::json!({"role": role_name(role), "content": m.content})),
+        }
     }
     let mut body = serde_json::json!({
         "model": config.model,
@@ -110,6 +118,8 @@ pub fn build_request_body(
 }
 
 /// Parses an OpenAI chat-completions response. Shared with `chat.rs`.
+/// Token counts must be non-negative integers when present; anything else
+/// is a response error rather than a silent 0.
 pub fn parse_response(
     parsed: &Value,
     prices: &PriceTable,
@@ -154,15 +164,18 @@ pub fn parse_response(
         }
     }
     let usage = parsed.get("usage");
-    let input = usage
-        .and_then(|u| u.get("prompt_tokens"))
-        .and_then(|n| n.as_u64())
-        .unwrap_or(0);
-    let output = usage
-        .and_then(|u| u.get("completion_tokens"))
-        .and_then(|n| n.as_u64())
-        .unwrap_or(0);
-    let tokens = TokenUsage { input, output };
+    let token = |name: &str| -> Result<u64, ProviderError> {
+        match usage.and_then(|u| u.get(name)) {
+            None => Ok(0),
+            Some(value) => super::http::token_count_value(value).ok_or_else(|| {
+                ProviderError::Response(format!("usage.{name} is not a non-negative integer"))
+            }),
+        }
+    };
+    let tokens = TokenUsage {
+        input: token("prompt_tokens")?,
+        output: token("completion_tokens")?,
+    };
     let model = parsed
         .get("model")
         .and_then(|m| m.as_str())
@@ -196,30 +209,15 @@ impl Target for OpenAiTarget {
             headers.insert("traceparent".to_string(), traceparent.clone());
         }
         let started = Instant::now();
-        let sent = execute_with_retries(
-            &self.client,
-            "POST",
-            &url,
-            &headers,
-            Some(&body),
-            req.timeout_ms,
-        )
-        .await?;
-        let latency_ms = u64::try_from(started.elapsed().as_millis().min(u128::from(u32::MAX)))
-            .unwrap_or(u64::MAX);
+        // LLM completions are idempotent: 5xx/429 still retry.
+        let sent = Runner::new(&self.client, &self.policy)
+            .execute_with_retries("POST", &url, &headers, Some(&body), req.timeout_ms, true)
+            .await?;
+        let latency_ms = latency_since(started);
         let parsed: Value = serde_json::from_slice(&sent.body)
             .map_err(|_| ProviderError::Response("response was not valid JSON".to_string()))?;
         let mut out = parse_response(&parsed, &self.prices, &self.config.model, latency_ms)?;
-        out.trace_id = sent
-            .headers
-            .get("traceparent")
-            .or_else(|| sent.headers.get("x-trace-id"))
-            .cloned();
-        if out.raw.is_null() {
-            out.raw = super::http::truncate_raw_pub(&parsed);
-        }
-        // Role Tool messages are passed through as-is; nothing to rewrite.
-        let _ = Role::User;
+        out.trace_id = trace_id_from_headers(&sent.headers);
         Ok(out)
     }
 
@@ -246,6 +244,7 @@ mod tests {
         reason = "tests"
     )]
     use super::*;
+    use crate::http_client::{EgressPolicy, build_client};
     use std::sync::Arc;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -280,7 +279,8 @@ mod tests {
         let target = OpenAiTarget::new(
             cfg,
             secrets,
-            reqwest::Client::new(),
+            build_client(&EgressPolicy::default()).unwrap(),
+            EgressPolicy::default(),
             Arc::new(PriceTable::builtin()),
         );
         let req = TargetRequest {
@@ -296,6 +296,60 @@ mod tests {
         assert_eq!(out.tool_calls[0].arguments, serde_json::json!({"q": "x"}));
         assert_eq!((out.tokens.input, out.tokens.output), (10, 20));
         assert_eq!(out.cost_micro_usd.0, 14);
+    }
+
+    #[tokio::test]
+    async fn tool_message_renders_as_user_result() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .and(wiremock::matchers::body_partial_json(serde_json::json!({
+                "messages": [
+                    {"role": "user", "content": "hi"},
+                    {"role": "user", "content": "Tool result: lookup done"}
+                ]
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "choices": [{"message": {"content": "done"}}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1}
+            })))
+            .mount(&server)
+            .await;
+        let cfg = OpenAiConfig {
+            base_url: format!("{}/v1", server.uri()),
+            model: "gpt-4o-mini".to_string(),
+            api_key: "{{ secrets.KEY }}".to_string(),
+            system_prompt: None,
+            temperature: None,
+            max_tokens: None,
+            tools: None,
+            extra_body: None,
+        };
+        let mut secrets = BTreeMap::new();
+        secrets.insert("KEY".to_string(), "k".to_string());
+        let target = OpenAiTarget::new(
+            cfg,
+            secrets,
+            build_client(&EgressPolicy::default()).unwrap(),
+            EgressPolicy::default(),
+            Arc::new(PriceTable::builtin()),
+        );
+        let req = TargetRequest {
+            messages: vec![
+                hyperion_core::Message {
+                    role: hyperion_core::Role::User,
+                    content: "hi".to_string(),
+                },
+                hyperion_core::Message {
+                    role: hyperion_core::Role::Tool,
+                    content: "lookup done".to_string(),
+                },
+            ],
+            ..Default::default()
+        };
+        let out = target.call(&req).await.unwrap();
+        assert_eq!(out.text, "done");
+        server.verify().await;
     }
 
     #[tokio::test]
@@ -324,7 +378,8 @@ mod tests {
         let target = OpenAiTarget::new(
             cfg,
             secrets,
-            reqwest::Client::new(),
+            build_client(&EgressPolicy::default()).unwrap(),
+            EgressPolicy::default(),
             Arc::new(PriceTable::builtin()),
         );
         let out = target.call(&TargetRequest::default()).await.unwrap();

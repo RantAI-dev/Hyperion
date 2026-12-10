@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::ProviderError;
+use crate::http_client::EgressPolicy;
 use crate::price::PriceTable;
 use crate::template::{resolve_secrets, scan_secret_names, scan_secret_names_in_value};
 
@@ -65,6 +66,7 @@ pub fn build_target(
     config: &TargetConfig,
     secrets: &dyn crate::template::SecretResolver,
     client: reqwest::Client,
+    policy: EgressPolicy,
     prices: Arc<PriceTable>,
 ) -> Result<Arc<dyn Target>, ProviderError> {
     match config {
@@ -74,6 +76,7 @@ pub fn build_target(
                 cfg.clone(),
                 resolved,
                 client,
+                policy,
                 prices,
             )))
         }
@@ -83,6 +86,7 @@ pub fn build_target(
                 cfg.clone(),
                 resolved,
                 client,
+                policy,
                 prices,
             )))
         }
@@ -92,6 +96,7 @@ pub fn build_target(
                 cfg.clone(),
                 resolved,
                 client,
+                policy,
                 prices,
             )))
         }

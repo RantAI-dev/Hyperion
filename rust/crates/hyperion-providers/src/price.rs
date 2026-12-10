@@ -2,6 +2,8 @@
 use hyperion_core::{MicroUsd, TokenUsage};
 use serde::{Deserialize, Serialize};
 
+use crate::error::ProviderError;
+
 /// One price row: input and output cost in micro-USD per million tokens for
 /// models whose name starts with `model_prefix`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -57,6 +59,21 @@ impl PriceTable {
         )
     }
 
+    /// Rejects rows with negative prices (a bad seed must fail loudly
+    /// instead of costing 0). Callers loading rows from the database check
+    /// them before use.
+    pub fn validate(&self) -> Result<(), ProviderError> {
+        for row in &self.0 {
+            if row.input_micro_usd_per_mtok < 0 || row.output_micro_usd_per_mtok < 0 {
+                return Err(ProviderError::Config(format!(
+                    "negative price for {} {}",
+                    row.provider, row.model_prefix
+                )));
+            }
+        }
+        Ok(())
+    }
+
     /// Cost for one completion: `ceil((in*pi + out*po) / 1_000_000)` using
     /// the longest `model_prefix` that prefixes `model`, across providers.
     /// Returns 0 when no row matches.
@@ -86,7 +103,7 @@ mod tests {
         clippy::indexing_slicing,
         reason = "tests"
     )]
-    use super::PriceTable;
+    use super::{ModelPrice, PriceTable};
     use hyperion_core::{MicroUsd, TokenUsage};
 
     fn tokens(input: u64, output: u64) -> TokenUsage {
@@ -121,6 +138,58 @@ mod tests {
         let table = PriceTable::builtin();
         assert_eq!(table.cost("unknown-model", tokens(100, 100)), MicroUsd(0));
         assert_eq!(table.cost("gpt-4o-mini", tokens(0, 0)), MicroUsd(0));
+    }
+
+    #[test]
+    fn builtin_matches_migration_seed() {
+        // Simple string scan of the INSERT in migrations/0001_init.sql.
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../migrations/0001_init.sql");
+        let sql = std::fs::read_to_string(&path).unwrap();
+        let mut seed = Vec::new();
+        for line in sql.lines() {
+            let line = line.trim();
+            if !line.starts_with("('01936f00-") {
+                continue;
+            }
+            let fields: Vec<&str> = line
+                .trim_matches(|c| c == ',' || c == ';')
+                .trim_start_matches('(')
+                .trim_end_matches(')')
+                .split(',')
+                .map(str::trim)
+                .collect();
+            // fields: id, provider, prefix, input, output
+            let provider = fields[1].trim_matches('\'');
+            let prefix = fields[2].trim_matches('\'');
+            let input = fields[3].parse::<i64>().unwrap();
+            let output = fields[4].parse::<i64>().unwrap();
+            seed.push((provider.to_string(), prefix.to_string(), input, output));
+        }
+        assert_eq!(seed.len(), 10);
+        let table = PriceTable::builtin();
+        table.validate().unwrap();
+        for (provider, prefix, input, output) in &seed {
+            assert!(
+                table.0.iter().any(|r| &r.provider == provider
+                    && &r.model_prefix == prefix
+                    && r.input_micro_usd_per_mtok == *input
+                    && r.output_micro_usd_per_mtok == *output),
+                "missing price row {provider} {prefix}"
+            );
+        }
+        assert_eq!(table.0.len(), seed.len());
+    }
+
+    #[test]
+    fn negative_price_is_rejected() {
+        let table = PriceTable::new(vec![ModelPrice {
+            provider: "x".to_string(),
+            model_prefix: "m".to_string(),
+            input_micro_usd_per_mtok: -1,
+            output_micro_usd_per_mtok: 0,
+        }]);
+        assert!(table.validate().is_err());
     }
 
     #[test]

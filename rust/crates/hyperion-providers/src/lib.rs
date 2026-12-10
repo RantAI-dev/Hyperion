@@ -16,6 +16,7 @@ pub mod template;
 pub use cache::{CachedJudge, CachedTarget, FsCache, MemoryCache, ResponseCache, cache_key};
 pub use chat::{ChatCompletion, ChatModel, ChatModelConfig};
 pub use error::ProviderError;
+pub use http_client::{EgressPolicy, build_client};
 pub use judge::{Judge, JudgeRequest, JudgeVerdict, LlmJudge};
 pub use price::{ModelPrice, PriceTable};
 pub use target::{
