@@ -176,7 +176,7 @@ fn output_for(trace: &Trace) -> TargetOutput {
             input: u64::try_from(trace.tokens_input).unwrap_or(0),
             output: u64::try_from(trace.tokens_output).unwrap_or(0),
         },
-        cost_micro_usd: MicroUsd(trace.cost_micro_usd),
+        cost_micro_usd: trace.cost_micro_usd.map(MicroUsd),
         trace_id: Some(trace.trace_id.clone()),
         ..TargetOutput::default()
     }
@@ -296,6 +296,6 @@ async fn score_with_judge(
             reason: Some(verdict.reason),
         },
         Some(judge_row.id),
-        verdict.cost_micro_usd.0,
+        verdict.cost_micro_usd.map_or(0, |cost| cost.0),
     ))
 }

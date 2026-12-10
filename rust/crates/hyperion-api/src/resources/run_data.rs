@@ -88,7 +88,7 @@ fn trial_result(trial: Trial, scores: Vec<Score>) -> TrialResult {
         scores,
         is_passed: trial.is_passed,
         error: trial.error,
-        judge_cost_micro_usd: hyperion_core::MicroUsd(trial.judge_cost_micro_usd),
+        judge_cost_micro_usd: trial.judge_cost_micro_usd.map(hyperion_core::MicroUsd),
     }
 }
 

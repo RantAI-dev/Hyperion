@@ -207,7 +207,9 @@ function Progress({ run }: { run: Run }) {
         {run.status === "queued"
           ? "Waiting for a worker"
           : `${run.progressDone} of ${run.progressTotal} trials`}
-        {run.costMicroUsd > 0 ? `, ${usd(run.costMicroUsd)} so far` : ""}
+        {run.costMicroUsd !== null && run.costMicroUsd > 0
+          ? `, ${usd(run.costMicroUsd)} so far${run.isCostPartial ? " (partial)" : ""}`
+          : ""}
       </span>
     </div>
   );
@@ -260,9 +262,12 @@ function ComparisonPanel({
             {pp(comparison.passRateDelta)}
           </span>
           , {comparison.regressed} worse, {comparison.improved} better, cost{" "}
-          {comparison.costDeltaMicroUsd >= 0 ? "+" : "−"}
-          {usd(Math.abs(comparison.costDeltaMicroUsd))}, p95 latency{" "}
-          {comparison.latencyP95DeltaMs >= 0 ? "+" : "−"}
+          {comparison.costDeltaMicroUsd === null
+            ? "—"
+            : `${comparison.costDeltaMicroUsd >= 0 ? "+" : "−"}${usd(
+                Math.abs(comparison.costDeltaMicroUsd),
+              )}`}
+          , p95 latency {comparison.latencyP95DeltaMs >= 0 ? "+" : "−"}
           {ms(Math.abs(comparison.latencyP95DeltaMs))}.
         </>
       }
@@ -459,7 +464,11 @@ function TrialView({ trial }: { trial: Trial }) {
         <strong>Trial {trial.index + 1}</strong>
         <PassMark isPassed={trial.isPassed} />
         <span className="faint">{ms(trial.latencyMs)}</span>
-        <span className="faint">{usd(trial.costMicroUsd + trial.judgeCostMicroUsd)}</span>
+        <span className="faint">
+          {trial.costMicroUsd === null || trial.judgeCostMicroUsd === null
+            ? "—"
+            : usd(trial.costMicroUsd + trial.judgeCostMicroUsd)}
+        </span>
         {trial.traceId ? (
           <span className="faint data">trace {trial.traceId.slice(0, 12)}</span>
         ) : null}

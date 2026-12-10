@@ -24,7 +24,10 @@ pub struct Trace {
     pub model: Option<String>,
     pub tokens_input: i64,
     pub tokens_output: i64,
-    pub cost_micro_usd: i64,
+    /// Sum of the priced spans; `None` when none could be priced.
+    pub cost_micro_usd: Option<i64>,
+    /// True when a span carried tokens but no price, so the sum is a lower bound.
+    pub is_cost_partial: bool,
     pub span_count: i32,
     pub tags: Vec<String>,
     pub metadata: Value,
@@ -57,7 +60,8 @@ pub struct Span {
     pub output: Option<String>,
     pub tokens_input: i64,
     pub tokens_output: i64,
-    pub cost_micro_usd: i64,
+    /// `None` when the span's model has no price row.
+    pub cost_micro_usd: Option<i64>,
     pub attributes: Value,
     pub events: Value,
     #[serde(serialize_with = "crate::time::serialize")]

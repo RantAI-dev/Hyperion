@@ -105,6 +105,8 @@ pub fn estimate(plan: &RunPlan, prices: &PriceTable, model: Option<&str>) -> Est
         )
         .unwrap_or(i64::MAX);
         let Some(model) = model else { continue };
+        // An unpriced model cannot be estimated: it adds nothing, and the run still starts; the
+        // actual cost comes back as unknown once the call is made.
         let per_call = prices
             .cost(
                 model,
@@ -113,7 +115,7 @@ pub fn estimate(plan: &RunPlan, prices: &PriceTable, model: Option<&str>) -> Est
                     output: ASSUMED_OUTPUT_TOKENS,
                 },
             )
-            .0;
+            .map_or(0, |cost| cost.0);
         let per_trial = per_call.saturating_mul(judge_calls.saturating_add(1));
         cost = cost.saturating_add(MicroUsd(per_trial.saturating_mul(i64::from(count))));
     }

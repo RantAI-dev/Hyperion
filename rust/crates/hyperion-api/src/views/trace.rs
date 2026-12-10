@@ -25,7 +25,9 @@ pub struct TraceView {
     pub model: Option<String>,
     pub tokens_input: i64,
     pub tokens_output: i64,
-    pub cost_micro_usd: i64,
+    /// `null` when no span could be priced; `isCostPartial` says the total is a lower bound.
+    pub cost_micro_usd: Option<i64>,
+    pub is_cost_partial: bool,
     pub span_count: i32,
     pub tags: Vec<String>,
     pub metadata: Value,
@@ -55,6 +57,7 @@ impl From<Trace> for TraceView {
             tokens_input: trace.tokens_input,
             tokens_output: trace.tokens_output,
             cost_micro_usd: trace.cost_micro_usd,
+            is_cost_partial: trace.is_cost_partial,
             span_count: trace.span_count,
             tags: trace.tags,
             metadata: trace.metadata,
@@ -82,7 +85,8 @@ pub struct SpanView {
     pub output: Option<String>,
     pub tokens_input: i64,
     pub tokens_output: i64,
-    pub cost_micro_usd: i64,
+    /// `null` when the span's model has no price row.
+    pub cost_micro_usd: Option<i64>,
     pub attributes: Value,
     pub events: Value,
     #[serde(serialize_with = "hyperion_db::time::serialize")]

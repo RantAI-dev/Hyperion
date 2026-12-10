@@ -189,7 +189,7 @@ mod tests {
         TargetOutput {
             text: text.to_owned(),
             latency_ms: 120,
-            cost_micro_usd: crate::money::MicroUsd(250),
+            cost_micro_usd: Some(crate::money::MicroUsd(250)),
             ..TargetOutput::default()
         }
     }

@@ -13,7 +13,10 @@ export interface RunSummary {
   ciLow: number;
   ciHigh: number;
   errors: number;
-  costMicroUsd: number;
+  /** Sum of the priced trials; `null` when every trial is unpriced. */
+  costMicroUsd: number | null;
+  /** True when a trial is unpriced, so `costMicroUsd` is a lower bound. */
+  isCostPartial: boolean;
   latencyP50Ms: number;
   latencyP95Ms: number;
   metricMeans: [string, number][];
@@ -49,7 +52,8 @@ export interface ComparisonReport {
   added: number;
   removed: number;
   passRateDelta: number;
-  costDeltaMicroUsd: number;
+  /** `null` when either run's cost is unknown (an unpriced model). */
+  costDeltaMicroUsd: number | null;
   latencyP95DeltaMs: number;
   metricDeltas: [string, number][];
   baseRunId?: Id;
@@ -79,7 +83,9 @@ export interface Run {
   error: ApiErrorBody | null;
   progressDone: number;
   progressTotal: number;
-  costMicroUsd: number;
+  /** `null` when no trial is priced yet; `isCostPartial` says it is a lower bound. */
+  costMicroUsd: number | null;
+  isCostPartial: boolean;
   estimatedCostMicroUsd: number | null;
   budgetMicroUsd: number | null;
   isRedteam: boolean;
@@ -102,7 +108,8 @@ export interface TargetOutput {
   retrievedContext: string[];
   latencyMs: number;
   tokens: { input: number; output: number };
-  costMicroUsd: number;
+  /** `null` when the model has no price row. */
+  costMicroUsd: number | null;
   raw: unknown;
   traceId: string | null;
 }
@@ -127,8 +134,10 @@ export interface Trial {
   isPassed: boolean;
   error: string | null;
   latencyMs: number | null;
-  costMicroUsd: number;
-  judgeCostMicroUsd: number;
+  /** `null` when the target's or the judge's model has no price row. */
+  costMicroUsd: number | null;
+  judgeCostMicroUsd: number | null;
+  isCostPartial: boolean;
   traceId: string | null;
   scores: Score[];
 }

@@ -69,14 +69,35 @@ pub fn summarize(trials: &[TrialResult], outcomes: &[CaseOutcome]) -> RunSummary
     };
     let (ci_low, ci_high) = wilson_interval(passed, total);
     let errors = count(trials.iter().filter(|trial| trial.error.is_some()).count());
-    let cost_micro_usd = trials.iter().fold(MicroUsd(0), |sum, trial| {
+    // A trial whose target or judge has no price contributes nothing to the sum, and makes the
+    // sum a lower bound rather than a total: `is_cost_partial`, never a silent zero.
+    let mut known = MicroUsd(0);
+    let mut any_known = false;
+    let mut is_cost_partial = false;
+    for trial in trials {
         let target_cost = trial
             .output
             .as_ref()
-            .map_or(MicroUsd(0), |output| output.cost_micro_usd);
-        sum.saturating_add(trial.judge_cost_micro_usd)
-            .saturating_add(target_cost)
-    });
+            .and_then(|output| output.cost_micro_usd);
+        // A trial is priced only when both halves are: one unpriced call makes its total unknown.
+        let total = match (target_cost, trial.judge_cost_micro_usd) {
+            (Some(target), Some(judge)) => Some(target.saturating_add(judge)),
+            _ => None,
+        };
+        match total {
+            Some(cost) => {
+                known = known.saturating_add(cost);
+                any_known = true;
+            }
+            None => is_cost_partial = true,
+        }
+    }
+    // No trials is a known zero; any trials with no price at all is unknown, not zero.
+    let cost_micro_usd = if trials.is_empty() {
+        Some(MicroUsd(0))
+    } else {
+        any_known.then_some(known)
+    };
     let latencies: Vec<u64> = trials
         .iter()
         .filter_map(|trial| trial.output.as_ref().map(|output| output.latency_ms))
@@ -91,6 +112,7 @@ pub fn summarize(trials: &[TrialResult], outcomes: &[CaseOutcome]) -> RunSummary
         ci_high,
         errors,
         cost_micro_usd,
+        is_cost_partial,
         latency_p50_ms: percentile(&latencies, 50.0),
         latency_p95_ms: percentile(&latencies, 95.0),
         metric_means: metric_means(trials),
@@ -143,12 +165,13 @@ mod tests {
             output: Some(TargetOutput {
                 text: "ok".to_owned(),
                 latency_ms: 100,
+                cost_micro_usd: Some(MicroUsd(0)),
                 ..TargetOutput::default()
             }),
             scores,
             is_passed: passed,
             error: None,
-            judge_cost_micro_usd: MicroUsd(10),
+            judge_cost_micro_usd: Some(MicroUsd(10)),
         }
     }
 
@@ -234,7 +257,7 @@ mod tests {
         assert_eq!(summary.trials, 2);
         assert_eq!(summary.trials_passed, 1);
         assert_eq!(summary.errors, 0);
-        assert_eq!(summary.cost_micro_usd.0, 20);
+        assert_eq!(summary.cost_micro_usd, Some(MicroUsd(20)));
         assert_eq!(summary.latency_p50_ms, 100);
         assert_eq!(summary.metric_means, vec![("contains".to_owned(), 0.5)]);
     }
@@ -258,6 +281,7 @@ mod tests {
         assert_eq!(summary.cases, 0);
         assert_eq!(summary.trials, 0);
         assert_eq!(summary.pass_rate, 0.0);
-        assert_eq!(summary.cost_micro_usd.0, 0);
+        assert_eq!(summary.cost_micro_usd, Some(MicroUsd(0)));
+        assert!(!summary.is_cost_partial);
     }
 }

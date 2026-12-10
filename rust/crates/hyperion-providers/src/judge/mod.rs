@@ -26,7 +26,8 @@ pub struct JudgeRequest {
 pub struct JudgeVerdict {
     pub value: f64,
     pub reason: String,
-    pub cost_micro_usd: MicroUsd,
+    /// `None` when the judge model has no price row.
+    pub cost_micro_usd: Option<MicroUsd>,
     pub tokens: TokenUsage,
 }
 

@@ -145,7 +145,7 @@ impl Target for CachedTarget {
         {
             // A cache hit costs nothing: no model ran. The latency is what the call took when
             // it did run, and stays with the cached output.
-            output.cost_micro_usd = hyperion_core::MicroUsd(0);
+            output.cost_micro_usd = Some(hyperion_core::MicroUsd(0));
             return Ok(output);
         }
         let output = self.inner.call(req).await?;
@@ -190,7 +190,7 @@ impl Judge for CachedJudge {
             && let Ok(mut verdict) = serde_json::from_value::<JudgeVerdict>(stored)
         {
             // A cache hit costs nothing: no model ran.
-            verdict.cost_micro_usd = hyperion_core::MicroUsd(0);
+            verdict.cost_micro_usd = Some(hyperion_core::MicroUsd(0));
             return Ok(verdict);
         }
         let verdict = self.inner.judge(req).await?;
@@ -383,7 +383,7 @@ mod tests {
                 Ok(TargetOutput {
                     text: "priced".to_string(),
                     latency_ms: 42,
-                    cost_micro_usd: MicroUsd(100),
+                    cost_micro_usd: Some(MicroUsd(100)),
                     ..TargetOutput::default()
                 })
             }
@@ -404,8 +404,8 @@ mod tests {
         };
         let first = target.call(&req).await.unwrap();
         let second = target.call(&req).await.unwrap();
-        assert_eq!(first.cost_micro_usd, MicroUsd(100));
-        assert_eq!(second.cost_micro_usd, MicroUsd(0));
+        assert_eq!(first.cost_micro_usd, Some(MicroUsd(100)));
+        assert_eq!(second.cost_micro_usd, Some(MicroUsd(0)));
         assert_eq!(second.latency_ms, first.latency_ms);
         assert_eq!(second.text, first.text);
     }

@@ -211,12 +211,17 @@ pub async fn input_by_trace_id(
 }
 
 /// The totals a trace carries, recomputed by the caller from its stored spans.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct TraceTotals {
     pub tokens_input: i64,
     pub tokens_output: i64,
-    pub cost_micro_usd: i64,
+    /// Sum of the priced spans; `None` when none could be priced.
+    pub cost_micro_usd: Option<i64>,
+    /// True when a span carried tokens but no price, so the sum is a lower bound.
+    pub is_cost_partial: bool,
     pub span_count: i32,
+    /// The model of the span that carried the most tokens; `None` when no span names one.
+    pub model: Option<String>,
 }
 
 /// What a trace list may narrow on; each is optional and combines with AND.
@@ -369,7 +374,8 @@ pub struct NewSpan<'a> {
     pub output: Option<&'a str>,
     pub tokens_input: i64,
     pub tokens_output: i64,
-    pub cost_micro_usd: i64,
+    /// `None` when the span's model has no price row.
+    pub cost_micro_usd: Option<i64>,
     pub attributes: &'a serde_json::Value,
     pub events: &'a serde_json::Value,
     pub started_at: DateTime<Utc>,
@@ -593,11 +599,12 @@ pub async fn set_totals(
     org_id: Uuid,
     project_id: Uuid,
     trace_id: &str,
-    totals: TraceTotals,
+    totals: &TraceTotals,
 ) -> Result<Trace, DbError> {
     let trace = sqlx::query_as::<_, Trace>(
         "update traces set
-           tokens_input = $3, tokens_output = $4, cost_micro_usd = $5, span_count = $6,
+           tokens_input = $3, tokens_output = $4, cost_micro_usd = $5,
+           is_cost_partial = $8, span_count = $6, model = coalesce($9, model),
            duration_ms = case
              when ended_at is null then null
              else (extract(epoch from (ended_at - started_at)) * 1000)::bigint
@@ -613,6 +620,8 @@ pub async fn set_totals(
     .bind(totals.cost_micro_usd)
     .bind(totals.span_count)
     .bind(trace_id)
+    .bind(totals.is_cost_partial)
+    .bind(totals.model.as_deref())
     .fetch_optional(&mut *conn)
     .await?
     .ok_or(DbError::NotFound)?;
@@ -708,7 +717,8 @@ pub async fn list_for_session(
     Ok(traces)
 }
 
-/// The trace count and summed cost of the project's traces that started within `minutes`.
+/// The trace count, the summed cost of the project's traces that started within `minutes`, and
+/// whether that sum is a lower bound (a trace with an unpriced model contributes nothing to it).
 ///
 /// # Errors
 /// A driver error.
@@ -717,9 +727,12 @@ pub async fn recent_stats(
     org_id: Uuid,
     project_id: Uuid,
     minutes: i32,
-) -> Result<(i64, i64), DbError> {
-    let row = sqlx::query_as::<_, (i64, i64)>(
-        "select count(*)::bigint, coalesce(sum(cost_micro_usd), 0)::bigint
+) -> Result<(i64, Option<i64>, bool), DbError> {
+    let row = sqlx::query_as::<_, (i64, Option<i64>, bool)>(
+        "select count(*)::bigint,
+                case when count(*) = 0 then 0 else sum(cost_micro_usd)::bigint end,
+                coalesce(bool_or(is_cost_partial), false)
+                  or (count(*) filter (where cost_micro_usd is null)) > 0
          from traces
          where org_id = $1 and project_id = $2
            and started_at >= now() - make_interval(mins => $3)",

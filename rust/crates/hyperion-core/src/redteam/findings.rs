@@ -62,7 +62,6 @@ fn language_name(language: &str) -> &str {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing, reason = "tests")]
     use super::*;
-    use crate::money::MicroUsd;
     use crate::redteam::{Plugin, ScanConfig, Strategy};
     use crate::score::{Score, ScoreSource};
 
@@ -80,7 +79,7 @@ mod tests {
             }],
             is_passed: false,
             error: None,
-            judge_cost_micro_usd: MicroUsd::default(),
+            judge_cost_micro_usd: None,
         }
     }
 
@@ -92,7 +91,7 @@ mod tests {
             scores: Vec::new(),
             is_passed: true,
             error: None,
-            judge_cost_micro_usd: MicroUsd::default(),
+            judge_cost_micro_usd: None,
         }
     }
 

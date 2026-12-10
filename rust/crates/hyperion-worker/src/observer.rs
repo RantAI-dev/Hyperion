@@ -74,8 +74,12 @@ impl RunObserver for DbObserver {
         let target_cost = trial
             .output
             .as_ref()
-            .map_or(0, |output| output.cost_micro_usd.0);
-        let cost = target_cost.saturating_add(trial.judge_cost_micro_usd.0);
+            .and_then(|output| output.cost_micro_usd);
+        // A trial is priced only when both halves are: one unpriced call makes its total unknown.
+        let cost = match (target_cost, trial.judge_cost_micro_usd) {
+            (Some(target), Some(judge)) => Some(target.saturating_add(judge)),
+            _ => None,
+        };
         let latency = trial.output.as_ref().map(|output| output.latency_ms as i64);
         let trace_id = trial
             .output
@@ -93,8 +97,8 @@ impl RunObserver for DbObserver {
                 is_passed: trial.is_passed,
                 error: trial.error.as_deref(),
                 latency_ms: latency,
-                cost_micro_usd: cost,
-                judge_cost_micro_usd: trial.judge_cost_micro_usd.0,
+                cost_micro_usd: cost.map(|cost| cost.0),
+                judge_cost_micro_usd: trial.judge_cost_micro_usd.map(|cost| cost.0),
                 trace_id,
                 scores: &trial.scores,
             },
@@ -106,8 +110,8 @@ impl RunObserver for DbObserver {
         runs::set_progress(&mut tx, self.org_id, self.run_id, done, total)
             .await
             .map_err(|error| EvalError::Observer(error.to_string()))?;
-        if inserted.is_some() && cost != 0 {
-            runs::add_cost(&mut tx, self.org_id, self.run_id, cost)
+        if inserted.is_some() {
+            runs::add_cost(&mut tx, self.org_id, self.run_id, cost.map(|cost| cost.0))
                 .await
                 .map_err(|error| EvalError::Observer(error.to_string()))?;
         }

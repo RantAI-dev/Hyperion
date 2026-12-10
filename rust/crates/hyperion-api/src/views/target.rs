@@ -91,7 +91,9 @@ pub struct VersionRunQualityView {
     pub pass_rate: Option<f64>,
     pub ci_low: Option<f64>,
     pub ci_high: Option<f64>,
-    pub cost_micro_usd: i64,
+    /// `null` when the run has no cost yet; `isCostPartial` says it is a lower bound.
+    pub cost_micro_usd: Option<i64>,
+    pub is_cost_partial: bool,
     pub latency_p95_ms: Option<u64>,
     pub regressed: u32,
     pub improved: u32,

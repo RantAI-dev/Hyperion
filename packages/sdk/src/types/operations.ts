@@ -19,7 +19,8 @@ export interface Overview {
   recentRuns: Run[];
   tracesLast24h: number;
   feedbackNegativeLast24h: number;
-  costMicroUsdLast24h: number;
+  costMicroUsdLast24h: number | null;
+  isCostPartialLast24h: boolean;
 }
 
 // ---- Monitors, judges, datasets, prompts ------------------------------------------------------------
