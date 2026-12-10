@@ -77,7 +77,11 @@ async fn an_eval_run_writes_trials_scores_summary_gate_and_event() {
     assert!(run.gate_result.is_some(), "the gate is stored");
     assert_eq!(run.progress_done, 1);
     assert_eq!(run.progress_total, 1);
-    assert!(run.cost_micro_usd > 0, "the target costs money");
+    assert!(
+        run.cost_micro_usd.is_some_and(|cost| cost > 0),
+        "the target costs money"
+    );
+    assert!(!run.is_cost_partial);
     assert_eq!(rows.len(), 1);
     assert!(rows[0].is_passed);
     assert_eq!(
@@ -94,6 +98,134 @@ async fn an_eval_run_writes_trials_scores_summary_gate_and_event() {
     assert_eq!(jobs.len(), 1);
     assert_eq!(jobs[0].payload["eventType"], "run.completed");
     assert_eq!(jobs[0].payload["data"]["runId"], run_id.to_string());
+    fixture.drop().await;
+}
+
+async fn target_server_with_model(model: &str, output: &str) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/t"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "output": output,
+            "model": model,
+            "usage": {"input": 10, "output": 5}
+        })))
+        .mount(&server)
+        .await;
+    server
+}
+
+#[tokio::test]
+async fn an_unpriced_model_stores_an_unknown_cost_not_zero() {
+    let fixture = Fixture::new().await;
+    // `gpt-5-mini` has no row in the price table this deployment ships.
+    let server = target_server_with_model("gpt-5-mini", "looks fine").await;
+    let (target_id, version_id) = fixture
+        .target("http", http_target(&format!("{}/t", server.uri())), None)
+        .await;
+    let spec = suite("unpriced-suite", vec![case("one", "q1", vec![])]);
+    let suite_id = fixture.suite("unpriced-suite", serde_json::json!({})).await;
+    let run_id = fixture
+        .run(suite_id, target_id, version_id, &spec, "queued", None, None)
+        .await;
+    fixture
+        .enqueue("eval_run", serde_json::json!({"runId": run_id}), None)
+        .await;
+    let job = fixture.claim_kind("eval_run").await;
+    fixture.process(&job).await.unwrap();
+
+    let mut tx = fixture.db().tenant(fixture.org).await.unwrap();
+    let run = runs::get(&mut tx, fixture.org, run_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let rows = trials::list(&mut tx, fixture.org, run_id).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(run.status, "succeeded");
+    assert!(
+        run.cost_micro_usd.is_none(),
+        "an unpriced run has no cost, not zero"
+    );
+    assert!(run.is_cost_partial);
+    assert!(rows[0].cost_micro_usd.is_none());
+    let summary = run.summary.as_ref().unwrap().0.clone();
+    assert!(summary.cost_micro_usd.is_none());
+    assert!(summary.is_cost_partial);
+    fixture.drop().await;
+}
+
+#[tokio::test]
+async fn a_run_pinned_to_three_trials_runs_every_case_three_times() {
+    let fixture = Fixture::new().await;
+    let server = target_server("anything").await;
+    let (target_id, version_id) = fixture
+        .target("http", http_target(&format!("{}/t", server.uri())), None)
+        .await;
+    let spec = suite(
+        "trials-suite",
+        vec![
+            case("one", "q1", vec![contains("anything")]),
+            case("two", "q2", vec![contains("anything")]),
+        ],
+    );
+    let suite_id = fixture.suite("trials-suite", serde_json::json!({})).await;
+    let run_id = fixture
+        .run(suite_id, target_id, version_id, &spec, "queued", None, None)
+        .await;
+    fixture.pin_trials(run_id, 3).await;
+    fixture
+        .enqueue("eval_run", serde_json::json!({"runId": run_id}), None)
+        .await;
+    let job = fixture.claim_kind("eval_run").await;
+    fixture.process(&job).await.unwrap();
+
+    let mut tx = fixture.db().tenant(fixture.org).await.unwrap();
+    let run = runs::get(&mut tx, fixture.org, run_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let rows = trials::list(&mut tx, fixture.org, run_id).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(run.status, "succeeded");
+    assert_eq!(run.progress_total, 6);
+    assert_eq!(rows.len(), 6, "two cases at three trials each");
+    let ones = rows.iter().filter(|trial| trial.case_key == "one").count();
+    let twos = rows.iter().filter(|trial| trial.case_key == "two").count();
+    assert_eq!((ones, twos), (3, 3));
+    fixture.drop().await;
+}
+
+#[tokio::test]
+async fn a_suite_with_no_gate_stores_no_gate_result() {
+    let fixture = Fixture::new().await;
+    let server = target_server("anything").await;
+    let (target_id, version_id) = fixture
+        .target("http", http_target(&format!("{}/t", server.uri())), None)
+        .await;
+    let spec = suite("ungated-suite", vec![case("one", "q1", vec![])]);
+    // The suites API stores `{}` when the owner configured no thresholds.
+    let suite_id = fixture.suite("ungated-suite", serde_json::json!({})).await;
+    let run_id = fixture
+        .run(suite_id, target_id, version_id, &spec, "queued", None, None)
+        .await;
+    fixture
+        .enqueue("eval_run", serde_json::json!({"runId": run_id}), None)
+        .await;
+    let job = fixture.claim_kind("eval_run").await;
+    fixture.process(&job).await.unwrap();
+
+    let mut tx = fixture.db().tenant(fixture.org).await.unwrap();
+    let run = runs::get(&mut tx, fixture.org, run_id)
+        .await
+        .unwrap()
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(run.status, "succeeded");
+    assert!(run.summary.is_some());
+    assert!(
+        run.gate_result.is_none(),
+        "a suite with no thresholds must not store a passing gate"
+    );
     fixture.drop().await;
 }
 

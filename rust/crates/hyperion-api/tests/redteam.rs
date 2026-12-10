@@ -260,6 +260,21 @@ async fn the_catalog_lists_plugins_strategies_and_languages() {
         indonesian.json()["languages"][1]["title"],
         "Bahasa Indonesia"
     );
+
+    let unknown = setup
+        .app
+        .get(&format!("{path}?locale=xx"), Auth::Cookie(&setup.cookie))
+        .await;
+    assert_eq!(unknown.status, StatusCode::BAD_REQUEST, "{}", unknown.body);
+    assert_eq!(unknown.code(), "invalid_request");
+    let unknown_body = unknown.json();
+    let fields: Vec<&str> = unknown_body["error"]["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|error| error["field"].as_str())
+        .collect();
+    assert!(fields.contains(&"locale"), "{fields:?}");
     for (english, translated) in body["plugins"]
         .as_array()
         .unwrap()

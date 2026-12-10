@@ -116,7 +116,16 @@ async fn create_scan(
 
     let mut tx = state.db().tenant(access.org_id).await?;
     if let Some(key) = key {
-        match idempotency::begin(&mut tx, access.org_id, key, &request_hash).await? {
+        match idempotency::begin(
+            &mut tx,
+            access.org_id,
+            Some(access.project_id),
+            access.caller.actor_id().as_deref(),
+            key,
+            &request_hash,
+        )
+        .await?
+        {
             Begin::Replay { status, body } => {
                 tx.commit().await?;
                 let status = StatusCode::from_u16(u16::try_from(status).unwrap_or(200))
@@ -188,7 +197,16 @@ async fn create_scan(
             tracing::error!(error = %error, "serialising a scan failed");
             AppError::internal()
         })?;
-        idempotency::complete(&mut tx, access.org_id, key, 202, &body).await?;
+        idempotency::complete(
+            &mut tx,
+            access.org_id,
+            Some(access.project_id),
+            access.caller.actor_id().as_deref(),
+            key,
+            202,
+            &body,
+        )
+        .await?;
     }
     let scan_id = view.id;
     tx.commit().await?;
@@ -278,6 +296,9 @@ async fn catalog(
 ) -> ApiResult<Json<Catalog>> {
     access.require(Need::Read)?;
     let locale = query.locale.as_deref().unwrap_or("en");
+    if !matches!(locale, "en" | "id") {
+        return Err(AppError::field("locale", "Use en or id."));
+    }
     Ok(Json(Catalog {
         plugins: Plugin::ALL
             .into_iter()

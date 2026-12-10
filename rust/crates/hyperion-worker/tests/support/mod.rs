@@ -185,6 +185,18 @@ impl Fixture {
         run_id
     }
 
+    /// Pins how many trials per case a queued run takes, as `POST /runs` with `trials` does.
+    pub async fn pin_trials(&self, run_id: Uuid, trials: i32) {
+        let mut tx = self.db().tenant(self.org).await.unwrap();
+        sqlx::query("update runs set trials_per_case = $2 where id = $1")
+            .bind(run_id)
+            .bind(trials)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+
     pub async fn enqueue(&self, kind: &str, payload: Value, dedupe: Option<&str>) -> Uuid {
         let mut tx = self.db().tenant(self.org).await.unwrap();
         let id = jobs::enqueue(

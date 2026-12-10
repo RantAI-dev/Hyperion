@@ -164,7 +164,7 @@ fn trial_result(trial: &Trial, scores: Vec<ScoreRecord>) -> TrialResult {
             .collect(),
         is_passed: trial.is_passed,
         error: trial.error.clone(),
-        judge_cost_micro_usd: hyperion_core::MicroUsd(trial.judge_cost_micro_usd),
+        judge_cost_micro_usd: trial.judge_cost_micro_usd.map(hyperion_core::MicroUsd),
     }
 }
 
@@ -177,8 +177,16 @@ fn score_source(source: &str) -> ScoreSource {
     }
 }
 
-fn gate_spec(gate: &Value) -> Result<GateSpec, JobError> {
+/// The suite's gate, or `None` when the owner configured none. An empty object is no gate: it
+/// must not be evaluated as a passing `GateSpec`, which would store "Gate passed" for a suite that
+/// never asked to be gated.
+fn gate_spec(gate: &Value) -> Result<Option<GateSpec>, JobError> {
+    let is_configured = gate.as_object().is_some_and(|object| !object.is_empty());
+    if !is_configured {
+        return Ok(None);
+    }
     serde_json::from_value(gate.clone())
+        .map(Some)
         .map_err(|error| JobError::broken(format!("the suite gate is not valid: {error}")))
 }
 
@@ -206,7 +214,8 @@ async fn fail_run(
 
 /// Marks the run failed in a short transaction, then hands the original error back.
 async fn fail_with(worker: &Worker, org_id: Uuid, run_id: Uuid, error: JobError) -> JobError {
-    if error.retryable {
+    // Another worker owns the job now: this attempt must not mark the run failed under it.
+    if error.retryable || error.lease_lost {
         return error;
     }
     if let Ok(mut tx) = worker.db.tenant(org_id).await
@@ -342,7 +351,9 @@ pub(super) async fn execute(
     let plan = RunPlan {
         suite,
         required_case_keys: BTreeSet::new(),
-        trials: None,
+        trials: run
+            .trials_per_case
+            .and_then(|trials| u32::try_from(trials).ok()),
         budget_micro_usd: run.budget_micro_usd,
         concurrency: None,
     };
@@ -403,7 +414,7 @@ pub(super) async fn execute(
         Some(base) => baseline_report(&mut tx, org_id, base).await?,
         None => None,
     };
-    finish(&mut report, &plan, baseline_report.as_ref(), Some(&gate));
+    finish(&mut report, &plan, baseline_report.as_ref(), gate.as_ref());
 
     let error = report.error.as_deref().map(error_value);
     let gate_value = report

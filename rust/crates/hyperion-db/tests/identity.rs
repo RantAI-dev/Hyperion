@@ -334,24 +334,32 @@ async fn projects_credentials_secrets_audit_and_caches() {
         assert_eq!(page.data[0].action, "suite.updated");
 
         assert!(matches!(
-            idempotency::begin(&mut tx, org_id, "key-1", "hash-1")
+            idempotency::begin(&mut tx, org_id, None, None, "key-1", "hash-1")
                 .await
                 .unwrap(),
             idempotency::Begin::Reserved
         ));
         assert!(
-            idempotency::complete(&mut tx, org_id, "key-1", 201, &json!({ "id": "a" }))
-                .await
-                .unwrap()
+            idempotency::complete(
+                &mut tx,
+                org_id,
+                None,
+                None,
+                "key-1",
+                201,
+                &json!({ "id": "a" })
+            )
+            .await
+            .unwrap()
         );
         assert!(matches!(
-            idempotency::begin(&mut tx, org_id, "key-1", "hash-1")
+            idempotency::begin(&mut tx, org_id, None, None, "key-1", "hash-1")
                 .await
                 .unwrap(),
             idempotency::Begin::Replay { status: 201, .. }
         ));
         assert!(matches!(
-            idempotency::begin(&mut tx, org_id, "key-1", "hash-2")
+            idempotency::begin(&mut tx, org_id, None, None, "key-1", "hash-2")
                 .await
                 .unwrap(),
             idempotency::Begin::Conflict

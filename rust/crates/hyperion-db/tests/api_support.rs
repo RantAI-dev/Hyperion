@@ -205,6 +205,7 @@ async fn suite_case_counts_and_parents_and_version_runs() {
                 baseline_run_id: None,
                 estimated_cost_micro_usd: None,
                 budget_micro_usd: None,
+                trials_per_case: None,
                 is_redteam: false,
                 created_by: None,
             },

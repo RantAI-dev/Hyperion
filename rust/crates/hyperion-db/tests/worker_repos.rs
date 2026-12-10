@@ -216,8 +216,8 @@ async fn a_retried_trial_and_online_score_are_written_once() {
         is_passed: true,
         error: None,
         latency_ms: Some(1),
-        cost_micro_usd: 0,
-        judge_cost_micro_usd: 0,
+        cost_micro_usd: Some(0),
+        judge_cost_micro_usd: Some(0),
         trace_id: None,
         scores: &scores,
     };

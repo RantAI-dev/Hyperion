@@ -119,25 +119,26 @@ async fn gate(
             AppError::new(ErrorCode::RunNotFinished).details(serde_json::json!({"runId": run.id}))
         );
     }
-    // A run that failed or was cancelled has no summary to gate on. It cannot pass, and the
-    // reason names its status so CI fails cleanly instead of on a 500.
-    if matches!(run.status.as_str(), "failed" | "cancelled") {
-        return Ok(Json(GateResponse {
-            is_passed: false,
-            reasons: vec![GateReason {
-                code: GateReasonCode::RunNotSuccessful,
-                message: format!(
-                    "The run {} before it finished, so the gate cannot pass.",
-                    run.status
-                ),
-            }],
-            run_id: run.id,
-            comparison: None,
-        }));
+    // The gate reads the run's status and its summary, never a summary alone: a run that failed or
+    // was cancelled has none, and a succeeded run that somehow has none cannot pass either. Both
+    // answer 200 with a reason, so CI fails cleanly instead of on a 500.
+    if run.status.as_str() != "succeeded" {
+        return Ok(Json(not_gated(
+            run.id,
+            format!(
+                "The run {} before it finished, so the gate cannot pass.",
+                run.status
+            ),
+        )));
     }
+    let Some(summary) = run.summary.as_ref().map(|summary| summary.0.clone()) else {
+        return Ok(Json(not_gated(
+            run.id,
+            "The run finished without a summary, so the gate cannot pass.".to_owned(),
+        )));
+    };
 
     let spec = run_data::spec_of(&run)?;
-    let summary = run_data::summary_of(&run)?;
     let outcomes = {
         let mut tx = state.db().tenant(access.org_id).await?;
         let outcomes = run_data::outcomes(&mut tx, access.org_id, &run).await?;
@@ -175,6 +176,19 @@ async fn gate(
         run_id: run.id,
         comparison,
     }))
+}
+
+/// A gate that cannot pass, with one reason naming why.
+fn not_gated(run_id: Uuid, message: String) -> GateResponse {
+    GateResponse {
+        is_passed: false,
+        reasons: vec![GateReason {
+            code: GateReasonCode::RunNotSuccessful,
+            message,
+        }],
+        run_id,
+        comparison: None,
+    }
 }
 
 /// The suite's stored gate, or the default when the suite never set one.

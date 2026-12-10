@@ -28,7 +28,8 @@ fn summary() -> RunSummary {
         ci_low: 1.0,
         ci_high: 1.0,
         errors: 0,
-        cost_micro_usd: MicroUsd(150),
+        cost_micro_usd: Some(MicroUsd(150)),
+        is_cost_partial: false,
         latency_p50_ms: 10,
         latency_p95_ms: 10,
         metric_means: Vec::new(),
@@ -106,6 +107,7 @@ async fn new_run(test: &TestDb, fixture: &Fixture, version_id: Option<Uuid>) -> 
             baseline_run_id: None,
             estimated_cost_micro_usd: Some(1000),
             budget_micro_usd: Some(5000),
+            trials_per_case: None,
             is_redteam: false,
             created_by: None,
         },
@@ -174,13 +176,13 @@ async fn a_run_moves_from_queued_to_a_finished_summary_with_a_baseline() {
             .unwrap();
         assert_eq!(progressed.progress_done, 1);
         assert_eq!(progressed.progress_total, 2);
-        runs::add_cost(&mut tx, fixture.org_id, first, 100)
+        runs::add_cost(&mut tx, fixture.org_id, first, Some(100))
             .await
             .unwrap();
-        let finished = runs::add_cost(&mut tx, fixture.org_id, first, 50)
+        let finished = runs::add_cost(&mut tx, fixture.org_id, first, Some(50))
             .await
             .unwrap();
-        assert_eq!(finished.cost_micro_usd, 150);
+        assert_eq!(finished.cost_micro_usd, Some(150));
         let finished = runs::finish(
             &mut tx,
             fixture.org_id,
@@ -265,6 +267,7 @@ async fn a_run_moves_from_queued_to_a_finished_summary_with_a_baseline() {
                     baseline_run_id: None,
                     estimated_cost_micro_usd: None,
                     budget_micro_usd: None,
+                    trials_per_case: None,
                     is_redteam: false,
                     created_by: None,
                 },
@@ -495,8 +498,8 @@ async fn trials_scores_and_cancelling_a_runs_jobs() {
                 is_passed: true,
                 error: None,
                 latency_ms: Some(12),
-                cost_micro_usd: 3,
-                judge_cost_micro_usd: 0,
+                cost_micro_usd: Some(3),
+                judge_cost_micro_usd: Some(0),
                 trace_id: Some("trace-1"),
                 scores: std::slice::from_ref(&score),
             },
