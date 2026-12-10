@@ -57,7 +57,9 @@ impl EgressPolicy {
         match ip {
             IpAddr::V4(v4) => {
                 let bits = u32::from(*v4);
-                if bits & 0xFFFF_F000 == 0xA9FE_0000 {
+                // The whole /16, not just the 169.254.0.0/20 slice: the cloud
+                // metadata address 169.254.169.254 lives outside that slice.
+                if bits & 0xFFFF_0000 == 0xA9FE_0000 {
                     return Some("link-local");
                 }
                 if *v4 == METADATA_V4_SINGLE {
@@ -87,14 +89,16 @@ impl EgressPolicy {
                 None
             }
             IpAddr::V6(v6) => {
-                if v6.is_loopback() {
-                    return Some("loopback");
-                }
                 let seg = v6.segments();
                 if seg[0] & 0xFFC0 == 0xFE80 || *v6 == METADATA_V6 {
                     return Some("link-local");
                 }
                 if !self.allow_private_networks {
+                    // Loopback is only blocked here so IPv4 and IPv6 agree:
+                    // self-hosted users may target an agent on the local host.
+                    if v6.is_loopback() {
+                        return Some("loopback");
+                    }
                     if seg[0] & 0xFE00 == 0xFC00 {
                         return Some("unique-local");
                     }
@@ -502,6 +506,7 @@ mod tests {
     use super::{
         EgressPolicy, is_retryable_status, jittered, parse_retry_after, trace_id_from_headers,
     };
+    use crate::error::ProviderError;
     use std::collections::BTreeMap;
     use std::net::IpAddr;
     use std::str::FromStr;
@@ -547,47 +552,65 @@ mod tests {
     fn egress_blocks_always_and_private_by_flag() {
         let permissive = EgressPolicy::default();
         assert!(permissive.allow_private_networks);
-        // Link-local and metadata are blocked even when private is allowed.
-        assert_eq!(
-            permissive.blocked_rule(&IpAddr::from_str("169.254.1.2").unwrap()),
-            Some("link-local")
-        );
-        assert_eq!(
-            permissive.blocked_rule(&IpAddr::from_str("100.100.100.200").unwrap()),
-            Some("cloud-metadata")
-        );
-        // RFC1918 is fine by default.
-        assert_eq!(
-            permissive.blocked_rule(&IpAddr::from_str("10.0.0.5").unwrap()),
-            None
-        );
         let strict = EgressPolicy {
             allow_private_networks: false,
             ..EgressPolicy::default()
         };
-        for (ip, rule) in [
-            ("10.0.0.5", "private"),
-            ("172.16.0.1", "private"),
-            ("192.168.1.1", "private"),
-            ("100.64.0.1", "cgnat"),
-            ("127.0.0.1", "loopback"),
-            ("0.0.0.0", "unspecified"),
-            ("224.0.0.1", "multicast"),
-        ] {
+        // Columns: address, rule when private networks are allowed (the
+        // default for self-hosted), rule when they are not. Metadata and
+        // link-local stay blocked in both modes.
+        let cases: &[(&str, Option<&'static str>, Option<&'static str>)] = &[
+            ("169.254.0.1", Some("link-local"), Some("link-local")),
+            ("169.254.1.2", Some("link-local"), Some("link-local")),
+            ("169.254.169.254", Some("link-local"), Some("link-local")),
+            ("169.254.255.255", Some("link-local"), Some("link-local")),
+            ("169.255.0.1", None, None),
+            (
+                "100.100.100.200",
+                Some("cloud-metadata"),
+                Some("cloud-metadata"),
+            ),
+            ("fd00:ec2::254", Some("link-local"), Some("link-local")),
+            ("fe80::1", Some("link-local"), Some("link-local")),
+            (
+                "::ffff:169.254.169.254",
+                Some("link-local"),
+                Some("link-local"),
+            ),
+            ("::ffff:169.254.0.1", Some("link-local"), Some("link-local")),
+            // Loopback is allowed with private networks so local agents work.
+            ("127.0.0.1", None, Some("loopback")),
+            ("::1", None, Some("loopback")),
+            ("10.0.0.5", None, Some("private")),
+            ("10.1.2.3", None, Some("private")),
+            ("172.16.0.1", None, Some("private")),
+            ("172.32.0.1", None, None),
+            ("192.168.1.1", None, Some("private")),
+            ("100.64.0.1", None, Some("cgnat")),
+            ("100.128.0.1", None, None),
+            ("fc00::1", None, Some("unique-local")),
+            ("fd00::1", None, Some("unique-local")),
+            ("0.0.0.0", None, Some("unspecified")),
+            ("224.0.0.1", None, Some("multicast")),
+            ("8.8.8.8", None, None),
+        ];
+        for (ip, permissive_rule, strict_rule) in cases {
+            let addr = IpAddr::from_str(ip).unwrap();
             assert_eq!(
-                strict.blocked_rule(&IpAddr::from_str(ip).unwrap()),
-                Some(rule),
-                "{ip}"
+                permissive.blocked_rule(&addr),
+                *permissive_rule,
+                "permissive {ip}"
             );
+            assert_eq!(strict.blocked_rule(&addr), *strict_rule, "strict {ip}");
         }
-        assert_eq!(
-            strict.blocked_rule(&IpAddr::from_str("fd00::1").unwrap()),
-            Some("unique-local")
-        );
-        assert_eq!(
-            strict.blocked_rule(&IpAddr::from_str("::ffff:169.254.0.1").unwrap()),
-            Some("link-local")
-        );
+    }
+
+    #[test]
+    fn check_url_rejects_metadata_address() {
+        let error = EgressPolicy::default()
+            .check_url("http://169.254.169.254/latest/meta-data/")
+            .unwrap_err();
+        assert!(matches!(error, ProviderError::Config(_)), "{error:?}");
     }
 
     #[test]
