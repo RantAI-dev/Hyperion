@@ -134,7 +134,8 @@ Embed token claims: `{ "iss": "<embedKeyId>", "org": "<orgId>", "project": "<pro
 
 - `GET /v1/admin/model-prices` → `{data: [{provider, modelPrefix, inputMicroUsdPerMtok, outputMicroUsdPerMtok}]}`, and
   `PUT /v1/admin/model-prices` `{prices: [...]}` replaces the whole table (validated, at most 1,000 rows, prices
-  `>= 0`) → `200` with the stored rows. Both need a signed-in instance admin; an API key, a member or a session with no
+  `>= 0`, each provider and prefix once; errors at `/prices/<i>/<field>`) → `200` with the stored rows. Runs, the
+  playground and online scoring read the new table within 30 seconds; nothing restarts. Both need a signed-in instance admin; an API key, a member or a session with no
   organisation is `403 permission_denied`. The replacement is audited as `model_prices.replaced` in the admin's org.
   A model with no row here is unpriced: its calls carry a `null` cost and partial sums.
 

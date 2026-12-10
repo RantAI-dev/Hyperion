@@ -59,6 +59,29 @@ async fn only_an_instance_admin_may_read_or_replace_the_price_table() {
         negative.body
     );
     assert_eq!(negative.code(), "invalid_request");
+    assert_eq!(negative.json()["error"]["errors"][0]["field"], "/prices/0");
+
+    // A repeated provider and prefix is refused at the field, not left to the unique index.
+    let repeated = app
+        .put(
+            path,
+            json!({"prices": [
+                {"provider": "openai", "modelPrefix": "gpt-5", "inputMicroUsdPerMtok": 1, "outputMicroUsdPerMtok": 1},
+                {"provider": "openai", "modelPrefix": " gpt-5 ", "inputMicroUsdPerMtok": 2, "outputMicroUsdPerMtok": 2}
+            ]}),
+            Auth::Cookie(&admin_cookie),
+        )
+        .await;
+    assert_eq!(
+        repeated.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        repeated.body
+    );
+    assert_eq!(
+        repeated.json()["error"]["errors"][0]["field"],
+        "/prices/1/modelPrefix"
+    );
 
     let replaced = app
         .put(

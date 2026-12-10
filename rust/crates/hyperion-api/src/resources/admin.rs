@@ -91,24 +91,32 @@ async fn replace_prices(
     let user = caller.require_user()?;
     let mut check = common::Validation::new();
     if request.prices.len() > MAX_ROWS {
-        check.push("prices", "Use at most 1000 rows.");
+        check.push("/prices", "Use at most 1000 rows.");
     }
+    // The table is unique on (provider, prefix); a repeat would otherwise reach the index as a 500.
+    let mut seen = std::collections::BTreeSet::new();
     for (index, row) in request.prices.iter().enumerate() {
+        if !seen.insert((row.provider.trim(), row.model_prefix.trim())) {
+            check.push(
+                &format!("/prices/{index}/modelPrefix"),
+                "This provider already has a price for this model prefix.",
+            );
+        }
         if row.provider.trim().is_empty() || row.provider.chars().count() > 60 {
             check.push(
-                &format!("prices/{index}/provider"),
+                &format!("/prices/{index}/provider"),
                 "Use 1 to 60 characters.",
             );
         }
         if row.model_prefix.trim().is_empty() || row.model_prefix.chars().count() > 120 {
             check.push(
-                &format!("prices/{index}/modelPrefix"),
+                &format!("/prices/{index}/modelPrefix"),
                 "Use 1 to 120 characters.",
             );
         }
         if row.input_micro_usd_per_mtok < 0 || row.output_micro_usd_per_mtok < 0 {
             check.push(
-                &format!("prices/{index}"),
+                &format!("/prices/{index}"),
                 "Prices are zero or more micro-USD per million tokens.",
             );
         }
