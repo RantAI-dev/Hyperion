@@ -22,13 +22,8 @@ reviewed, merged into `main` by the lead and pushed.
 | Id | Slice | Paths | Status |
 |---|---|---|---|
 | M0 | Foundation and contracts | everything | done |
-<<<<<<< HEAD
 | M1-a | Core: rule metrics, stats, comparison, gate evaluation | `rust/crates/hyperion-core/` | done |
 | M1-b | Providers: targets, judges, cache | `rust/crates/hyperion-providers/` | done |
-=======
-| M1-a | Core: rule metrics, stats, comparison, gate evaluation | `rust/crates/hyperion-core/` | todo |
-| M1-b | Providers: targets, judges, cache | `rust/crates/hyperion-providers/` | done |
->>>>>>> 7ca3105 (fix(providers): address review findings)
 | M1-c | Runner + CLI local mode + reports + promptfoo import | `rust/crates/hyperion-eval/`, `rust/crates/hyperion-cli/` | todo |
 | M2-a | DB: repositories, RLS session, queue | `rust/crates/hyperion-db/` | todo |
 | M2-b | API: auth, orgs, projects, keys, targets, suites, runs, gate | `rust/crates/hyperion-api/` | todo |
