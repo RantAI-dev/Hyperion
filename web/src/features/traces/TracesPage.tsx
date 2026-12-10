@@ -5,6 +5,7 @@ import { Empty, ErrorCallout, SkeletonRows } from "../../components/Feedback";
 import { LoadMore } from "../../components/LoadMore";
 import { Mark } from "../../components/Mark";
 import { PageHead } from "../../components/Page";
+import { Tabs } from "../../components/Tabs";
 import { ago, cost, count, ms, truncate } from "../../lib/format";
 import { usePaged, useProjectId } from "../../lib/hooks";
 import type { SessionRow, Trace } from "../../lib/types";
@@ -21,26 +22,15 @@ export function TracesPage() {
         title="Traces"
         description="Every call your agents made in production, sent over OpenTelemetry. Open one to see each step, then turn a bad answer into a test case."
       />
-      <div className="tabs" role="tablist">
-        <button
-          type="button"
-          role="tab"
-          className="tab"
-          aria-selected={view === "traces"}
-          onClick={() => setView("traces")}
-        >
-          Traces
-        </button>
-        <button
-          type="button"
-          role="tab"
-          className="tab"
-          aria-selected={view === "sessions"}
-          onClick={() => setView("sessions")}
-        >
-          Conversations
-        </button>
-      </div>
+      <Tabs
+        label="Production traffic"
+        tabs={[
+          ["traces", "Traces"],
+          ["sessions", "Conversations"],
+        ]}
+        value={view}
+        onChange={setView}
+      />
       {view === "traces" ? (
         <TraceList projectId={projectId} />
       ) : (

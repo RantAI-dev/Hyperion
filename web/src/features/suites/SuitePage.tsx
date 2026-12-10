@@ -5,6 +5,7 @@ import { useTopbar } from "../../app/Shell";
 import { Empty, ErrorCallout, SkeletonRows, Warning } from "../../components/Feedback";
 import { Mark } from "../../components/Mark";
 import { PageHead, Section } from "../../components/Page";
+import { Tabs } from "../../components/Tabs";
 import { useToast } from "../../components/Toast";
 import { api } from "../../lib/api";
 import { ago, truncate } from "../../lib/format";
@@ -83,20 +84,7 @@ export function SuitePage() {
           runs <code>hyperion suite push</code>; change the YAML file instead.
         </Warning>
       ) : null}
-      <div className="tabs" role="tablist">
-        {tabs.map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            role="tab"
-            className="tab"
-            aria-selected={tab === id}
-            onClick={() => setTab(id)}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+      <Tabs label="Suite" tabs={tabs} value={tab} onChange={setTab} />
       {tab === "cases" ? <CasesTable suite={s} onEdit={isEditable ? setEditing : null} /> : null}
       {tab === "inherited" ? <InheritedCases projectId={projectId} suite={s} /> : null}
       {tab === "source" ? <SourceTab projectId={projectId} suite={s} /> : null}

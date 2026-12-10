@@ -6,6 +6,7 @@ import { Empty, ErrorCallout, SkeletonRows } from "../../components/Feedback";
 import { LoadMore } from "../../components/LoadMore";
 import { Mark } from "../../components/Mark";
 import { PageHead, Section } from "../../components/Page";
+import { Tabs } from "../../components/Tabs";
 import { useToast } from "../../components/Toast";
 import { api } from "../../lib/api";
 import { ago, span, when } from "../../lib/format";
@@ -39,20 +40,7 @@ export function MonitorsPage() {
         title="Monitors"
         description="Objectives and scoring on production traffic. When an objective is missed for its window, an alert fires and every webhook subscribed to it is called."
       />
-      <div className="tabs" role="tablist">
-        {TABS.map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            role="tab"
-            className="tab"
-            aria-selected={tab === id}
-            onClick={() => setTab(id)}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+      <Tabs label="Monitors" tabs={TABS} value={tab} onChange={setTab} />
       {tab === "slos" ? <Slos projectId={projectId} /> : null}
       {tab === "scoring" ? <Scoring projectId={projectId} /> : null}
       {tab === "alerts" ? <Alerts projectId={projectId} /> : null}

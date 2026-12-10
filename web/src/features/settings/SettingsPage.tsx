@@ -2,6 +2,7 @@ import { useNavigate, useSearch } from "@tanstack/react-router";
 import { useTopbar } from "../../app/Shell";
 import { ErrorCallout, SkeletonRows } from "../../components/Feedback";
 import { PageHead } from "../../components/Page";
+import { Tabs } from "../../components/Tabs";
 import { useProjectId } from "../../lib/hooks";
 import { useMe, useProject } from "../../lib/session";
 import { ApiKeys } from "./ApiKeys";
@@ -54,20 +55,7 @@ export function SettingsPage() {
         title="Settings"
         description={`${p.name}, in ${me.data.orgs.find((o) => o.org.id === p.orgId)?.org.name ?? "your organisation"}.`}
       />
-      <div className="tabs" role="tablist">
-        {tabs.map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            role="tab"
-            className="tab"
-            aria-selected={tab === id}
-            onClick={() => setTab(id)}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+      <Tabs label="Settings" tabs={tabs} value={tab} onChange={setTab} />
       {!isAdmin && tab !== "members" && tab !== "audit" && tab !== "prices" ? (
         <p className="muted">
           Only owners and admins can change these settings. You can still read them.

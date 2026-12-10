@@ -914,6 +914,8 @@ pre.code {
 @media (max-width: 52rem) {
   .shell {
     grid-template-columns: minmax(0, 1fr);
+    /* The band keeps its height; a short page's spare height goes to the page, not the band. */
+    grid-template-rows: auto 1fr;
   }
 
   .rail {

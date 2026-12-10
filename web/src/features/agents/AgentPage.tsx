@@ -7,6 +7,7 @@ import { Field } from "../../components/Field";
 import { Interval } from "../../components/Interval";
 import { GateMark, RunStatusMark } from "../../components/Mark";
 import { PageHead, Section } from "../../components/Page";
+import { Tabs } from "../../components/Tabs";
 import { useToast } from "../../components/Toast";
 import { type ChartColumn, VersionChart } from "../../components/VersionChart";
 import { ApiError, api, idempotencyKey } from "../../lib/api";
@@ -55,26 +56,16 @@ export function AgentPage() {
         }
       />
       {isPublishing ? <PublishForm target={t} onDone={() => setPublishing(false)} /> : null}
-      <div className="tabs" role="tablist">
-        {(
-          [
-            ["quality", "Quality"],
-            ["suites", "Suites"],
-            ["settings", "Connection"],
-          ] as const
-        ).map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            role="tab"
-            className="tab"
-            aria-selected={tab === id}
-            onClick={() => setTab(id)}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+      <Tabs
+        label="Agent"
+        tabs={[
+          ["quality", "Quality"],
+          ["suites", "Suites"],
+          ["settings", "Connection"],
+        ]}
+        value={tab}
+        onChange={setTab}
+      />
       {tab === "quality" ? <QualityTab target={t} base={base} /> : null}
       {tab === "suites" ? <SuitesTab target={t} base={base} /> : null}
       {tab === "settings" ? <SettingsTab target={t} /> : null}
