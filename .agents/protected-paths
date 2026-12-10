@@ -16,6 +16,7 @@
 ^migrations/0002_tenant_integrity\.sql$
 ^migrations/0003_embed_key_origins\.sql$
 ^migrations/0004_provisioning_owner\.sql$
+^migrations/0005_annotation_claims\.sql$
 ^rust/Cargo\.toml$
 ^rust/Cargo\.lock$
 ^rust/crates/hyperion-api/src/error_codes\.rs$
