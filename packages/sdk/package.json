@@ -1,0 +1,18 @@
+{
+  "name": "@hyperion/sdk",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "TypeScript client for Hyperion: publish agent versions, gate on quality, send feedback, sign embed tokens.",
+  "license": "Apache-2.0",
+  "exports": {
+    ".": "./src/index.ts",
+    "./types": "./src/types/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p .",
+    "test": "bun test src"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.5"
+  }
+}

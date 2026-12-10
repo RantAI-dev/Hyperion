@@ -19,11 +19,19 @@
         "vite": "8.4.2",
       },
     },
+    "packages/sdk": {
+      "name": "@hyperion/sdk",
+      "version": "0.1.0",
+      "devDependencies": {
+        "@types/bun": "1.4.5",
+      },
+    },
     "web": {
       "name": "@hyperion/web",
       "dependencies": {
         "@fontsource-variable/atkinson-hyperlegible-mono": "5.3.1",
         "@fontsource-variable/atkinson-hyperlegible-next": "5.3.1",
+        "@hyperion/sdk": "workspace:*",
         "@tanstack/react-query": "5.108.7",
         "@tanstack/react-router": "1.171.0",
         "lucide-react": "1.89.0",
@@ -67,6 +75,8 @@
     "@fontsource-variable/atkinson-hyperlegible-next": ["@fontsource-variable/atkinson-hyperlegible-next@5.3.1", "", {}, "sha512-5WrRLGrLfPmNgLWayN2e5PF7VUk6UE9D1FhQ0QVWZJ4vvCyet5+4n0egqBYTtituEr6JGl/L3DUk2Rd11sl3uA=="],
 
     "@hyperion/embed": ["@hyperion/embed@workspace:packages/embed"],
+
+    "@hyperion/sdk": ["@hyperion/sdk@workspace:packages/sdk"],
 
     "@hyperion/web": ["@hyperion/web@workspace:web"],
 

@@ -161,22 +161,20 @@ export function Embedding({ orgId, projectId }: { orgId: string; projectId: stri
         title="Add it to your product"
         description="Sign on your server, render in your page. The token never carries more than the views and permissions you list."
       >
-        <pre className="code">{`// Server (Node): sign a token for the signed-in user of your product
-import { SignJWT } from "jose";
+        <pre className="code">{`// Server: sign a token for the signed-in user of your product
+import { signEmbedToken } from "@hyperion/sdk";
 
-const token = await new SignJWT({
+const token = await signEmbedToken({
+  secret: process.env.HYPERION_EMBED_SECRET,
+  keyId: "${kid}",
   org: "${orgId}",
   project: "${projectId}",
   target: agentId,            // or null for every agent in the project
   views: ["agent_quality", "run_diff", "trace"],
   permissions: ["read", "feedback"],
-})
-  .setProtectedHeader({ alg: "HS256", kid: "${kid}" })
-  .setIssuer("${kid}")
-  .setSubject(user.id)
-  .setIssuedAt()
-  .setExpirationTime("15m")
-  .sign(new TextEncoder().encode(process.env.HYPERION_EMBED_SECRET));`}</pre>
+  subject: user.id,
+  ttlSeconds: 900,
+});`}</pre>
         <pre className="code">{`<!-- Page -->
 <script type="module" src="${origin}/embed/hyperion.js"></script>
 <hyperion-agent-quality agent="support-bot" locale="id"></hyperion-agent-quality>

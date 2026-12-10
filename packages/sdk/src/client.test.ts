@@ -1,0 +1,90 @@
+import { describe, expect, test } from "bun:test";
+import { Hyperion } from "./client";
+import { otlpExporterConfig } from "./otel";
+import { fakeFetch } from "./testing";
+
+const client = (fetcher: typeof fetch, project: string | null = "p1") =>
+  new Hyperion({
+    baseUrl: "https://h.example",
+    apiKey: "hyp_sk_x",
+    fetch: fetcher,
+    ...(project ? { project } : {}),
+  });
+
+const run = (status: string) => ({ id: "r1", status });
+
+describe("Hyperion", () => {
+  test("publishVersion posts to the agent by key with an idempotency key", async () => {
+    const { calls, fetcher } = fakeFetch([
+      Response.json({ version: { version: 3 }, runs: [] }, { status: 201 }),
+    ]);
+    const result = await client(fetcher).targets.publishVersion("support bot", {
+      label: "kb 2026-12",
+    });
+    expect(result.version.version).toBe(3);
+    expect(calls[0]?.method).toBe("POST");
+    expect(calls[0]?.url).toBe("https://h.example/v1/projects/p1/targets/support%20bot/versions");
+    expect(calls[0]?.headers.get("Idempotency-Key")).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  test("project routes need a project", () => {
+    const { fetcher } = fakeFetch([]);
+    expect(() => client(fetcher, null).targets.get("x")).toThrow(TypeError);
+  });
+
+  test("paginate follows nextCursor until it is null", async () => {
+    const { calls, fetcher } = fakeFetch([
+      Response.json({ data: [{ id: "a" }], nextCursor: "c1" }),
+      Response.json({ data: [{ id: "b" }], nextCursor: null }),
+    ]);
+    const ids: string[] = [];
+    for await (const t of client(fetcher).targets.list()) ids.push(t.id);
+    expect(ids).toEqual(["a", "b"]);
+    expect(calls[1]?.url).toContain("cursor=c1");
+  });
+
+  test("runs.wait polls until the run is no longer queued or running", async () => {
+    const { calls, fetcher } = fakeFetch([
+      Response.json(run("queued")),
+      Response.json(run("running")),
+      Response.json(run("succeeded")),
+    ]);
+    const done = await client(fetcher).runs.wait("r1", { intervalMs: 1 });
+    expect(done.status).toBe("succeeded");
+    expect(calls).toHaveLength(3);
+  });
+
+  test("runs.wait gives up with run_not_finished", async () => {
+    const { fetcher } = fakeFetch([Response.json(run("running"))]);
+    const error = await client(fetcher)
+      .runs.wait("r1", { timeoutMs: 0, intervalMs: 5 })
+      .catch((e: unknown) => e);
+    expect((error as { code: string }).code).toBe("run_not_finished");
+  });
+
+  test("pushSource sends YAML to the suite's key", async () => {
+    const { calls, fetcher } = fakeFetch([Response.json({ suite: {}, isChanged: true })]);
+    await client(fetcher).suites.pushSource("support-bot", "key: support-bot\n", {
+      targetKey: "support-bot",
+    });
+    expect(calls[0]?.method).toBe("PUT");
+    expect(calls[0]?.url).toBe(
+      "https://h.example/v1/projects/p1/suites/by-key/support-bot/source?targetKey=support-bot",
+    );
+    expect(calls[0]?.headers.get("Content-Type")).toBe("application/yaml");
+    expect(calls[0]?.body).toBe("key: support-bot\n");
+  });
+
+  test("provisioning is not project-scoped", async () => {
+    const { calls, fetcher } = fakeFetch([Response.json({ id: "o" })]);
+    await client(fetcher, null).provisioning.upsertOrg("tenant-7", { name: "Tenant 7" });
+    expect(calls[0]?.url).toBe("https://h.example/v1/provisioning/orgs/tenant-7");
+  });
+
+  test("otlpExporterConfig points at the OTLP route with the key", () => {
+    expect(otlpExporterConfig({ baseUrl: "https://h.example/", apiKey: "hyp_sk_i" })).toEqual({
+      url: "https://h.example/otlp/v1/traces",
+      headers: { Authorization: "Bearer hyp_sk_i" },
+    });
+  });
+});

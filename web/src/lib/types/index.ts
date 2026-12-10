@@ -1,8 +1,2 @@
-// Wire types of the REST API (docs/api.md), one module per area. Field names match the server exactly.
-export type * from "./identity";
-export type * from "./operations";
-export type * from "./redteam";
-export type * from "./runs";
-export type * from "./suites";
-export type * from "./targets";
-export type * from "./traces";
+// The wire types live in the SDK so the web app, the SDK and its users share one definition.
+export type * from "@hyperion/sdk/types";

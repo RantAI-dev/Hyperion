@@ -1,0 +1,219 @@
+import { Http, type HttpOptions, HyperionError, sleep } from "./http";
+import type {
+  ComparisonReport,
+  Feedback,
+  GateResult,
+  Org,
+  Page,
+  Project,
+  Run,
+  Suite,
+  Target,
+  TargetVersion,
+  TraceDetail,
+  VersionQuality,
+} from "./types";
+
+export interface HyperionOptions
+  extends Partial<Pick<HttpOptions, "fetch" | "maxRetries" | "timeoutMs">> {
+  /** `hyp_sk_…`, from Settings → API keys. Defaults to `HYPERION_API_KEY`. */
+  apiKey?: string;
+  /** The Hyperion server, e.g. `https://hyperion.example.com`. Defaults to `HYPERION_URL`. */
+  baseUrl?: string;
+  /** Project id for project routes. Defaults to `HYPERION_PROJECT`. */
+  project?: string;
+}
+
+export interface PublishVersion {
+  label?: string;
+  model?: string;
+  promptRevisions?: Record<string, string>;
+  toolSet?: unknown;
+  kbSnapshotHash?: string;
+  changeKinds?: string[];
+  configOverride?: unknown;
+  metadata?: Record<string, unknown>;
+}
+
+export interface GateOutcome extends GateResult {
+  runId: string;
+  comparison: ComparisonReport | null;
+}
+
+const env = (name: string): string | undefined =>
+  typeof process !== "undefined" ? process.env?.[name] : undefined;
+
+/**
+ * Client for the Hyperion REST API (docs/api.md). Writes that a host platform repeats on retry —
+ * publishing a version, starting a run — take an idempotency key, generated when not given.
+ */
+export class Hyperion {
+  private readonly http: Http;
+  private readonly projectId: string | undefined;
+
+  constructor(options: HyperionOptions = {}) {
+    const baseUrl = options.baseUrl ?? env("HYPERION_URL");
+    if (!baseUrl) throw new TypeError("Hyperion: baseUrl (or HYPERION_URL) is required.");
+    const http: HttpOptions = {
+      baseUrl,
+      apiKey: options.apiKey ?? env("HYPERION_API_KEY") ?? "",
+      userAgent: "hyperion-sdk-ts/0.1.0",
+    };
+    if (options.fetch) http.fetch = options.fetch;
+    if (options.maxRetries !== undefined) http.maxRetries = options.maxRetries;
+    if (options.timeoutMs !== undefined) http.timeoutMs = options.timeoutMs;
+    this.http = new Http(http);
+    this.projectId = options.project ?? env("HYPERION_PROJECT");
+  }
+
+  private project(path: string): string {
+    if (!this.projectId) {
+      throw new TypeError("Hyperion: project (or HYPERION_PROJECT) is required for this call.");
+    }
+    return `/v1/projects/${encodeURIComponent(this.projectId)}${path}`;
+  }
+
+  /** Walks every page of a list. */
+  async *paginate<T>(path: string, query: Record<string, string | number | undefined> = {}) {
+    let cursor: string | null = null;
+    do {
+      const page: Page<T> = await this.http.request<Page<T>>("GET", this.project(path), {
+        query: { ...query, cursor: cursor ?? undefined },
+      });
+      yield* page.data;
+      cursor = page.nextCursor;
+    } while (cursor);
+  }
+
+  readonly targets = {
+    get: (idOrKey: string) =>
+      this.http.request<Target>("GET", this.project(`/targets/${seg(idOrKey)}`)),
+    list: () => this.paginate<Target>("/targets"),
+    /**
+     * Records a new version of an agent and queues a run for every suite whose triggers match
+     * (`publish` always matches). Call it from the host platform each time an agent is published.
+     */
+    publishVersion: (idOrKey: string, version: PublishVersion, idempotencyKey = randomKey()) =>
+      this.http.request<{ version: TargetVersion; runs: Run[] }>(
+        "POST",
+        this.project(`/targets/${seg(idOrKey)}/versions`),
+        { body: version, idempotencyKey },
+      ),
+    quality: (idOrKey: string, limit = 20) =>
+      this.http
+        .request<{ data: VersionQuality[] }>(
+          "GET",
+          this.project(`/targets/${seg(idOrKey)}/quality`),
+          {
+            query: { limit },
+          },
+        )
+        .then((r) => r.data),
+  };
+
+  readonly runs = {
+    get: (runId: string) => this.http.request<Run>("GET", this.project(`/runs/${seg(runId)}`)),
+    start: (
+      body: {
+        suiteId: string;
+        targetId: string;
+        targetVersionId?: string;
+        trials?: number;
+        budgetMicroUsd?: number;
+      },
+      idempotencyKey = randomKey(),
+    ) => this.http.request<Run>("POST", this.project("/runs"), { body, idempotencyKey }),
+    cancel: (runId: string) =>
+      this.http.request<Run>("POST", this.project(`/runs/${seg(runId)}/cancel`)),
+    /** Polls until the run finishes, or throws `run_not_finished` after `timeoutMs`. */
+    wait: async (
+      runId: string,
+      { timeoutMs = 600_000, intervalMs = 2_000, signal }: WaitOptions = {},
+    ) => {
+      const deadline = Date.now() + timeoutMs;
+      for (;;) {
+        const run = await this.http.request<Run>(
+          "GET",
+          this.project(`/runs/${seg(runId)}`),
+          signal ? { signal } : {},
+        );
+        if (run.status !== "queued" && run.status !== "running") return run;
+        if (Date.now() + intervalMs > deadline) {
+          throw new HyperionError(
+            409,
+            "run_not_finished",
+            "The run did not finish in time.",
+            null,
+            { runId },
+          );
+        }
+        await sleep(intervalMs, signal);
+      }
+    },
+  };
+
+  /**
+   * Evaluates the quality gate. With `waitSeconds`, the server waits for the run to finish first;
+   * use it in CI right after `publishVersion`.
+   */
+  gate(
+    body:
+      | { runId: string }
+      | { suiteId: string; targetId: string; targetVersionId?: string; waitSeconds?: number },
+  ) {
+    return this.http.request<GateOutcome>("POST", this.project("/gate"), { body });
+  }
+
+  readonly suites = {
+    list: () => this.paginate<Suite>("/suites"),
+    /**
+     * Pushes a suite file (YAML or JSON) as the source of truth for suite `key`. Safe to call on every
+     * CI build: an unchanged file is a no-op.
+     */
+    pushSource: (
+      key: string,
+      source: string,
+      where: { level?: "org" | "agent"; targetKey?: string; parentKey?: string } = {},
+    ) =>
+      this.http.request<{ suite: Suite; isChanged: boolean }>(
+        "PUT",
+        this.project(`/suites/by-key/${seg(key)}/source`),
+        { text: source, contentType: "application/yaml", query: where },
+      ),
+  };
+
+  readonly traces = {
+    get: (traceId: string) =>
+      this.http.request<TraceDetail>("GET", this.project(`/traces/${seg(traceId)}`)),
+  };
+
+  readonly feedback = {
+    /** A user's thumbs up (1) or down (-1) on one traced answer. */
+    create: (body: { traceId: string; value: 1 | -1; comment?: string; externalUserId?: string }) =>
+      this.http.request<Feedback>("POST", this.project("/feedback"), { body }),
+  };
+
+  /** Host-platform provisioning with an org-level key: one Hyperion org and project per tenant. */
+  readonly provisioning = {
+    upsertOrg: (externalId: string, body: { name: string; slug?: string }) =>
+      this.http.request<Org>("PUT", `/v1/provisioning/orgs/${seg(externalId)}`, { body }),
+    upsertProject: (orgExternalId: string, projectExternalId: string, body: { name: string }) =>
+      this.http.request<Project>(
+        "PUT",
+        `/v1/provisioning/orgs/${seg(orgExternalId)}/projects/${seg(projectExternalId)}`,
+        { body },
+      ),
+  };
+}
+
+export interface WaitOptions {
+  timeoutMs?: number;
+  intervalMs?: number;
+  signal?: AbortSignal;
+}
+
+const seg = (value: string) => encodeURIComponent(value);
+
+function randomKey(): string {
+  return globalThis.crypto.randomUUID();
+}
