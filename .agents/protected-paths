@@ -13,6 +13,7 @@
 # ^migrations/
 # (^|/)(biome\.json|tsconfig[^/]*\.json|clippy\.toml|ruff\.toml)$
 ^migrations/0001_init\.sql$
+^migrations/0002_tenant_integrity\.sql$
 ^rust/Cargo\.toml$
 ^rust/Cargo\.lock$
 ^rust/crates/hyperion-api/src/error_codes\.rs$
