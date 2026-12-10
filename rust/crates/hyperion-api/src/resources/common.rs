@@ -168,21 +168,37 @@ pub async fn unique_org_slug(conn: &mut PgConnection, base: &str) -> ApiResult<S
     Ok(format!("{base}-{}", Uuid::now_v7().simple()))
 }
 
-/// Words that mark a key as carrying a credential. A key is normalised (lower case, `_` and `-`
-/// removed) before the test, so `x-api-key`, `apiKey` and `APIKEY` all match.
-const SECRET_WORDS: [&str; 12] = [
-    "apikey",
-    "secret",
-    "secretkey",
+/// A name is split into segments at camelCase, `_`, `-` and spaces, then lower-cased. Any one
+/// segment, or any run of up to three adjacent segments joined, that equals one of these names is
+/// a credential: `apiKeyValue` → `api`+`key`+`value` is `apikey`; `AuthorizationHeader` →
+/// `authorization`+`header` starts with a word. `tokens` (plural), `tokenizer`, `input`, `budget`
+/// and `max` are not here, so a target's usage mappings stay storable.
+const CREDENTIAL_NAMES: [&str; 18] = [
     "token",
+    "secret",
     "password",
     "passwd",
     "authorization",
     "bearer",
     "credential",
+    "apikey",
+    "accesstoken",
+    "refreshtoken",
+    "authtoken",
+    "clientsecret",
+    "secretkey",
     "privatekey",
     "accesskey",
     "accesskeyid",
+    "apikeyid",
+    "authtokenid",
+];
+
+/// Segments that turn a credential word into a quantity when they are all that follows it:
+/// `tokenBudget` and `tokenCount` name a limit, `tokenValue` names the secret itself.
+const MEASUREMENT_WORDS: [&str; 15] = [
+    "budget", "limit", "count", "max", "min", "size", "cap", "quota", "price", "cost", "options",
+    "input", "output", "window", "usage",
 ];
 
 /// A key that is, or ends with, one of these names, with a `SCREAMING_SNAKE_CASE` value, is a
@@ -277,13 +293,60 @@ fn normalise(key: &str) -> String {
         .collect()
 }
 
-/// A credential is a key whose normalised name is, or ends with, a credential word: `apiToken`,
-/// `x-api-key`, `clientSecret`, `Authorization`. A key that merely contains one names a setting —
-/// `response.tokensInput`, `tokenBudget`, `maxTokens` — and is not a credential, so a target can
-/// map its usage counts.
+/// A credential is a key whose name, read as segments, is or contains a credential name:
+/// `apiToken`, `x-api-key`, `clientSecretValue`, `token_value`, `tokenForAgent` and
+/// `AuthorizationHeader` all qualify. A name that merely mentions a count — `tokensInput`,
+/// `maxTokens`, `tokenBudget`, `tokenizerOptions` — does not, so a target can map its usage.
 fn is_credential_key(key: &str) -> bool {
-    let normalised = normalise(key);
-    SECRET_WORDS.iter().any(|word| normalised.ends_with(*word))
+    let segments = segments(key);
+    for start in 0..segments.len() {
+        let mut joined = String::new();
+        for (offset, segment) in segments.iter().skip(start).take(3).enumerate() {
+            joined.push_str(segment);
+            if !CREDENTIAL_NAMES.contains(&joined.as_str()) {
+                continue;
+            }
+            // `tokenBudget` is a quantity, `tokenValue` is the secret: only a following qualifier
+            // that is purely a measurement word exempts the name.
+            let followers = segments.get(start + offset + 1..).unwrap_or_default();
+            let is_quantity = !followers.is_empty()
+                && followers
+                    .iter()
+                    .all(|segment| MEASUREMENT_WORDS.contains(&segment.as_str()));
+            if !is_quantity {
+                return true;
+            }
+        }
+    }
+    // A run of capitals that never changes case, such as `APIKEY`, stays one segment and is caught
+    // above; this also covers a name that is all one word after normalisation.
+    CREDENTIAL_NAMES.contains(&normalise(key).as_str())
+}
+
+/// The lower-cased words of a key, split at camelCase, digits and any non-alphanumeric character.
+fn segments(key: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let mut previous_was_lower = false;
+    for character in key.chars() {
+        if character.is_ascii_alphanumeric() {
+            if character.is_ascii_uppercase() && previous_was_lower && !current.is_empty() {
+                out.push(current);
+                current = String::new();
+            }
+            previous_was_lower = character.is_ascii_lowercase();
+            current.push(character.to_ascii_lowercase());
+        } else {
+            if !current.is_empty() {
+                out.push(std::mem::take(&mut current));
+            }
+            previous_was_lower = false;
+        }
+    }
+    if !current.is_empty() {
+        out.push(current);
+    }
+    out
 }
 
 /// A reference is `…Secret`, `…SecretName` or `…Env` bound to `SCREAMING_SNAKE_CASE`.
@@ -449,7 +512,7 @@ mod tests {
     }
 
     #[test]
-    fn a_mapping_key_that_contains_a_credential_word_is_not_a_credential() {
+    fn a_mapping_key_that_mentions_a_count_is_not_a_credential() {
         // A key that names a usage count or a budget is a mapping, not a secret.
         for key in [
             "tokensInput",
@@ -459,6 +522,7 @@ mod tests {
             "prompt_tokens",
             "maxTokens",
             "tokenBudget",
+            "tokenizerOptions",
         ] {
             let config = serde_json::json!({"response": {key: "/usage/prompt_tokens"}});
             assert!(check_no_secrets(&config).is_ok(), "{key} was refused");
@@ -479,6 +543,12 @@ mod tests {
             ("clientSecret", "plain-text"),
             ("secretKey", "hunter2"),
             ("accessKeyId", "abc123"),
+            ("apiKeyValue", "plain-text"),
+            ("clientSecretValue", "plain-text"),
+            ("tokenValue", "abc"),
+            ("token_value", "abc"),
+            ("tokenForAgent", "abc"),
+            ("AuthorizationHeader", "abc"),
             ("password", "hunter2"),
             ("bearerToken", "abc"),
             ("privateKey", "abc"),
