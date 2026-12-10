@@ -1,0 +1,128 @@
+# Hyperion Python SDK
+
+Python client for Hyperion: publish agent versions, gate on quality, send feedback, sign embed tokens.
+
+Also available as [hyperion-sdk](https://pypi.org/project/hyperion-sdk/).
+
+## Install
+
+```bash
+pip install hyperion-sdk
+# with OpenTelemetry
+pip install hyperion-sdk[otel]
+```
+
+Distribution is `hyperion-sdk`, import is `hyperion`.
+
+## Quick start
+
+```python
+from hyperion import Hyperion
+
+client = Hyperion(
+    base_url="https://hyperion.example.com",
+    api_key="hyp_sk_...",
+    project="proj_...",
+)
+
+# publish a new version of an agent (idempotency key auto-generated)
+result = client.targets.publish_version("support-bot", label="kb 2026-12")
+print(result["version"]["version"])
+
+# gate in CI
+gate = client.gate({"runId": result["runs"][0]["id"], "waitSeconds": 25})
+if not gate["isPassed"]:
+    raise SystemExit(f"gate failed: {gate['reasons']}")
+```
+
+Environment variables: `HYPERION_URL`, `HYPERION_API_KEY`, `HYPERION_PROJECT`.
+
+## CI gate example
+
+```python
+import os
+from hyperion import Hyperion
+
+client = Hyperion()  # reads HYPERION_URL etc. from env
+
+res = client.targets.publish_version("support-bot", label=os.environ.get("GITHUB_SHA", "ci"))
+run_id = res["runs"][0]["id"] if res["runs"] else client.runs.start(suite_id="...", target_id="...", trigger="ci")["id"]
+run = client.runs.wait(run_id, timeout_ms=600_000, interval_ms=2_000)
+if run["status"] != "succeeded":
+    raise SystemExit("run failed")
+
+gate = client.gate({"runId": run_id, "waitSeconds": 25})
+if not gate["isPassed"]:
+    print(gate["reasons"])
+    raise SystemExit(1)
+```
+
+## FastAPI guard example
+
+```python
+from hyperion import Hyperion
+from fastapi import FastAPI
+
+hyperion = Hyperion()
+
+@app.post("/chat")
+def chat(message: str):
+    decision = hyperion.guard("support-input", message)
+    if decision["decision"] == "block":
+        return {"blocked": True}
+    # call your model with decision["text"] (already redacted)
+    ...
+```
+
+## Feedback
+
+```python
+client.feedback.create(trace_id="trace_123", value=1, comment="nice")
+```
+
+## Embed token signing
+
+```python
+from hyperion import sign_embed_token
+
+token = sign_embed_token(
+    secret="...",
+    key_id="ek_...",
+    org="org_...",
+    project="proj_...",
+    subject="user_123",
+    views=["agent_quality"],
+    ttl_seconds=900,
+)
+```
+
+Uses HS256 JWT, stdlib only (`hmac`, `hashlib`, `base64`, `json`). Limits 60–3600 seconds.
+
+## Tracing setup (GenAI conventions)
+
+```bash
+pip install hyperion-sdk[otel]
+```
+
+```python
+from hyperion.otel import configure_tracing, HyperionAttributes
+from opentelemetry import trace
+
+configure_tracing(base_url="https://hyperion.example.com", api_key="hyp_sk_...", service_name="support-bot")
+tracer = trace.get_tracer(__name__)
+with tracer.start_as_current_span("agent-turn") as span:
+    span.set_attribute(HyperionAttributes.target_key, "support-bot")
+    ...
+```
+
+Importing `hyperion` does not import OpenTelemetry; the extra raises `ImportError` naming `hyperion-sdk[otel]` when missing.
+
+## API reference
+
+- `Hyperion` (sync, `httpx.Client`) and `AsyncHyperion` (`httpx.AsyncClient`):
+  - `targets.get/list/publish_version/quality`
+  - `runs.get/start/cancel/wait`
+  - `gate`, `suites.list/push_source`, `traces.get`, `feedback.create`, `guard`, `provisioning`
+- `paginate` iterator over `{data, nextCursor}`
+- `sign_embed_token(...)`
+- `hyperion.testing.fake_transport`

@@ -318,3 +318,8 @@ Server rules for embed-token requests:
 body `{id, type, occurredAt, tenantId, data}` with `X-Hyperion-Signature: t=<unix>,v1=<hex HMAC-SHA256 of "t.body">`.
 `run.completed` is sent for every terminal run — `succeeded`, `failed` or `cancelled` — with `data.status`.
 One delivery attempt per retry carries the event's original `occurredAt`; it is fixed when the event is emitted.
+
+## SDKs
+
+- TypeScript: `packages/sdk` (`@hyperion/sdk`, `bun test src`).
+- Python: `packages/python` (`hyperion-sdk`, import `hyperion`, `packages/python/check.sh`). Same surface in Python idiom: `Hyperion`/`AsyncHyperion`, `sign_embed_token`, `hyperion.otel`, `hyperion.testing`. See `packages/python/README.md`.
