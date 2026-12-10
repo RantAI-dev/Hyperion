@@ -721,6 +721,26 @@ async fn a_trace_becomes_a_case_and_negative_feedback_is_queued() {
     assert_eq!(queue_count, 1);
     assert_eq!(origin["reason"], "feedback");
 
+    // The queue the thumbs-down created asks the default review questions.
+    let mut tx = setup.app.tenant(&setup.org_id).await;
+    let (name, description, rubric): (String, String, Value) = sqlx::query_as(
+        "select name, description, rubric from annotation_queues
+         where org_id = $1 and project_id = $2",
+    )
+    .bind(Uuid::parse_str(&setup.org_id).unwrap())
+    .bind(Uuid::parse_str(&setup.project_id).unwrap())
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(name, "Production review");
+    assert_eq!(
+        description,
+        "Answers users marked as unhelpful, and samples flagged by online evaluators."
+    );
+    assert_eq!(rubric.as_array().unwrap().len(), 3, "{rubric}");
+    assert_eq!(rubric[2]["key"], "failure");
+
     let with_feedback = setup
         .app
         .get(

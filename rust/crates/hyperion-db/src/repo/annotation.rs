@@ -13,6 +13,29 @@ use crate::page::{Cursor, Page, PageRequest, build};
 /// How long a reviewer holds an item before another may take it.
 pub const CLAIM_MINUTES: i32 = 15;
 
+/// The queue a production signal creates on demand, and the name it gets.
+pub const DEFAULT_QUEUE_NAME: &str = "Production review";
+
+/// What that queue is for, in one sentence.
+pub const DEFAULT_QUEUE_DESCRIPTION: &str =
+    "Answers users marked as unhelpful, and samples flagged by online evaluators.";
+
+/// The review questions a queue starts with: the same three the web app offers, so a queue made
+/// by a thumbs-down asks a reviewer the same thing as one made by hand.
+#[must_use]
+pub fn default_rubric() -> Value {
+    serde_json::json!([
+        {"key": "correct", "label": "The answer is correct", "kind": "binary"},
+        {"key": "helpful", "label": "How helpful is it", "kind": "scale"},
+        {
+            "key": "failure",
+            "label": "What went wrong",
+            "kind": "categorical",
+            "options": ["Wrong facts", "Ignored policy", "Wrong tool", "Tone", "Language", "Other"]
+        }
+    ])
+}
+
 /// What a new queue needs.
 pub struct NewQueue<'a> {
     pub org_id: Uuid,
@@ -308,9 +331,9 @@ pub async fn skip_claimed(
     Ok(result.rows_affected() > 0)
 }
 
-/// The project's default queue, created on demand. A queue named `Default` wins when it exists;
-/// otherwise the oldest queue is the default, so a project that renamed its only queue still gets
-/// its feedback items somewhere a person will look.
+/// The project's default queue, created on demand. A queue named `Production review` wins when it
+/// exists, as does a legacy queue named `Default`; otherwise the oldest queue is the default, so a
+/// project that renamed its only queue still gets its feedback items somewhere a person will look.
 ///
 /// # Errors
 /// A driver error.
@@ -322,7 +345,7 @@ pub async fn default_queue(
     let existing = sqlx::query_scalar::<_, Uuid>(
         "select id from annotation_queues
          where org_id = $1 and project_id = $2
-         order by (name = 'Default') desc, created_at, id
+         order by (name in ('Production review', 'Default')) desc, created_at, id
          limit 1",
     )
     .bind(org_id)
@@ -332,14 +355,18 @@ pub async fn default_queue(
     if let Some(id) = existing {
         return Ok(id);
     }
+    let rubric = default_rubric();
     let id = sqlx::query_scalar::<_, Uuid>(
-        "insert into annotation_queues (id, org_id, project_id, name, description)
-         values ($1, $2, $3, 'Default', 'Feedback and low-scoring traces that need a human label.')
+        "insert into annotation_queues (id, org_id, project_id, name, description, rubric)
+         values ($1, $2, $3, $4, $5, $6)
          returning id",
     )
     .bind(Uuid::now_v7())
     .bind(org_id)
     .bind(project_id)
+    .bind(DEFAULT_QUEUE_NAME)
+    .bind(DEFAULT_QUEUE_DESCRIPTION)
+    .bind(&rubric)
     .fetch_one(&mut *conn)
     .await?;
     Ok(id)

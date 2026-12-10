@@ -88,6 +88,45 @@ async fn seed_item(app: &TestApp, org: &str, queue_id: &str, trace_id: &str) {
 }
 
 #[tokio::test]
+async fn a_queue_without_a_rubric_gets_the_default_one() {
+    let app = TestApp::new().await;
+    let (cookie, signup) = app.signup("owner@example.com", "Acme").await;
+    let org = common::id_of(&signup, "/org/id");
+    let project = app.create_project(&cookie, &org, "Support").await;
+
+    let created = app
+        .post(
+            &format!("/v1/projects/{project}/annotation-queues"),
+            json!({"name": "Review"}),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let rubric = &created.json()["rubric"];
+    assert_eq!(rubric.as_array().unwrap().len(), 3, "{}", created.body);
+    assert_eq!(rubric[0]["key"], "correct");
+    assert_eq!(rubric[0]["label"], "The answer is correct");
+    assert_eq!(rubric[0]["kind"], "binary");
+    assert_eq!(rubric[1]["key"], "helpful");
+    assert_eq!(rubric[1]["kind"], "scale");
+    assert_eq!(rubric[2]["key"], "failure");
+    assert_eq!(rubric[2]["kind"], "categorical");
+    assert_eq!(
+        rubric[2]["options"],
+        json!([
+            "Wrong facts",
+            "Ignored policy",
+            "Wrong tool",
+            "Tone",
+            "Language",
+            "Other"
+        ])
+    );
+
+    app.shutdown().await;
+}
+
+#[tokio::test]
 async fn claim_label_skip_and_empty_queue() {
     let app = TestApp::new().await;
     let (cookie, signup) = app.signup("owner@example.com", "Acme").await;
