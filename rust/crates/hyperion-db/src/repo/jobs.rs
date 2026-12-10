@@ -129,7 +129,8 @@ pub async fn fail(
            status = case when $4 and attempts < max_attempts then 'queued' else 'failed' end,
            run_after = case when $4 and attempts < max_attempts
                             then now() + make_interval(
-                              secs => (10 * power(2, greatest(attempts - 1, 0)))::double precision)
+                              secs => ((10 * power(2, greatest(attempts - 1, 0)))::double precision
+                                       * (0.8 + random() * 0.4)))
                             else run_after end,
            locked_at = null, locked_by = null, last_error = $5
          where org_id = $1 and id = $2 and status = 'running' and locked_by = $3",
@@ -185,6 +186,26 @@ pub async fn cancel_for_run(
     .execute(&mut *conn)
     .await?;
     Ok(result.rows_affected())
+}
+
+/// Returns a running job to the queue without counting it as a failure. A worker uses it on
+/// shutdown after it could not finish the handler in time. False means the lease was already lost.
+///
+/// # Errors
+/// A driver error.
+pub async fn release(db: &Db, org_id: Uuid, id: Uuid, worker: &str) -> Result<bool, DbError> {
+    let mut tx = db.tenant(org_id).await?;
+    let result = sqlx::query(
+        "update jobs set status = 'queued', locked_at = null, locked_by = null, run_after = now()
+         where org_id = $1 and id = $2 and status = 'running' and locked_by = $3",
+    )
+    .bind(org_id)
+    .bind(id)
+    .bind(worker)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(result.rows_affected() > 0)
 }
 
 /// Returns jobs whose worker stopped responding to the queue, or fails them once they are out of

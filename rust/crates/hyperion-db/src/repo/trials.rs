@@ -77,6 +77,65 @@ pub async fn insert(conn: &mut PgConnection, trial: NewTrial<'_>) -> Result<Tria
     Ok(row)
 }
 
+/// Inserts a trial and its scores unless that (run, case, index) already exists. The second value
+/// is `None` on a duplicate, so a retried job does not write the scores twice either.
+///
+/// # Errors
+/// A driver error.
+pub async fn insert_or_ignore(
+    conn: &mut PgConnection,
+    trial: NewTrial<'_>,
+) -> Result<Option<Trial>, DbError> {
+    let row = sqlx::query_as::<_, Trial>(
+        "insert into trials
+           (id, org_id, project_id, run_id, case_key, index, output, is_passed, error,
+            latency_ms, cost_micro_usd, judge_cost_micro_usd, trace_id)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+         on conflict (run_id, case_key, index) do nothing
+         returning *",
+    )
+    .bind(Uuid::now_v7())
+    .bind(trial.org_id)
+    .bind(trial.project_id)
+    .bind(trial.run_id)
+    .bind(trial.case_key)
+    .bind(i32::try_from(trial.index).unwrap_or(i32::MAX))
+    .bind(trial.output.map(Json))
+    .bind(trial.is_passed)
+    .bind(trial.error)
+    .bind(trial.latency_ms)
+    .bind(trial.cost_micro_usd)
+    .bind(trial.judge_cost_micro_usd)
+    .bind(trial.trace_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some(row) = row else { return Ok(None) };
+
+    for score in trial.scores {
+        scores::insert(
+            &mut *conn,
+            &scores::NewScore {
+                org_id: trial.org_id,
+                project_id: trial.project_id,
+                run_id: Some(trial.run_id),
+                trial_id: Some(row.id),
+                trace_id: None,
+                span_id: None,
+                metric: &score.metric,
+                value: score.value,
+                is_passed: score.is_passed,
+                source: score.source,
+                reason: score.reason.as_deref(),
+                judge_id: None,
+                user_id: None,
+                online_evaluator_id: None,
+            },
+        )
+        .await?;
+    }
+    Ok(Some(row))
+}
+
 /// A run's trials, ordered by case and repetition.
 ///
 /// # Errors

@@ -106,6 +106,20 @@ pub async fn update(
     Ok(project)
 }
 
+/// Every project of the org, for scheduled work that must touch each one.
+///
+/// # Errors
+/// A driver error.
+pub async fn all(conn: &mut PgConnection, org_id: Uuid) -> Result<Vec<Project>, DbError> {
+    let projects = sqlx::query_as::<_, Project>(
+        "select * from projects where org_id = $1 order by created_at, id",
+    )
+    .bind(org_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(projects)
+}
+
 /// Finds a project by its slug within the org.
 ///
 /// # Errors
