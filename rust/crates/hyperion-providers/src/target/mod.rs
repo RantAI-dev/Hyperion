@@ -60,6 +60,18 @@ pub enum TargetConfig {
     Anthropic(AnthropicConfig),
 }
 
+impl TargetConfig {
+    /// The address this target calls, for an audit line or an egress check.
+    #[must_use]
+    pub fn url(&self) -> &str {
+        match self {
+            Self::Http(config) => &config.url,
+            Self::Openai(config) => &config.base_url,
+            Self::Anthropic(config) => &config.base_url,
+        }
+    }
+}
+
 /// Builds a target from config. All secrets referenced by the config's
 /// templates are resolved up front; a missing secret fails here.
 pub fn build_target(

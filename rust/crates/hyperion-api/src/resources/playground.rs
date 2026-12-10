@@ -1,7 +1,8 @@
 //! The playground: one target call against the project's target or an ad-hoc config, and a replay
-//! of a production trace. Neither stores anything. Secrets are resolved on the server and an
-//! upstream failure never carries the upstream body back to the caller.
-use std::collections::BTreeMap;
+//! of a production trace. Neither stores the answer. An ad-hoc config is an admin's tool because it
+//! can point anywhere; secrets are resolved on the server, only the ones the config references, and
+//! an upstream failure never carries the upstream body back to the caller.
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use axum::extract::State;
@@ -10,9 +11,9 @@ use axum::{Json, Router};
 use hyperion_core::{Message, Role, TargetOutput};
 use hyperion_db::models::target::Target;
 use hyperion_db::repo::{secrets, target_versions, targets, traces};
-use hyperion_providers::template::MapSecrets;
+use hyperion_providers::template::scan_secret_names_in_value;
 use hyperion_providers::{
-    EgressPolicy, PriceTable, ProviderError, TargetConfig, TargetRequest, build_client,
+    EgressPolicy, MapSecrets, PriceTable, ProviderError, TargetConfig, TargetRequest, build_client,
     build_target,
 };
 use serde::Deserialize;
@@ -23,10 +24,15 @@ use crate::access::{Need, ProjectAccess};
 use crate::error::{ApiResult, AppError};
 use crate::error_codes::ErrorCode;
 use crate::extract::{JsonBody, PathParams};
+use crate::resources::common::{self, check_no_secrets};
 use crate::state::AppState;
 
-/// The playground call's own budget; the target adapter enforces it.
-const TARGET_TIMEOUT_MS: u64 = 60_000;
+/// The target call's own bound. The server cuts a request at 30 s, so the adapter must give up
+/// first: a call cut off by the server would still be running upstream, and still billing.
+const TARGET_TIMEOUT_MS: u64 = 25_000;
+
+/// How a playground call names its target in the audit log.
+const AD_HOC: &str = "ad hoc";
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -65,13 +71,27 @@ struct TracePath {
     trace_id: String,
 }
 
+/// A target config plus the secrets it names, ready to build.
+#[derive(Debug)]
+struct Prepared {
+    config: TargetConfig,
+    secret_names: BTreeSet<String>,
+}
+
+impl Prepared {
+    fn url(&self) -> &str {
+        self.config.url()
+    }
+}
+
 async fn run_playground(
     State(state): State<AppState>,
     access: ProjectAccess,
     JsonBody(request): JsonBody<PlaygroundRequest>,
 ) -> ApiResult<Json<TargetOutput>> {
     access.require(Need::Write)?;
-    let config = match (request.target_id, request.target_config) {
+    limit(&state, &access)?;
+    let (prepared, target_label) = match (request.target_id, request.target_config) {
         (Some(_), Some(_)) => {
             return Err(AppError::field(
                 "targetId",
@@ -91,15 +111,27 @@ async fn run_playground(
                 .filter(|target| target.project_id == access.project_id)
                 .ok_or_else(AppError::not_found)?;
             access.require_target(target.id)?;
-            let config = config_of(&target)?;
+            let prepared = config_of(&target)?;
             tx.commit().await?;
-            config
+            (prepared, target.id.to_string())
         }
-        (None, Some(value)) => parse_config(value)?,
+        (None, Some(value)) => {
+            // An ad-hoc config can send the project's secrets to any address: an admin's call.
+            access.require(Need::Admin)?;
+            (prepare(value)?, AD_HOC.to_owned())
+        }
     };
+    audit_run(
+        &state,
+        &access,
+        "playground.called",
+        &target_label,
+        prepared.url(),
+    )
+    .await?;
     let messages = request.messages.unwrap_or_default();
     let vars = request.vars.unwrap_or_default();
-    let output = call_target(&state, &access, config, messages, vars).await?;
+    let output = call_target(&state, &access, prepared, messages, vars).await?;
     Ok(Json(output))
 }
 
@@ -110,6 +142,7 @@ async fn replay_trace(
     JsonBody(request): JsonBody<ReplayRequest>,
 ) -> ApiResult<Json<TargetOutput>> {
     access.require(Need::Write)?;
+    limit(&state, &access)?;
     let mut tx = state.db().tenant(access.org_id).await?;
     let trace =
         traces::input_by_trace_id(&mut tx, access.org_id, access.project_id, &path.trace_id)
@@ -123,24 +156,67 @@ async fn replay_trace(
         .filter(|target| target.project_id == access.project_id)
         .ok_or_else(AppError::not_found)?;
     access.require_target(target.id)?;
-    let config = config_for_version(&target, &version)?;
+    let prepared = config_for_version(&target, &version)?;
     tx.commit().await?;
 
+    audit_run(
+        &state,
+        &access,
+        "playground.replayed",
+        &target.id.to_string(),
+        prepared.url(),
+    )
+    .await?;
     let messages = trace.input.map_or_else(Vec::new, |input| {
         vec![Message {
             role: Role::User,
             content: input,
         }]
     });
-    let output = call_target(&state, &access, config, messages, BTreeMap::new()).await?;
+    let output = call_target(&state, &access, prepared, messages, BTreeMap::new()).await?;
     Ok(Json(output))
+}
+
+/// The per-project call budget. Refused before any database work, so a loop costs almost nothing.
+fn limit(state: &AppState, access: &ProjectAccess) -> ApiResult<()> {
+    state
+        .playground()
+        .check(access.project_id)
+        .map_err(rate_limited)
+}
+
+fn rate_limited(wait_seconds: u64) -> AppError {
+    AppError::new(ErrorCode::RateLimited)
+        .retry_after(wait_seconds)
+        .message("The playground allows 60 calls per project per minute.")
+}
+
+/// One audit line per call: who, which target, and the host. Never the request or the answer.
+async fn audit_run(
+    state: &AppState,
+    access: &ProjectAccess,
+    action: &str,
+    target: &str,
+    url: &str,
+) -> ApiResult<()> {
+    common::audit(
+        state,
+        access.org_id,
+        Some(access.project_id),
+        &access.caller,
+        action,
+        "playground",
+        None,
+        &serde_json::json!({"target": target, "host": host_of(url)}),
+    )
+    .await
 }
 
 /// Builds the target, calls it once, and maps a provider failure without exposing its text.
 async fn call_target(
     state: &AppState,
     access: &ProjectAccess,
-    config: TargetConfig,
+    prepared: Prepared,
     messages: Vec<Message>,
     vars: BTreeMap<String, Value>,
 ) -> ApiResult<TargetOutput> {
@@ -152,10 +228,10 @@ async fn call_target(
         tracing::error!(error = %error, "building the playground HTTP client failed");
         AppError::internal()
     })?;
-    let secrets = project_secrets(state, access).await?;
+    let secret_values = project_secrets(state, access, &prepared.secret_names).await?;
     let target = build_target(
-        &config,
-        &MapSecrets(secrets),
+        &prepared.config,
+        &MapSecrets(secret_values),
         client,
         policy,
         Arc::new(PriceTable::builtin()),
@@ -174,28 +250,32 @@ async fn call_target(
         .map_err(|error| provider_error(&error))
 }
 
-/// All decrypted project secrets, so a config's `{{ secrets.NAME }}` references resolve.
+/// The decrypted values of the secrets this config names, and no others.
 async fn project_secrets(
     state: &AppState,
     access: &ProjectAccess,
+    names: &BTreeSet<String>,
 ) -> ApiResult<BTreeMap<String, String>> {
+    if names.is_empty() {
+        return Ok(BTreeMap::new());
+    }
     let mut tx = state.db().tenant(access.org_id).await?;
-    let rows = secrets::list(&mut tx, access.org_id, access.project_id).await?;
     let mut values = BTreeMap::new();
-    for row in rows {
+    for name in names {
         let Some(ciphertext) =
-            secrets::get_ciphertext(&mut tx, access.org_id, access.project_id, &row.name).await?
+            secrets::get_ciphertext(&mut tx, access.org_id, access.project_id, name).await?
         else {
+            // `build_target` reports the missing secret by name, as target creation does.
             continue;
         };
         match state.cipher().decrypt(&ciphertext) {
             Ok(bytes) => {
                 if let Ok(text) = String::from_utf8(bytes) {
-                    values.insert(row.name, text);
+                    values.insert(name.clone(), text);
                 }
             }
             Err(error) => {
-                tracing::warn!(error = %error, secret = %row.name, "a project secret could not be decrypted");
+                tracing::warn!(error = %error, secret = %name, "a project secret could not be decrypted");
             }
         }
     }
@@ -224,16 +304,24 @@ fn provider_error(error: &ProviderError) -> AppError {
     }
 }
 
-fn parse_config(value: Value) -> ApiResult<TargetConfig> {
-    serde_json::from_value(value).map_err(|_| {
+/// A target config from the request, with the secrets it references collected.
+fn prepare(value: Value) -> ApiResult<Prepared> {
+    check_no_secrets(&value)?;
+    let mut secret_names = BTreeSet::new();
+    scan_secret_names_in_value(&value, &mut secret_names);
+    let config = serde_json::from_value(value).map_err(|_| {
         AppError::field(
             "targetConfig",
             "Send a kind and the config its adapter needs.",
         )
+    })?;
+    Ok(Prepared {
+        config,
+        secret_names,
     })
 }
 
-fn config_of(target: &Target) -> ApiResult<TargetConfig> {
+fn config_of(target: &Target) -> ApiResult<Prepared> {
     let mut value = target.config.clone();
     let Some(map) = value.as_object_mut() else {
         return Err(AppError::field(
@@ -242,13 +330,13 @@ fn config_of(target: &Target) -> ApiResult<TargetConfig> {
         ));
     };
     map.insert("kind".to_owned(), Value::String(target.kind.clone()));
-    parse_config(value)
+    prepare(value)
 }
 
 fn config_for_version(
     target: &Target,
     version: &hyperion_db::models::target::TargetVersion,
-) -> ApiResult<TargetConfig> {
+) -> ApiResult<Prepared> {
     let mut value = target.config.clone();
     let Some(map) = value.as_object_mut() else {
         return Err(AppError::field(
@@ -265,5 +353,87 @@ fn config_for_version(
         map.insert("model".to_owned(), Value::String(model.clone()));
     }
     map.insert("kind".to_owned(), Value::String(target.kind.clone()));
-    parse_config(value)
+    prepare(value)
+}
+
+/// The host of a target URL, for the audit line. Never the path or the query.
+fn host_of(url: &str) -> String {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let authority = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    match authority.rsplit_once(':') {
+        Some((host, port))
+            if !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()) =>
+        {
+            host.to_owned()
+        }
+        _ => authority.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "tests")]
+    use super::*;
+
+    fn http_config(extra: Value) -> Value {
+        let mut config = serde_json::json!({
+            "kind": "http",
+            "url": "https://example.com/agent",
+            "response": {"text": "/output"}
+        });
+        if let (Some(map), Value::Object(extra)) = (config.as_object_mut(), extra) {
+            for (key, value) in extra {
+                map.insert(key, value);
+            }
+        }
+        config
+    }
+
+    #[test]
+    fn only_referenced_secrets_are_collected() {
+        let config = http_config(serde_json::json!({
+            "headers": {
+                "authorization": "Bearer {{ secrets.OPENAI_KEY }}",
+                "x-secondary": "{{ secrets.OTHER_KEY }}"
+            }
+        }));
+        let prepared = prepare(config).unwrap();
+        assert_eq!(
+            prepared.secret_names.iter().cloned().collect::<Vec<_>>(),
+            vec!["OPENAI_KEY".to_owned(), "OTHER_KEY".to_owned()]
+        );
+    }
+
+    #[test]
+    fn a_literal_secret_in_an_ad_hoc_config_is_rejected() {
+        let config = http_config(serde_json::json!({
+            "headers": {"authorization": "Bearer sk-live-plain-text"}
+        }));
+        let error = prepare(config).unwrap_err().into_api();
+        assert_eq!(error.code, ErrorCode::InvalidRequest);
+    }
+
+    #[test]
+    fn a_timeout_is_504() {
+        let error = provider_error(&ProviderError::Timeout).into_api();
+        assert_eq!(error.code, ErrorCode::Timeout);
+        assert_eq!(error.code.status(), 504);
+    }
+
+    #[test]
+    fn an_audit_host_is_the_host_only() {
+        assert_eq!(
+            host_of("https://agent.example.com:8443/t"),
+            "agent.example.com"
+        );
+        assert_eq!(host_of("http://127.0.0.1:9000/x?q=1"), "127.0.0.1");
+        assert_eq!(host_of("https://[::1]:8080/x"), "[::1]");
+        assert_eq!(
+            host_of("https://user:pass@agent.example.com/x"),
+            "agent.example.com"
+        );
+    }
 }

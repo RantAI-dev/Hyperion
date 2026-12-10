@@ -276,3 +276,238 @@ async fn more_than_a_thousand_items_is_refused() {
 
     app.shutdown().await;
 }
+
+#[tokio::test]
+async fn csv_absent_or_empty_context_and_metadata_are_defaulted() {
+    let app = TestApp::new().await;
+    let (cookie, signup) = app.signup("owner@example.com", "Acme").await;
+    let org = common::id_of(&signup, "/org/id");
+    let project = app.create_project(&cookie, &org, "Support").await;
+    let dataset_id = dataset(&app, &cookie, &project, "support").await;
+
+    // No context or metadata columns at all.
+    let imported = app
+        .send_typed(
+            Method::POST,
+            &format!("/v1/projects/{project}/datasets/{dataset_id}/import"),
+            "input,expected\nhello,hi\n".to_owned(),
+            "text/csv",
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(imported.status, StatusCode::OK, "{}", imported.body);
+    assert_eq!(imported.json()["data"][0]["context"], json!([]));
+    assert_eq!(imported.json()["data"][0]["metadata"], json!({}));
+
+    // The columns are there but the cells are empty.
+    let empty = app
+        .send_typed(
+            Method::POST,
+            &format!("/v1/projects/{project}/datasets/{dataset_id}/import"),
+            "input,context,metadata\nbye,,\n".to_owned(),
+            "text/csv",
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(empty.status, StatusCode::OK, "{}", empty.body);
+    assert_eq!(empty.json()["data"][0]["context"], json!([]));
+    assert_eq!(empty.json()["data"][0]["metadata"], json!({}));
+
+    // A present value that is not its JSON shape is still an error, and nothing is inserted.
+    let bad = app
+        .send_typed(
+            Method::POST,
+            &format!("/v1/projects/{project}/datasets/{dataset_id}/import"),
+            "input,context,metadata\nstill,taken,{not json\n".to_owned(),
+            "text/csv",
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(bad.status, StatusCode::BAD_REQUEST, "{}", bad.body);
+    assert_eq!(bad.code(), "invalid_request");
+    assert_eq!(bad.json()["error"]["details"]["errors"][0]["line"], 2);
+
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_byte_order_mark_is_stripped_in_both_formats() {
+    let app = TestApp::new().await;
+    let (cookie, signup) = app.signup("owner@example.com", "Acme").await;
+    let org = common::id_of(&signup, "/org/id");
+    let project = app.create_project(&cookie, &org, "Support").await;
+    let dataset_id = dataset(&app, &cookie, &project, "support").await;
+    let path = format!("/v1/projects/{project}/datasets/{dataset_id}/import");
+
+    let csv = app
+        .send_typed(
+            Method::POST,
+            &path,
+            "\u{feff}input,expected\nhello,hi\n".to_owned(),
+            "text/csv",
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(csv.status, StatusCode::OK, "{}", csv.body);
+    assert_eq!(csv.json()["data"][0]["input"], "hello");
+
+    let jsonl = app
+        .send_typed(
+            Method::POST,
+            &path,
+            "\u{feff}{\"input\":\"two\"}\n".to_owned(),
+            "application/x-ndjson",
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(jsonl.status, StatusCode::OK, "{}", jsonl.body);
+    assert_eq!(jsonl.json()["data"][0]["input"], "two");
+
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_dataset_list_counts_each_datasets_own_items() {
+    let app = TestApp::new().await;
+    let (cookie, signup) = app.signup("owner@example.com", "Acme").await;
+    let org = common::id_of(&signup, "/org/id");
+    let project = app.create_project(&cookie, &org, "Support").await;
+    let first = dataset(&app, &cookie, &project, "first").await;
+    let second = dataset(&app, &cookie, &project, "second").await;
+    app.post(
+        &format!("/v1/projects/{project}/datasets/{first}/items"),
+        json!({"items": [{"input": "one"}, {"input": "two"}]}),
+        Auth::Cookie(&cookie),
+    )
+    .await;
+    app.post(
+        &format!("/v1/projects/{project}/datasets/{second}/items"),
+        json!({"items": [{"input": "three"}]}),
+        Auth::Cookie(&cookie),
+    )
+    .await;
+
+    let listed = app
+        .get(
+            &format!("/v1/projects/{project}/datasets"),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(listed.status, StatusCode::OK, "{}", listed.body);
+    let mut counts: Vec<(String, i64)> = listed.json()["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|dataset| {
+            (
+                dataset["key"].as_str().unwrap().to_owned(),
+                dataset["itemCount"].as_i64().unwrap(),
+            )
+        })
+        .collect();
+    counts.sort();
+    assert_eq!(
+        counts,
+        vec![("first".to_owned(), 2), ("second".to_owned(), 1)]
+    );
+
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn export_streams_two_thousand_five_hundred_items_in_order() {
+    let app = TestApp::new().await;
+    let (cookie, signup) = app.signup("owner@example.com", "Acme").await;
+    let org = common::id_of(&signup, "/org/id");
+    let project = app.create_project(&cookie, &org, "Support").await;
+    let dataset_id = dataset(&app, &cookie, &project, "support").await;
+
+    for batch in 0..3 {
+        let start = batch * 1_000;
+        let end = (start + 1_000).min(2_500);
+        let items: Vec<Value> = (start..end)
+            .map(|index| json!({"input": format!("row {index:04}")}))
+            .collect();
+        let added = app
+            .post(
+                &format!("/v1/projects/{project}/datasets/{dataset_id}/items"),
+                json!({"items": items}),
+                Auth::Cookie(&cookie),
+            )
+            .await;
+        assert_eq!(added.status, StatusCode::OK, "{}", added.body);
+    }
+
+    let exported = app
+        .get(
+            &format!("/v1/projects/{project}/datasets/{dataset_id}/export.jsonl"),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(exported.status, StatusCode::OK, "{}", exported.body);
+    let lines: Vec<&str> = exported.body.lines().collect();
+    assert_eq!(lines.len(), 2_500);
+    for (index, line) in lines.iter().enumerate() {
+        let item: Value = serde_json::from_str(line).unwrap();
+        assert_eq!(item["input"], format!("row {index:04}"), "line {index}");
+    }
+
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn to_suite_and_a_direct_case_write_use_the_same_suite_check() {
+    let app = TestApp::new().await;
+    let (cookie, signup) = app.signup("owner@example.com", "Acme").await;
+    let org = common::id_of(&signup, "/org/id");
+    let project = app.create_project(&cookie, &org, "Support").await;
+    let dataset_id = dataset(&app, &cookie, &project, "support").await;
+    app.post(
+        &format!("/v1/projects/{project}/datasets/{dataset_id}/items"),
+        json!({"items": [{"input": "one"}]}),
+        Auth::Cookie(&cookie),
+    )
+    .await;
+    let suite = app
+        .create_suite(
+            &cookie,
+            &project,
+            "org-suite",
+            "org",
+            None,
+            &["manual"],
+            None,
+        )
+        .await;
+
+    // A viewer can read the suite but neither write a case into it nor import the dataset into it.
+    let (viewer_cookie, _) = app.signup("viewer@example.com", "Viewer Org").await;
+    let added = app
+        .post(
+            &format!("/v1/orgs/{org}/members"),
+            json!({"email": "viewer@example.com", "role": "viewer"}),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(added.status, StatusCode::CREATED, "{}", added.body);
+
+    let direct = app
+        .post(
+            &format!("/v1/projects/{project}/suites/{suite}/cases"),
+            json!({"spec": {"key": "one", "input": "hi"}}),
+            Auth::Cookie(&viewer_cookie),
+        )
+        .await;
+    let imported = app
+        .post(
+            &format!("/v1/projects/{project}/datasets/{dataset_id}/to-suite"),
+            json!({"suiteId": suite, "assert": []}),
+            Auth::Cookie(&viewer_cookie),
+        )
+        .await;
+    assert_eq!(direct.status, StatusCode::FORBIDDEN, "{}", direct.body);
+    assert_eq!(imported.status, direct.status, "{}", imported.body);
+    assert_eq!(imported.code(), direct.code());
+
+    app.shutdown().await;
+}

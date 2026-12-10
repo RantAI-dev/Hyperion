@@ -1,5 +1,6 @@
-//! What every handler shares: the database, the parsed configuration, the cipher and the login
-//! throttle. Cloned per request; the expensive parts are behind `Arc`.
+//! What every handler shares: the database, the parsed configuration, the cipher, the login
+//! throttle and the playground's call budget. Cloned per request; the expensive parts are behind
+//! `Arc`.
 
 use std::sync::Arc;
 
@@ -8,6 +9,7 @@ use hyperion_db::Db;
 use crate::auth::rate_limit::LoginLimiter;
 use crate::config::{ApiConfig, ConfigError};
 use crate::crypto::Cipher;
+use crate::playground_limit::PlaygroundLimiter;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -15,6 +17,7 @@ pub struct AppState {
     config: Arc<ApiConfig>,
     cipher: Arc<Cipher>,
     logins: Arc<LoginLimiter>,
+    playground: Arc<PlaygroundLimiter>,
 }
 
 impl AppState {
@@ -32,6 +35,7 @@ impl AppState {
             config: Arc::new(config),
             cipher: Arc::new(cipher),
             logins: Arc::new(LoginLimiter::new()),
+            playground: Arc::new(PlaygroundLimiter::new()),
         })
     }
 
@@ -53,5 +57,10 @@ impl AppState {
     #[must_use]
     pub fn logins(&self) -> &LoginLimiter {
         &self.logins
+    }
+
+    #[must_use]
+    pub fn playground(&self) -> &PlaygroundLimiter {
+        &self.playground
     }
 }

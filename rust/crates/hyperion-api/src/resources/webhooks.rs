@@ -6,6 +6,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use hyperion_db::models::monitor::Webhook;
 use hyperion_db::repo::{jobs, webhooks};
+use hyperion_providers::EgressPolicy;
 use serde::Deserialize;
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -95,7 +96,12 @@ async fn create_webhook(
     access.require(Need::Write)?;
     let url = request.url.trim().to_owned();
     let mut check = Validation::new();
-    check_url(&mut check, &url, state.config().allow_insecure_webhooks);
+    check_url(
+        &mut check,
+        &url,
+        state.config().allow_insecure_webhooks,
+        state.config().allow_private_networks,
+    );
     if request.event_types.is_empty() {
         check.push("eventTypes", "Subscribe to at least one event.");
     }
@@ -213,7 +219,10 @@ async fn resolve(conn: &mut PgConnection, access: &ProjectAccess, id: Uuid) -> A
         .ok_or_else(AppError::not_found)
 }
 
-fn check_url(check: &mut Validation, url: &str, allow_insecure: bool) {
+/// The URL shape a webhook may take. The egress rules are the targets' rules, so an address that
+/// is refused as a target is refused here too; the worker resolves it again at delivery, which is
+/// what stops a name from rebinding to a blocked address after this check.
+fn check_url(check: &mut Validation, url: &str, allow_insecure: bool, allow_private: bool) {
     let lower = url.to_ascii_lowercase();
     let rest = if let Some(rest) = lower.strip_prefix("https://") {
         rest
@@ -232,5 +241,16 @@ fn check_url(check: &mut Validation, url: &str, allow_insecure: bool) {
     let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
     if host.is_empty() || url.contains(char::is_whitespace) || host.contains('@') {
         check.push("url", "Use a URL with a host and no spaces.");
+        return;
+    }
+    let policy = EgressPolicy {
+        allow_private_networks: allow_private,
+        ..EgressPolicy::default()
+    };
+    if policy.check_url(url).is_err() {
+        check.push(
+            "url",
+            "This address is private or is a cloud metadata address. Use a public address.",
+        );
     }
 }

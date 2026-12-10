@@ -17,6 +17,14 @@ pub struct NewDataset<'a> {
     pub description: &'a str,
 }
 
+/// A dataset and the number of its current items, as one row of the list query.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct DatasetWithCount {
+    #[sqlx(flatten)]
+    pub dataset: Dataset,
+    pub item_count: i64,
+}
+
 /// One item to add, already validated by the handler.
 pub struct NewDatasetItem<'a> {
     pub input: &'a Value,
@@ -113,6 +121,42 @@ pub async fn list(
     Ok(build(rows, request, |dataset| Cursor {
         created_at: dataset.created_at,
         id: dataset.id,
+    }))
+}
+
+/// One page of a project's datasets with the count of current items in each, newest first. The
+/// count is part of the list query, so a page costs one query rather than one per dataset.
+///
+/// # Errors
+/// A driver error.
+pub async fn list_with_counts(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    project_id: Uuid,
+    request: &PageRequest,
+) -> Result<Page<DatasetWithCount>, DbError> {
+    let (after_at, after_id) = request.after();
+    let rows = sqlx::query_as::<_, DatasetWithCount>(
+        "select d.*,
+                (select count(*) from dataset_items i
+                 where i.org_id = d.org_id and i.dataset_id = d.id
+                   and i.version_removed is null) as item_count
+         from datasets d
+         where d.org_id = $1 and d.project_id = $2
+           and ($3::timestamptz is null or (d.created_at, d.id) < ($3, $4::uuid))
+         order by d.created_at desc, d.id desc
+         limit $5",
+    )
+    .bind(org_id)
+    .bind(project_id)
+    .bind(after_at)
+    .bind(after_id)
+    .bind(request.fetch_limit())
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(build(rows, request, |row| Cursor {
+        created_at: row.dataset.created_at,
+        id: row.dataset.id,
     }))
 }
 

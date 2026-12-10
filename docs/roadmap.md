@@ -36,3 +36,7 @@ reviewed, merged into `main` by the lead and pushed.
 | M4-b | Embed keys, JWT, provisioning | api | todo |
 | M4-ui | `packages/embed` components, red-team screens | `packages/embed/`, `web/` | done |
 | M5-* | Datasets, prompts, judges, annotation, alerts, audit, secrets | api, worker, web | web done; api and worker todo |
+
+## Later work
+
+- Secrets: per-secret allowed hosts, so a secret can only be sent to the hosts its owner named.

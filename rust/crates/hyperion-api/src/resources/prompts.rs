@@ -239,12 +239,12 @@ async fn get_prompt(
         prompts::labeled_version(&mut tx, access.org_id, prompt.id, label)
             .await?
             .map(|version| vec![version])
-            .ok_or_else(|| AppError::field("label", "No version carries this label."))?
+            .ok_or_else(|| AppError::not_found().message("No version carries this label."))?
     } else if let Some(number) = query.version {
         prompts::version(&mut tx, access.org_id, prompt.id, number)
             .await?
             .map(|version| vec![version])
-            .ok_or_else(|| AppError::field("version", "This prompt has no such version."))?
+            .ok_or_else(|| AppError::not_found().message("This prompt has no such version."))?
     } else {
         all
     };
@@ -303,7 +303,7 @@ async fn set_label(
     let prompt = resolve(&mut tx, &access, path.prompt_id).await?;
     let version = prompts::version(&mut tx, access.org_id, prompt.id, request.version)
         .await?
-        .ok_or_else(|| AppError::field("version", "This prompt has no such version."))?;
+        .ok_or_else(|| AppError::not_found().message("This prompt has no such version."))?;
     prompts::set_label(&mut tx, access.org_id, prompt.id, &label, version.id).await?;
     tx.commit().await?;
     Ok(Json(LabelResponse {
@@ -324,10 +324,10 @@ async fn diff(
     let prompt = resolve(&mut tx, &access, path.prompt_id).await?;
     let from = prompts::version(&mut tx, access.org_id, prompt.id, query.from)
         .await?
-        .ok_or_else(|| AppError::field("from", "This prompt has no such version."))?;
+        .ok_or_else(|| AppError::not_found().message("This prompt has no such version."))?;
     let to = prompts::version(&mut tx, access.org_id, prompt.id, query.to)
         .await?
-        .ok_or_else(|| AppError::field("to", "This prompt has no such version."))?;
+        .ok_or_else(|| AppError::not_found().message("This prompt has no such version."))?;
     tx.commit().await?;
     let left = template_text(&from.template);
     let right = template_text(&to.template);

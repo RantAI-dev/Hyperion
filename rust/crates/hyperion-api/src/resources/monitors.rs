@@ -7,6 +7,7 @@ use axum::{Json, Router};
 use hyperion_db::models::monitor::Slo;
 use hyperion_db::repo::{slos, targets};
 use serde::Deserialize;
+use serde::de::Deserializer;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
@@ -52,8 +53,9 @@ struct NewSloRequest {
 struct SloPatch {
     #[serde(default)]
     name: Option<String>,
-    #[serde(default)]
-    target_id: Option<Uuid>,
+    /// Missing keeps the target, `null` clears it, an id sets it.
+    #[serde(default, deserialize_with = "double_option")]
+    target_id: Option<Option<Uuid>>,
     #[serde(default)]
     indicator: Option<String>,
     #[serde(default)]
@@ -163,7 +165,8 @@ async fn patch_slo(
         window_minutes,
     );
     check.finish()?;
-    let target_id = resolve_target(&mut tx, &access, request.target_id.or(slo.target_id)).await?;
+    let target_id =
+        resolve_target(&mut tx, &access, request.target_id.unwrap_or(slo.target_id)).await?;
     let updated = slos::update(
         &mut tx,
         access.org_id,
@@ -261,12 +264,36 @@ fn objective_range(indicator: &str) -> Option<(f64, f64)> {
         "cost_per_trace_micro_usd" => Some((0.0, 1_000_000_000.0)),
         other => {
             let metric = other.strip_prefix("online_metric:")?;
-            if metric.trim().is_empty() {
+            if !valid_metric_name(metric) {
                 return None;
             }
             Some((0.0, 1.0))
         }
     }
+}
+
+/// Tells a missing field (`None`) from an explicit `null` (`Some(None)`): serde's plain
+/// `Option<Option<T>>` collapses both to `None`, so a PATCH could never clear a target.
+fn double_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
+/// `^[a-z0-9][a-z0-9_.:-]{0,63}$`: a metric name the score table can carry.
+fn valid_metric_name(metric: &str) -> bool {
+    let bytes = metric.as_bytes();
+    bytes.len() <= 64
+        && bytes
+            .first()
+            .is_some_and(|first| first.is_ascii_lowercase() || first.is_ascii_digit())
+        && bytes.iter().all(|byte| {
+            byte.is_ascii_lowercase()
+                || byte.is_ascii_digit()
+                || matches!(byte, b'_' | b'.' | b':' | b'-')
+        })
 }
 
 fn check_slo(
@@ -294,5 +321,30 @@ fn check_slo(
     check.one_of("comparator", comparator, &COMPARATORS);
     if !(5..=43_200).contains(&window_minutes) {
         check.push("windowMinutes", "Use 5 to 43200 minutes.");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::valid_metric_name;
+
+    #[test]
+    fn metric_names_follow_the_score_table_shape() {
+        for valid in ["helpfulness", "a", "gpt4.pass_rate", "a:b", "a-b", "9lives"] {
+            assert!(valid_metric_name(valid), "{valid}");
+        }
+        for invalid in [
+            "",
+            "Uppercase",
+            "-leading",
+            "_leading",
+            ".leading",
+            "with space",
+            "emoji✓",
+        ] {
+            assert!(!valid_metric_name(invalid), "{invalid}");
+        }
+        assert!(valid_metric_name(&"a".repeat(64)));
+        assert!(!valid_metric_name(&"a".repeat(65)));
     }
 }

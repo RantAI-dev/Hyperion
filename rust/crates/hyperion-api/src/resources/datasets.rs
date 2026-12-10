@@ -20,8 +20,8 @@ use uuid::Uuid;
 use crate::access::{Need, ProjectAccess};
 use crate::error::{ApiResult, AppError};
 use crate::extract::{JsonBody, List, PaginationQuery, PathParams, QueryParams, RawBody};
+use crate::resources::cases::writable_case_suite;
 use crate::resources::common::Validation;
-use crate::resources::suites::own_suite;
 use crate::state::AppState;
 use crate::views::library::{DatasetDetailView, DatasetItemView, DatasetView};
 use crate::views::suite::CaseView;
@@ -30,6 +30,9 @@ use crate::views::suite::CaseView;
 const MAX_ITEMS_PER_REQUEST: usize = 1_000;
 /// The first page of items a dataset detail carries.
 const DETAIL_ITEMS: u32 = 500;
+/// How many items one export chunk reads, in its own transaction. An export never holds the whole
+/// dataset in memory and never holds one transaction open for its whole length.
+const EXPORT_CHUNK: u32 = 1_000;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -166,15 +169,15 @@ async fn list_datasets(
     access.require_not_embed()?;
     let request = page.request()?;
     let mut tx = state.db().tenant(access.org_id).await?;
-    let page = datasets::list(&mut tx, access.org_id, access.project_id, &request).await?;
-    let mut data = Vec::with_capacity(page.data.len());
-    for dataset in page.data {
-        let count = datasets::item_count(&mut tx, access.org_id, dataset.id).await?;
-        data.push(DatasetView::new(dataset, count));
-    }
+    let page =
+        datasets::list_with_counts(&mut tx, access.org_id, access.project_id, &request).await?;
     tx.commit().await?;
     Ok(Json(List {
-        data,
+        data: page
+            .data
+            .into_iter()
+            .map(|row| DatasetView::new(row.dataset, row.item_count))
+            .collect(),
         next_cursor: page.next_cursor,
     }))
 }
@@ -324,6 +327,8 @@ async fn import(
     access.require(Need::Write)?;
     let text = std::str::from_utf8(&body)
         .map_err(|_| AppError::field("body", "Send the import as UTF-8 text."))?;
+    // A spreadsheet exports UTF-8 with a byte-order mark; it is not part of the first header.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let format = import_format(&headers, text);
     let stored = match format {
         ImportFormat::Jsonl => parse_jsonl(text),
@@ -353,21 +358,39 @@ async fn export(
     access.require_not_embed()?;
     let mut tx = state.db().tenant(access.org_id).await?;
     let dataset = resolve(&mut tx, &access, path.dataset_id).await?;
-    let items = datasets::all_items(&mut tx, access.org_id, dataset.id).await?;
     tx.commit().await?;
 
-    let mut lines = Vec::with_capacity(items.len());
-    for item in items {
-        let view = DatasetItemView::from(item);
-        let line = serde_json::to_string(&view).map_err(|error| {
-            tracing::error!(error = %error, "serialising a dataset item failed");
-            AppError::internal()
-        })?;
-        lines.push(Ok::<Bytes, std::convert::Infallible>(Bytes::from(format!(
-            "{line}\n"
-        ))));
-    }
-    let body = Body::from_stream(futures::stream::iter(lines));
+    // Each step reads one chunk; `Finished` ends the stream, after the last chunk or after a
+    // failure that already reached the client as a broken body.
+    let chunks = futures::stream::unfold(
+        (state.clone(), access.org_id, dataset.id, ExportStep::Start),
+        |(state, org_id, dataset_id, step)| async move {
+            let cursor = match step {
+                ExportStep::Start => None,
+                ExportStep::After(cursor) => Some(cursor),
+                ExportStep::Finished => return None,
+            };
+            match export_chunk(&state, org_id, dataset_id, cursor).await {
+                Ok(Some((bytes, Some(next_cursor)))) => Some((
+                    Ok::<Bytes, std::io::Error>(Bytes::from(bytes)),
+                    (state, org_id, dataset_id, ExportStep::After(next_cursor)),
+                )),
+                Ok(Some((bytes, None))) => Some((
+                    Ok::<Bytes, std::io::Error>(Bytes::from(bytes)),
+                    (state, org_id, dataset_id, ExportStep::Finished),
+                )),
+                Ok(None) => None,
+                Err(error) => {
+                    tracing::error!(error = ?error, "exporting a dataset failed mid-stream");
+                    Some((
+                        Err(std::io::Error::other("the dataset export failed")),
+                        (state, org_id, dataset_id, ExportStep::Finished),
+                    ))
+                }
+            }
+        },
+    );
+    let body = Body::from_stream(chunks);
     let mut response = body.into_response();
     response.headers_mut().insert(
         CONTENT_TYPE,
@@ -382,6 +405,53 @@ async fn export(
     Ok(response)
 }
 
+/// Where the export stream is: before the first chunk, after a chunk, or done.
+enum ExportStep {
+    Start,
+    After(Cursor),
+    Finished,
+}
+
+/// One keyset-paged chunk of an export, read and committed in its own short tenant transaction.
+/// `None` means the dataset has no more items. Items are ordered by `(created_at, id)`, so the
+/// lines come out in insertion order.
+///
+/// # Errors
+/// A database or serialisation failure.
+async fn export_chunk(
+    state: &AppState,
+    org_id: Uuid,
+    dataset_id: Uuid,
+    cursor: Option<Cursor>,
+) -> ApiResult<Option<(Vec<u8>, Option<Cursor>)>> {
+    let mut tx = state.db().tenant(org_id).await?;
+    let request = hyperion_db::PageRequest {
+        limit: EXPORT_CHUNK,
+        cursor,
+    };
+    let page = datasets::list_items(&mut tx, org_id, dataset_id, &request).await?;
+    tx.commit().await?;
+    if page.data.is_empty() {
+        return Ok(None);
+    }
+    let mut body = Vec::new();
+    for item in page.data {
+        let line = serde_json::to_vec(&DatasetItemView::from(item)).map_err(|error| {
+            tracing::error!(error = %error, "serialising a dataset item failed");
+            AppError::internal()
+        })?;
+        body.extend_from_slice(&line);
+        body.push(b'\n');
+    }
+    let next = page
+        .next_cursor
+        .as_deref()
+        .map(Cursor::decode)
+        .transpose()
+        .map_err(AppError::from)?;
+    Ok(Some((body, next)))
+}
+
 async fn to_suite(
     State(state): State<AppState>,
     access: ProjectAccess,
@@ -392,10 +462,9 @@ async fn to_suite(
     let assertions = request.assertions.unwrap_or_default();
     let mut tx = state.db().tenant(access.org_id).await?;
     let dataset = resolve(&mut tx, &access, path.dataset_id).await?;
-    let suite = own_suite(&mut tx, &access, request.suite_id).await?;
-    if let Some(target_id) = suite.target_id {
-        access.require_target(target_id)?;
-    }
+    // The same check `POST …/suites/{id}/cases` applies, so to-suite cannot reach a suite that a
+    // direct case write would refuse.
+    let suite = writable_case_suite(&mut tx, &access, request.suite_id).await?;
     let items = datasets::all_items(&mut tx, access.org_id, dataset.id).await?;
     if items.is_empty() {
         return Err(AppError::field(
@@ -550,6 +619,9 @@ fn import_format(headers: &HeaderMap, text: &str) -> ImportFormat {
     }
 }
 
+/// JSONL import: one JSON object per line, blank lines skipped and unknown keys ignored so a line
+/// this API exported imports back unchanged. `input` is required; `context` defaults to `[]` and
+/// `metadata` to `{}` when absent.
 fn parse_jsonl(text: &str) -> ApiResult<Vec<StoredItem>> {
     let mut stored = Vec::new();
     let mut errors = Vec::new();
@@ -572,9 +644,14 @@ fn parse_jsonl(text: &str) -> ApiResult<Vec<StoredItem>> {
     import_result(stored, errors)
 }
 
+/// CSV import: `input` is required and `expected`, `context`, `metadata`, `sourceTraceId` are
+/// optional, in any order and matched case-insensitively with `_`, `-` and spaces ignored. An
+/// absent or empty `context` cell is `[]`; a present one is a JSON array or a `|`-separated list.
+/// An absent or empty `metadata` cell is `{}`; a present one must be a JSON object. Only a cell
+/// that is present and is not its JSON shape is an error.
 fn parse_csv(text: &str) -> ApiResult<Vec<StoredItem>> {
-    let records = csv_records(text)?;
-    let Some((_, headers)) = records.first() else {
+    let mut records = csv_records(text)?.into_iter();
+    let Some((_, headers)) = records.next() else {
         return Err(AppError::field("body", "The CSV has no header row."));
     };
     let mut columns: BTreeMap<String, usize> = BTreeMap::new();
@@ -586,7 +663,7 @@ fn parse_csv(text: &str) -> ApiResult<Vec<StoredItem>> {
     }
     let mut stored = Vec::new();
     let mut errors = Vec::new();
-    for (line_number, fields) in records.into_iter().skip(1) {
+    for (line_number, fields) in records {
         let value = |name: &str| -> Option<&str> {
             columns
                 .get(name)
@@ -601,32 +678,36 @@ fn parse_csv(text: &str) -> ApiResult<Vec<StoredItem>> {
             ));
             continue;
         };
-        let item = ItemInput {
-            input: Value::String(input.to_owned()),
-            expected: value("expected").map(str::to_owned),
-            context: value("context").map(context_from_csv),
-            metadata: value("metadata").map(metadata_from_csv),
-            source_trace_id: value("sourcetraceid").map(str::to_owned),
+        let context = match value("context") {
+            None => Value::Array(Vec::new()),
+            Some(text) => context_from_csv(text),
         };
-        let Some(context) = item.context else {
+        let metadata = match value("metadata") {
+            None => Value::Object(Default::default()),
+            Some(text) => metadata_from_csv(text),
+        };
+        if context.is_null() {
             errors.push(line_error(
                 line_number,
                 "Context is not valid JSON.".to_owned(),
             ));
             continue;
-        };
-        let Some(metadata) = item.metadata else {
+        }
+        if metadata.is_null() {
             errors.push(line_error(
                 line_number,
                 "Metadata is not a JSON object.".to_owned(),
             ));
             continue;
-        };
-        match store(ItemInput {
+        }
+        let item = ItemInput {
+            input: Value::String(input.to_owned()),
+            expected: value("expected").map(str::to_owned),
             context: Some(context),
             metadata: Some(metadata),
-            ..item
-        }) {
+            source_trace_id: value("sourcetraceid").map(str::to_owned),
+        };
+        match store(item) {
             Ok(item) => stored.push(item),
             Err(message) => errors.push(line_error(line_number, message)),
         }

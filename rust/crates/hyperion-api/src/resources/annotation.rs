@@ -6,7 +6,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
-use hyperion_db::models::library::AnnotationItem;
+use hyperion_db::models::library::{AnnotationItem, AnnotationQueue};
 use hyperion_db::repo::annotation;
 use serde::Deserialize;
 use serde_json::Value;
@@ -157,9 +157,10 @@ async fn label_item(
         return Err(AppError::field("values", "Values is a JSON object."));
     }
     let mut tx = state.db().tenant(access.org_id).await?;
-    let item = resolve_item(&mut tx, &access, path.item_id).await?;
+    let (item, queue) = resolve_item(&mut tx, &access, path.item_id).await?;
     ensure_claimer(&item, user.user_id)?;
-    let label = annotation::label_claimed(
+    check_values(&queue.rubric, &request.values)?;
+    let Some(label) = annotation::label_claimed(
         &mut tx,
         access.org_id,
         item.queue_id,
@@ -168,7 +169,10 @@ async fn label_item(
         &request.values,
         request.comment.as_deref(),
     )
-    .await?;
+    .await?
+    else {
+        return Err(claimed_by_someone_else());
+    };
     tx.commit().await?;
     Ok(Json(AnnotationLabelView::from(label)))
 }
@@ -181,7 +185,7 @@ async fn skip_item(
     access.require(Need::Write)?;
     let user = access.caller.require_user()?;
     let mut tx = state.db().tenant(access.org_id).await?;
-    let item = resolve_item(&mut tx, &access, path.item_id).await?;
+    let (item, _) = resolve_item(&mut tx, &access, path.item_id).await?;
     ensure_claimer(&item, user.user_id)?;
     let skipped = annotation::skip_claimed(&mut tx, access.org_id, item.id, user.user_id).await?;
     tx.commit().await?;
@@ -191,7 +195,7 @@ async fn skip_item(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// The item, when its queue belongs to the project in the URL.
+/// The item and its queue, when that queue belongs to the project in the URL.
 ///
 /// # Errors
 /// `404 not_found` when it is not this tenant's or another project's.
@@ -199,7 +203,7 @@ async fn resolve_item(
     conn: &mut PgConnection,
     access: &ProjectAccess,
     id: Uuid,
-) -> ApiResult<AnnotationItem> {
+) -> ApiResult<(AnnotationItem, AnnotationQueue)> {
     let item = annotation::get_item(conn, access.org_id, id)
         .await?
         .ok_or_else(AppError::not_found)?;
@@ -207,8 +211,7 @@ async fn resolve_item(
         .await?
         .filter(|queue| queue.project_id == access.project_id)
         .ok_or_else(AppError::not_found)?;
-    let _ = queue;
-    Ok(item)
+    Ok((item, queue))
 }
 
 fn ensure_claimer(item: &AnnotationItem, user: Uuid) -> ApiResult<()> {
@@ -227,6 +230,90 @@ fn ensure_claimer(item: &AnnotationItem, user: Uuid) -> ApiResult<()> {
 fn claimed_by_someone_else() -> AppError {
     AppError::new(ErrorCode::AnnotationClaimed)
         .message("Claim an item with the queue's next endpoint before closing it.")
+}
+
+/// Checks a label against the queue's rubric: every rubric question is required, `binary` takes
+/// `true` or `false`, `scale` takes a number in the question's `min`–`max` range (1–5 when it names
+/// neither), `categorical` takes one of its `options`, and a key the rubric does not define is a
+/// mistake rather than a free-form note.
+///
+/// # Errors
+/// `400 invalid_request` naming each bad `/values/<key>`.
+fn check_values(rubric: &Value, values: &Value) -> ApiResult<()> {
+    let Some(fields) = rubric.as_array() else {
+        return Ok(());
+    };
+    let Some(given) = values.as_object() else {
+        return Err(AppError::field("values", "Values is a JSON object."));
+    };
+    let mut errors = Vec::new();
+    for field in fields {
+        let Some(key) = field.get("key").and_then(Value::as_str) else {
+            continue;
+        };
+        let kind = field
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or("binary");
+        let Some(value) = given.get(key) else {
+            errors.push(crate::api_error::FieldError {
+                field: format!("/values/{key}"),
+                code: "invalid_request",
+                message: "This rubric question needs a value.".to_owned(),
+            });
+            continue;
+        };
+        let problem = match kind {
+            "binary" => (!value.is_boolean()).then_some("Use true or false."),
+            "scale" => {
+                let (low, high) = scale_range(field);
+                match value.as_f64() {
+                    Some(number) if number >= low && number <= high => None,
+                    _ => Some("Use a number in the question's range."),
+                }
+            }
+            "categorical" => {
+                let chosen = value.as_str();
+                let listed = field
+                    .get("options")
+                    .and_then(Value::as_array)
+                    .is_some_and(|options| options.iter().any(|option| option.as_str() == chosen));
+                (!listed).then_some("Use one of the question's options.")
+            }
+            _ => None,
+        };
+        if let Some(message) = problem {
+            errors.push(crate::api_error::FieldError {
+                field: format!("/values/{key}"),
+                code: "invalid_request",
+                message: message.to_owned(),
+            });
+        }
+    }
+    for key in given.keys() {
+        let defined = fields
+            .iter()
+            .any(|field| field.get("key").and_then(Value::as_str) == Some(key.as_str()));
+        if !defined {
+            errors.push(crate::api_error::FieldError {
+                field: format!("/values/{key}"),
+                code: "invalid_request",
+                message: "The queue's rubric has no such question.".to_owned(),
+            });
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(AppError::fields(errors))
+    }
+}
+
+/// A scale question's bounds: its own `min` and `max`, else 1 and 5.
+fn scale_range(field: &Value) -> (f64, f64) {
+    let low = field.get("min").and_then(Value::as_f64).unwrap_or(1.0);
+    let high = field.get("max").and_then(Value::as_f64).unwrap_or(5.0);
+    (low, high)
 }
 
 fn rubric_value(rubric: Option<Value>) -> ApiResult<Value> {

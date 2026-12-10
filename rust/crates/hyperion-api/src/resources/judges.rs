@@ -6,6 +6,7 @@ use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use hyperion_db::models::library::Judge;
 use hyperion_db::repo::{jobs, judges, secrets};
+use hyperion_providers::EgressPolicy;
 use serde::Deserialize;
 use serde_json::Value;
 use sqlx::PgConnection;
@@ -154,7 +155,7 @@ async fn create_judge(
     check.name("name", &name, 200);
     check.one_of("provider", &request.provider, &PROVIDERS);
     check.name("model", &request.model, 200);
-    check_config(&mut check, &config);
+    check_config(&mut check, &config, state.config().allow_private_networks);
     check.finish()?;
 
     let mut tx = state.db().tenant(access.org_id).await?;
@@ -213,7 +214,7 @@ async fn patch_judge(
     check.name("name", &name, 200);
     check.one_of("provider", &provider, &PROVIDERS);
     check.name("model", &model, 200);
-    check_config(&mut check, &config);
+    check_config(&mut check, &config, state.config().allow_private_networks);
     check.finish()?;
     check_secret(&mut tx, &access, &config).await?;
 
@@ -438,10 +439,11 @@ fn check_key(check: &mut Validation, key: &str) {
     }
 }
 
-fn check_config(check: &mut Validation, config: &Value) {
+fn check_config(check: &mut Validation, config: &Value, allow_private: bool) {
     if !config.is_object() {
         check.push("config", "Config is a JSON object.");
     }
+    check_base_url(check, config, allow_private);
     if let Some(name) = config.get("apiKeySecret").and_then(Value::as_str)
         && name.contains("{{")
     {
@@ -454,6 +456,32 @@ fn check_config(check: &mut Validation, config: &Value) {
         && !(0.0..=2.0).contains(&temperature)
     {
         check.push("config/temperature", "Use a temperature between 0 and 2.");
+    }
+}
+
+/// A judge's `config.baseUrl` takes the same egress rules as a target's address: the worker would
+/// otherwise call a private or cloud metadata address with the project's judge secret.
+fn check_base_url(check: &mut Validation, config: &Value, allow_private: bool) {
+    let Some(base_url) = config.get("baseUrl") else {
+        return;
+    };
+    let Some(text) = base_url.as_str().map(str::trim) else {
+        check.push("config/baseUrl", "Use an http:// or https:// URL.");
+        return;
+    };
+    if text.is_empty() {
+        check.push("config/baseUrl", "Use an http:// or https:// URL.");
+        return;
+    }
+    let policy = EgressPolicy {
+        allow_private_networks: allow_private,
+        ..EgressPolicy::default()
+    };
+    if policy.check_url(text).is_err() {
+        check.push(
+            "config/baseUrl",
+            "This address is private or is a cloud metadata address. Use a public address.",
+        );
     }
 }
 

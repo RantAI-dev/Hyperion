@@ -208,6 +208,8 @@ pub async fn detail(
     queue_id: Uuid,
     id: Uuid,
 ) -> Result<Option<AnnotationItemDetail>, DbError> {
+    // A trace id is unique inside a project, not inside an org: the join carries the queue's
+    // `project_id` so an item never shows a trace from another project of the same tenant.
     let detail = sqlx::query_as::<_, AnnotationItemDetail>(
         "select i.id, i.org_id, i.queue_id, i.trace_id, i.trial_id, i.status, i.assigned_to,
                 i.origin, i.claim_expires_at, i.created_at, i.updated_at,
@@ -215,8 +217,10 @@ pub async fn detail(
                 coalesce(t.output, tr.output ->> 'text') as output,
                 null::text as expected
          from annotation_items i
+         join annotation_queues q
+           on q.org_id = i.org_id and q.id = i.queue_id
          left join traces t
-           on t.org_id = i.org_id and t.trace_id = i.trace_id
+           on t.org_id = i.org_id and t.project_id = q.project_id and t.trace_id = i.trace_id
          left join trials tr
            on tr.org_id = i.org_id and tr.id = i.trial_id
          where i.org_id = $1 and i.queue_id = $2 and i.id = $3",
@@ -229,10 +233,15 @@ pub async fn detail(
     Ok(detail)
 }
 
-/// Records the claimer's label and closes the item.
+/// Records the claimer's label and closes the item, but only while `user` still holds a live
+/// claim. Both the check and the close are one statement, so a claim that expires between the
+/// handler's look-up and this write cannot be labelled by its old holder.
+///
+/// Returns `None` when the caller no longer holds the claim; the caller answers
+/// `409 annotation_claimed` and nothing is written.
 ///
 /// # Errors
-/// `DbError::NotFound` when the item or queue is not this tenant's.
+/// A driver error.
 pub async fn label_claimed(
     conn: &mut PgConnection,
     org_id: Uuid,
@@ -241,7 +250,23 @@ pub async fn label_claimed(
     user: Uuid,
     values: &Value,
     comment: Option<&str>,
-) -> Result<AnnotationLabel, DbError> {
+) -> Result<Option<AnnotationLabel>, DbError> {
+    let closed = sqlx::query_scalar::<_, Uuid>(
+        "update annotation_items
+         set status = 'done', claim_expires_at = null
+         where org_id = $1 and queue_id = $2 and id = $3
+           and assigned_to = $4 and status = 'in_progress' and claim_expires_at > now()
+         returning id",
+    )
+    .bind(org_id)
+    .bind(queue_id)
+    .bind(item_id)
+    .bind(user)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if closed.is_none() {
+        return Ok(None);
+    }
     let label = sqlx::query_as::<_, AnnotationLabel>(
         "insert into annotation_labels (id, org_id, item_id, user_id, values, comment)
          values ($1, $2, $3, $4, $5, $6)
@@ -257,17 +282,7 @@ pub async fn label_claimed(
     .bind(comment)
     .fetch_one(&mut *conn)
     .await?;
-    sqlx::query(
-        "update annotation_items
-         set status = 'done', claim_expires_at = null
-         where org_id = $1 and queue_id = $2 and id = $3",
-    )
-    .bind(org_id)
-    .bind(queue_id)
-    .bind(item_id)
-    .execute(&mut *conn)
-    .await?;
-    Ok(label)
+    Ok(Some(label))
 }
 
 /// Closes an item the caller holds without a label; false when it was gone.

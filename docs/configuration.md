@@ -22,14 +22,15 @@ Names are `SCREAMING_SNAKE_CASE`, the unit is in a name that has one, and boolea
 | `HYPERION_EMBED_DIR` | — (unset) | Directory holding the built embed bundle (`packages/embed/dist`). `GET /embed/hyperion.js` serves `hyperion.js` from it with `Cache-Control: public, max-age=300` and an ETag. Unset means that route is a JSON `404`. |
 | `HYPERION_MAX_BODY_BYTES` | `10485760` (10 MiB) | Largest accepted request body, in bytes, across every route. A larger body is `413 payload_too_large`. Accepts `1` to `1073741824`. |
 | `HYPERION_ALLOW_INSECURE_WEBHOOKS` | `false` | `true` lets a webhook use `http://` as well as `https://`. Keep it `false` on an instance reachable from the internet: a signing secret would travel in clear text. |
-| `HYPERION_ALLOW_PRIVATE_NETWORKS` | `false` | `true` lets a target, judge or playground call resolve to a private, loopback or link-local address. Keep it `false` for hosted instances; a self-hosted instance whose agents live on its own network sets it. Metadata and link-local addresses stay blocked either way. |
+| `HYPERION_ALLOW_PRIVATE_NETWORKS` | `false` | `true` lets a target, judge or playground call, and a webhook or judge base URL, resolve to a private, loopback or link-local address, including the names `localhost`, `*.localhost`, `*.local` and `*.internal`. Keep it `false` for hosted instances; a self-hosted instance whose agents live on its own network sets it. Metadata and link-local addresses stay blocked either way. |
 
 ## Behaviour that does not have a variable
 
 - **Request timeout** is 30 seconds. A request still running after that answers `504 timeout`; the
   handler's transaction rolls back.
-- **Playground target timeout** is 60 seconds at the adapter, but a playground request is still a
-  request: the 30-second server timeout wins if the target is that slow.
+- **Playground target timeout** is 25 seconds at the adapter, inside the 30-second server timeout, so
+  the adapter gives up first and answers `504 timeout` instead of a call being cut off upstream while
+  it is still running and billing. A playground also makes at most 60 calls per project per minute.
 - **Session lifetime** is 30 days, slid forward at most once a day on use.
 - **Login throttle** is 10 failures per email and 50 per client address, each per 15 minutes, kept in
   memory for the process that served the attempts. A restart forgets the failures; a deployment with

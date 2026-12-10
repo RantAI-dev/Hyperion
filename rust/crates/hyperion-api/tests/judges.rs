@@ -252,3 +252,65 @@ async fn a_calibration_value_outside_the_unit_range_is_refused() {
 
     app.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_judge_base_url_cannot_point_at_a_private_or_metadata_address() {
+    let app = TestApp::new().await;
+    let (cookie, signup) = app.signup("owner@example.com", "Acme").await;
+    let org = common::id_of(&signup, "/org/id");
+    let project = project(&app, &cookie, &org).await;
+    let path = format!("/v1/projects/{project}/judges");
+
+    let private = app
+        .post(
+            &path,
+            json!({
+                "key": "grader",
+                "name": "Grader",
+                "provider": "openai",
+                "model": "gpt-4o-mini",
+                "config": {"baseUrl": "https://127.0.0.1:8080/v1"}
+            }),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(private.status, StatusCode::BAD_REQUEST, "{}", private.body);
+    assert_eq!(private.code(), "invalid_request");
+
+    let created = app
+        .post(
+            &path,
+            json!({
+                "key": "grader",
+                "name": "Grader",
+                "provider": "openai",
+                "model": "gpt-4o-mini",
+                "config": {"baseUrl": "https://api.example.com/v1"}
+            }),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let judge_id = common::id_of(&created.json(), "/id");
+
+    for base_url in [
+        "https://169.254.169.254/v1",
+        "https://metadata.google.internal/v1",
+    ] {
+        let patched = app
+            .patch(
+                &format!("/v1/projects/{project}/judges/{judge_id}"),
+                json!({"config": {"baseUrl": base_url}}),
+                Auth::Cookie(&cookie),
+            )
+            .await;
+        assert_eq!(
+            patched.status,
+            StatusCode::BAD_REQUEST,
+            "{base_url} was accepted: {}",
+            patched.body
+        );
+    }
+
+    app.shutdown().await;
+}

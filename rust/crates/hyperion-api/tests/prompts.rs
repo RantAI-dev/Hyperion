@@ -129,7 +129,45 @@ async fn labels_select_a_version_and_diff_reports_the_change() {
             Auth::Cookie(&cookie),
         )
         .await;
-    assert_eq!(unknown_label.status, StatusCode::BAD_REQUEST);
+    assert_eq!(unknown_label.status, StatusCode::NOT_FOUND);
+    assert_eq!(unknown_label.code(), "not_found");
+
+    let unknown_version = app
+        .get(
+            &format!("/v1/projects/{project}/prompts/reply?version=99"),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(unknown_version.status, StatusCode::NOT_FOUND);
+    assert_eq!(unknown_version.code(), "not_found");
+
+    let unknown_from = app
+        .get(
+            &format!("/v1/projects/{project}/prompts/{prompt_id}/diff?from=99&to=2"),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(unknown_from.status, StatusCode::NOT_FOUND);
+    assert_eq!(unknown_from.code(), "not_found");
+
+    let unknown_to = app
+        .get(
+            &format!("/v1/projects/{project}/prompts/{prompt_id}/diff?from=1&to=99"),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(unknown_to.status, StatusCode::NOT_FOUND);
+    assert_eq!(unknown_to.code(), "not_found");
+
+    let unknown_label_set = app
+        .put(
+            &format!("/v1/projects/{project}/prompts/{prompt_id}/labels/staging"),
+            json!({"version": 99}),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(unknown_label_set.status, StatusCode::NOT_FOUND);
+    assert_eq!(unknown_label_set.code(), "not_found");
 
     app.shutdown().await;
 }

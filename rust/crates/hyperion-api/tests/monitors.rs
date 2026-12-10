@@ -268,3 +268,147 @@ async fn a_webhook_uses_https_and_shows_its_secret_once() {
 
     app.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_null_target_id_clears_the_slo_target_and_metric_names_are_checked() {
+    let app = TestApp::new().await;
+    let (cookie, signup) = app.signup("owner@example.com", "Acme").await;
+    let org = common::id_of(&signup, "/org/id");
+    let project = app.create_project(&cookie, &org, "Support").await;
+    let target = app.create_target(&cookie, &project, "agent").await;
+
+    let created = app
+        .post(
+            &format!("/v1/projects/{project}/slos"),
+            json!({
+                "name": "Quality",
+                "targetId": target,
+                "indicator": "online_metric:helpfulness",
+                "comparator": "gte",
+                "objective": 0.8,
+                "windowMinutes": 60
+            }),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let slo_id = common::id_of(&created.json(), "/id");
+    let path = format!("/v1/projects/{project}/slos/{slo_id}");
+
+    // An absent targetId keeps the target.
+    let kept = app
+        .patch(
+            &path,
+            json!({"name": "Answer quality"}),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(kept.status, StatusCode::OK, "{}", kept.body);
+    assert_eq!(kept.json()["targetId"], target);
+
+    // An explicit null clears it.
+    let cleared = app
+        .patch(&path, json!({"targetId": null}), Auth::Cookie(&cookie))
+        .await;
+    assert_eq!(cleared.status, StatusCode::OK, "{}", cleared.body);
+    assert!(cleared.json()["targetId"].is_null());
+
+    for indicator in [
+        "online_metric:",
+        "online_metric:Bad",
+        "online_metric:space name",
+    ] {
+        let reply = app
+            .patch(
+                &path,
+                json!({"indicator": indicator}),
+                Auth::Cookie(&cookie),
+            )
+            .await;
+        assert_eq!(
+            reply.status,
+            StatusCode::BAD_REQUEST,
+            "{indicator} was accepted: {}",
+            reply.body
+        );
+        assert_eq!(reply.code(), "invalid_request");
+    }
+
+    let accepted = app
+        .patch(
+            &path,
+            json!({"indicator": "online_metric:gpt4.pass-rate:v2"}),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(accepted.status, StatusCode::OK, "{}", accepted.body);
+
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_webhook_url_cannot_point_at_a_private_or_metadata_address() {
+    let app = TestApp::new().await;
+    let (cookie, signup) = app.signup("owner@example.com", "Acme").await;
+    let org = common::id_of(&signup, "/org/id");
+    let project = app.create_project(&cookie, &org, "Support").await;
+    let path = format!("/v1/projects/{project}/webhooks");
+
+    for url in [
+        "https://127.0.0.1/hook",
+        "https://169.254.169.254/latest/meta-data/",
+        "https://localhost/hook",
+        "https://[::1]:8080/hook",
+        "https://10.0.0.1/hook",
+        "https://100.64.0.1/hook",
+        "https://[fd00::1]/hook",
+        "https://agent.local/hook",
+        "https://agent.internal/hook",
+        "https://metadata.google.internal/hook",
+    ] {
+        let reply = app
+            .post(
+                &path,
+                json!({"url": url, "eventTypes": ["run.completed"]}),
+                Auth::Cookie(&cookie),
+            )
+            .await;
+        assert_eq!(
+            reply.status,
+            StatusCode::BAD_REQUEST,
+            "{url} was accepted: {}",
+            reply.body
+        );
+        assert_eq!(reply.code(), "invalid_request");
+    }
+
+    let public = app
+        .post(
+            &path,
+            json!({"url": "https://example.com/hook", "eventTypes": ["run.completed"]}),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(public.status, StatusCode::CREATED, "{}", public.body);
+
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_webhook_to_loopback_is_allowed_when_private_networks_are() {
+    let app = TestApp::with_private_networks().await;
+    let (cookie, signup) = app.signup("owner@example.com", "Acme").await;
+    let org = common::id_of(&signup, "/org/id");
+    let project = app.create_project(&cookie, &org, "Support").await;
+
+    let reply = app
+        .post(
+            &format!("/v1/projects/{project}/webhooks"),
+            json!({"url": "https://127.0.0.1:8443/hook", "eventTypes": ["run.completed"]}),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
+
+    app.shutdown().await;
+}
