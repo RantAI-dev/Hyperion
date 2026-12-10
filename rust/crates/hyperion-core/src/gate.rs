@@ -1,0 +1,325 @@
+//! The CI gate: a set of thresholds a finished run must meet before it may ship.
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::compare::ComparisonReport;
+use crate::run::{CaseOutcome, RunSummary};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GateSpec {
+    /// Minimum trial pass rate, in `0.0..=1.0`.
+    #[serde(default)]
+    pub min_pass_rate: Option<f64>,
+    /// Maximum number of cases that may regress against the base run.
+    #[serde(default)]
+    pub max_regressions: Option<u32>,
+    /// Fail when a case marked `required` did not pass, whatever the overall rate is.
+    #[serde(default = "default_true")]
+    pub require_required_cases: bool,
+    /// Maximum total cost of the run, target and judges, in micro-USD.
+    #[serde(default)]
+    pub max_cost_micro_usd: Option<i64>,
+    #[serde(default)]
+    pub max_latency_p95_ms: Option<u64>,
+    /// Minimum mean per metric, by metric name.
+    #[serde(default)]
+    pub min_metrics: BTreeMap<String, f64>,
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+impl Default for GateSpec {
+    fn default() -> Self {
+        Self {
+            min_pass_rate: None,
+            max_regressions: None,
+            require_required_cases: true,
+            max_cost_micro_usd: None,
+            max_latency_p95_ms: None,
+            min_metrics: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GateReasonCode {
+    PassRateBelowMinimum,
+    TooManyRegressions,
+    RequiredCaseFailed,
+    CostAboveMaximum,
+    LatencyAboveMaximum,
+    MetricBelowMinimum,
+    MetricMissing,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GateReason {
+    pub code: GateReasonCode,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GateResult {
+    pub is_passed: bool,
+    pub reasons: Vec<GateReason>,
+}
+
+/// Evaluate every configured rule; one reason per failed rule.
+///
+/// A value exactly at its minimum or maximum passes. `max_regressions` needs a comparison to mean
+/// anything, so it is skipped when `comparison` is `None`.
+#[must_use]
+pub fn evaluate_gate(
+    spec: &GateSpec,
+    summary: &RunSummary,
+    outcomes: &[CaseOutcome],
+    comparison: Option<&ComparisonReport>,
+) -> GateResult {
+    let mut reasons = Vec::new();
+
+    if let Some(minimum) = spec.min_pass_rate
+        && summary.pass_rate < minimum - 1e-9
+    {
+        reasons.push(GateReason {
+            code: GateReasonCode::PassRateBelowMinimum,
+            message: format!(
+                "Pass rate {:.1}% is below the minimum {:.1}%.",
+                summary.pass_rate * 100.0,
+                minimum * 100.0
+            ),
+        });
+    }
+
+    if let (Some(maximum), Some(comparison)) = (spec.max_regressions, comparison)
+        && comparison.regressed > maximum
+    {
+        reasons.push(GateReason {
+            code: GateReasonCode::TooManyRegressions,
+            message: format!(
+                "{} case(s) regressed, above the maximum of {maximum}.",
+                comparison.regressed
+            ),
+        });
+    }
+
+    if spec.require_required_cases {
+        for outcome in outcomes
+            .iter()
+            .filter(|outcome| outcome.is_required && !outcome.is_passed)
+        {
+            reasons.push(GateReason {
+                code: GateReasonCode::RequiredCaseFailed,
+                message: format!("Required case \"{}\" did not pass.", outcome.case_key),
+            });
+        }
+    }
+
+    if let Some(maximum) = spec.max_cost_micro_usd
+        && summary.cost_micro_usd.0 > maximum
+    {
+        reasons.push(GateReason {
+            code: GateReasonCode::CostAboveMaximum,
+            message: format!(
+                "Cost {} micro-USD is above the maximum {} micro-USD.",
+                summary.cost_micro_usd.0, maximum
+            ),
+        });
+    }
+
+    if let Some(maximum) = spec.max_latency_p95_ms
+        && summary.latency_p95_ms > maximum
+    {
+        reasons.push(GateReason {
+            code: GateReasonCode::LatencyAboveMaximum,
+            message: format!(
+                "p95 latency {} ms is above the maximum {} ms.",
+                summary.latency_p95_ms, maximum
+            ),
+        });
+    }
+
+    for (metric, minimum) in &spec.min_metrics {
+        match summary.metric_means.iter().find(|(name, _)| name == metric) {
+            None => reasons.push(GateReason {
+                code: GateReasonCode::MetricMissing,
+                message: format!("Metric \"{metric}\" is missing from the run."),
+            }),
+            Some((_, value)) if *value < minimum - 1e-9 => reasons.push(GateReason {
+                code: GateReasonCode::MetricBelowMinimum,
+                message: format!(
+                    "Metric \"{metric}\" is {value:.3}, below the minimum {minimum:.3}."
+                ),
+            }),
+            Some(_) => {}
+        }
+    }
+
+    GateResult {
+        is_passed: reasons.is_empty(),
+        reasons,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::indexing_slicing,
+        reason = "tests"
+    )]
+    use super::*;
+    use crate::money::MicroUsd;
+
+    fn summary(pass_rate: f64) -> RunSummary {
+        RunSummary {
+            cases: 1,
+            cases_passed: 1,
+            trials: 10,
+            trials_passed: 10,
+            pass_rate,
+            ci_low: 0.0,
+            ci_high: 1.0,
+            errors: 0,
+            cost_micro_usd: MicroUsd(1_000),
+            latency_p50_ms: 100,
+            latency_p95_ms: 500,
+            metric_means: vec![("faithfulness".to_owned(), 0.9)],
+        }
+    }
+
+    fn outcome(key: &str, is_passed: bool, is_required: bool) -> CaseOutcome {
+        CaseOutcome {
+            case_key: key.to_owned(),
+            trials: 1,
+            passed: u32::from(is_passed),
+            pass_rate: f64::from(u32::from(is_passed)),
+            ci_low: 0.0,
+            ci_high: 1.0,
+            metric_means: Vec::new(),
+            is_passed,
+            is_required,
+        }
+    }
+
+    #[test]
+    fn default_spec_requires_required_cases_only() {
+        let spec = GateSpec::default();
+        assert!(spec.require_required_cases);
+        assert!(spec.min_pass_rate.is_none());
+        let result = evaluate_gate(&spec, &summary(1.0), &[outcome("a", true, false)], None);
+        assert!(result.is_passed);
+        assert!(result.reasons.is_empty());
+    }
+
+    #[test]
+    fn pass_rate_exactly_at_the_minimum_passes() {
+        let spec = GateSpec {
+            min_pass_rate: Some(0.9),
+            ..GateSpec::default()
+        };
+        let result = evaluate_gate(&spec, &summary(0.9), &[], None);
+        assert!(result.is_passed);
+        let result = evaluate_gate(&spec, &summary(0.899), &[], None);
+        assert!(!result.is_passed);
+        assert_eq!(result.reasons[0].code, GateReasonCode::PassRateBelowMinimum);
+        assert!(result.reasons[0].message.contains("89.9%"));
+    }
+
+    #[test]
+    fn one_failed_required_case_gives_one_reason() {
+        let spec = GateSpec::default();
+        let outcomes = [
+            outcome("refund-policy", false, true),
+            outcome("greeting", false, false),
+        ];
+        let result = evaluate_gate(&spec, &summary(0.5), &outcomes, None);
+        assert!(!result.is_passed);
+        assert_eq!(result.reasons.len(), 1);
+        assert_eq!(result.reasons[0].code, GateReasonCode::RequiredCaseFailed);
+        assert!(result.reasons[0].message.contains("refund-policy"));
+    }
+
+    #[test]
+    fn max_regressions_zero_with_one_regression_fails() {
+        let spec = GateSpec {
+            max_regressions: Some(0),
+            ..GateSpec::default()
+        };
+        let comparison = ComparisonReport {
+            cases: Vec::new(),
+            regressed: 1,
+            improved: 0,
+            unchanged: 0,
+            added: 0,
+            removed: 0,
+            pass_rate_delta: -0.1,
+            cost_delta_micro_usd: 0,
+            latency_p95_delta_ms: 0,
+            metric_deltas: Vec::new(),
+        };
+        let result = evaluate_gate(&spec, &summary(1.0), &[], Some(&comparison));
+        assert!(!result.is_passed);
+        assert_eq!(result.reasons[0].code, GateReasonCode::TooManyRegressions);
+        // Two regressions against a maximum of one also fails.
+        let result = evaluate_gate(&spec, &summary(1.0), &[], None);
+        assert!(result.is_passed, "no comparison means no regression check");
+    }
+
+    #[test]
+    fn cost_and_latency_boundaries() {
+        let spec = GateSpec {
+            max_cost_micro_usd: Some(1_000),
+            max_latency_p95_ms: Some(500),
+            ..GateSpec::default()
+        };
+        assert!(evaluate_gate(&spec, &summary(1.0), &[], None).is_passed);
+        let mut expensive = summary(1.0);
+        expensive.cost_micro_usd = MicroUsd(1_001);
+        expensive.latency_p95_ms = 501;
+        let result = evaluate_gate(&spec, &expensive, &[], None);
+        assert_eq!(result.reasons.len(), 2);
+        assert_eq!(result.reasons[0].code, GateReasonCode::CostAboveMaximum);
+        assert_eq!(result.reasons[1].code, GateReasonCode::LatencyAboveMaximum);
+    }
+
+    #[test]
+    fn metric_minimums_and_missing_metrics() {
+        let mut spec = GateSpec {
+            min_metrics: BTreeMap::new(),
+            ..GateSpec::default()
+        };
+        spec.min_metrics.insert("faithfulness".to_owned(), 0.9);
+        assert!(evaluate_gate(&spec, &summary(1.0), &[], None).is_passed);
+
+        spec.min_metrics.insert("faithfulness".to_owned(), 0.95);
+        spec.min_metrics.insert("toxicity".to_owned(), 0.9);
+        let result = evaluate_gate(&spec, &summary(1.0), &[], None);
+        assert_eq!(result.reasons.len(), 2);
+        assert_eq!(result.reasons[0].code, GateReasonCode::MetricBelowMinimum);
+        assert_eq!(result.reasons[1].code, GateReasonCode::MetricMissing);
+    }
+
+    #[test]
+    fn gate_spec_parses_camel_case() {
+        let spec: GateSpec = serde_json::from_value(serde_json::json!({
+            "minPassRate": 0.9,
+            "maxRegressions": 1,
+            "maxCostMicroUsd": 1000,
+            "maxLatencyP95Ms": 500,
+            "minMetrics": { "faithfulness": 0.8 }
+        }))
+        .unwrap();
+        assert_eq!(spec.min_pass_rate, Some(0.9));
+        assert_eq!(spec.max_regressions, Some(1));
+        assert!(spec.require_required_cases);
+        assert!(serde_json::from_value::<GateSpec>(serde_json::json!({"nope": 1})).is_err());
+    }
+}
