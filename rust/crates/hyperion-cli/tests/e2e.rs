@@ -582,3 +582,44 @@ fn an_import_error_exits_two() {
 
     assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
 }
+
+#[test]
+fn an_extends_outside_the_working_directory_is_a_usage_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("base.yaml");
+    std::fs::write(
+        &base,
+        "version: 1\nkey: base\nname: Base\ncases:\n  - key: shared\n    input: hi\n",
+    )
+    .unwrap();
+    let child = dir.path().join("child.yaml");
+    std::fs::write(
+        &child,
+        "version: 1\nkey: child\nname: Child\nextends: [base.yaml]\ncases:\n  - key: own\n    input: hi\n",
+    )
+    .unwrap();
+
+    // The temp directory is outside the test process's working directory, so the parent escape
+    // is refused unless the caller opts in.
+    let refused = hyperion()
+        .arg("suite")
+        .arg("validate")
+        .arg(&child)
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(2), "{}", stderr(&refused));
+    assert!(
+        stderr(&refused).contains("outside the working directory"),
+        "{}",
+        stderr(&refused)
+    );
+
+    let allowed = hyperion()
+        .arg("suite")
+        .arg("validate")
+        .arg(&child)
+        .arg("--allow-extends-outside")
+        .output()
+        .unwrap();
+    assert_eq!(allowed.status.code(), Some(0), "{}", stderr(&allowed));
+}
