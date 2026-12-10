@@ -87,7 +87,6 @@ async fn list_slos(
     QueryParams(page): QueryParams<PaginationQuery>,
 ) -> ApiResult<Json<List<SloView>>> {
     access.require(Need::Read)?;
-    access.require_not_embed()?;
     let request = page.request()?;
     let mut tx = state.db().tenant(access.org_id).await?;
     let page = slos::list(&mut tx, access.org_id, access.project_id, &request).await?;
@@ -206,7 +205,6 @@ async fn list_alerts(
     QueryParams(query): QueryParams<AlertQuery>,
 ) -> ApiResult<Json<List<AlertView>>> {
     access.require(Need::Read)?;
-    access.require_not_embed()?;
     let request = page.request()?;
     if let Some(state) = query.state.as_deref()
         && !ALERT_STATES.contains(&state)

@@ -133,7 +133,6 @@ async fn list_prompts(
     QueryParams(page): QueryParams<PaginationQuery>,
 ) -> ApiResult<Json<List<PromptView>>> {
     access.require(Need::Read)?;
-    access.require_not_embed()?;
     let request = page.request()?;
     let mut tx = state.db().tenant(access.org_id).await?;
     let page = prompts::list(&mut tx, access.org_id, access.project_id, &request).await?;
@@ -221,7 +220,6 @@ async fn get_prompt(
     QueryParams(query): QueryParams<PromptQuery>,
 ) -> ApiResult<Json<PromptDetailView>> {
     access.require(Need::Read)?;
-    access.require_not_embed()?;
     if query.label.is_some() && query.version.is_some() {
         return Err(AppError::field(
             "label",
@@ -319,7 +317,6 @@ async fn diff(
     QueryParams(query): QueryParams<DiffQuery>,
 ) -> ApiResult<Json<DiffResponse>> {
     access.require(Need::Read)?;
-    access.require_not_embed()?;
     let mut tx = state.db().tenant(access.org_id).await?;
     let prompt = resolve(&mut tx, &access, path.prompt_id).await?;
     let from = prompts::version(&mut tx, access.org_id, prompt.id, query.from)

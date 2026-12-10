@@ -166,7 +166,6 @@ async fn list_datasets(
     QueryParams(page): QueryParams<PaginationQuery>,
 ) -> ApiResult<Json<List<DatasetView>>> {
     access.require(Need::Read)?;
-    access.require_not_embed()?;
     let request = page.request()?;
     let mut tx = state.db().tenant(access.org_id).await?;
     let page =
@@ -227,7 +226,6 @@ async fn get_dataset(
     QueryParams(query): QueryParams<DetailQuery>,
 ) -> ApiResult<Json<DatasetDetailView>> {
     access.require(Need::Read)?;
-    access.require_not_embed()?;
     let mut tx = state.db().tenant(access.org_id).await?;
     let dataset = resolve(&mut tx, &access, path.dataset_id).await?;
     let count = datasets::item_count(&mut tx, access.org_id, dataset.id).await?;
@@ -355,7 +353,6 @@ async fn export(
     PathParams(path): PathParams<DatasetPath>,
 ) -> ApiResult<Response> {
     access.require(Need::Read)?;
-    access.require_not_embed()?;
     let mut tx = state.db().tenant(access.org_id).await?;
     let dataset = resolve(&mut tx, &access, path.dataset_id).await?;
     tx.commit().await?;

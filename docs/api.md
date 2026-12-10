@@ -145,8 +145,8 @@ Embed token claims: `{ "iss": "<embedKeyId>", "org": "<orgId>", "project": "<pro
   `POST …/datasets/{id}/to-suite` `{suiteId, assert}`.
   `GET …/export.jsonl` streams newline-delimited items in keyset chunks of 1,000, each read in its own short
   transaction, in insertion order. `to-suite` writes into the suite with exactly the check `POST …/suites/{id}/cases`
-  applies: the suite must belong to the caller's org (an org-level suite included), and an embed token must be pinned
-  to its target; anything else is `404 not_found`.
+  applies: the suite must belong to the caller's org (an org-level suite included) and carry `write`; anything else
+  is `404 not_found` (another tenant or project) or `403 permission_denied` (a known caller without the role).
 - Import bodies: `application/x-ndjson` (one JSON object per line) or `text/csv` (one header row). `input` is
   required; an absent or empty `context` cell is `[]`, an absent or empty `metadata` cell is `{}`, and a present
   cell must have its JSON shape (`context` also accepts a `|`-separated list). Unknown JSONL keys are ignored, so an
@@ -229,9 +229,11 @@ Server rules for embed-token requests:
   `Vary: Origin`, and never `Allow-Credentials` (embed requests carry no cookie). When the embed key has
   `allowedOrigins` (`POST …/embed-keys` `{name, allowedOrigins?: string[]}`), a request whose `Origin` is not
   listed is `403 permission_denied`.
-- A route is allowed only if the token's `views` include the view in the table above and its method is
-  covered by `permissions` (`read` for GET; `feedback` for `POST …/feedback`; `write_cases` for
-  `POST …/traces/{traceId}/cases`). Anything else is `403 permission_denied`.
+- A route is allowed only if it is in the table above and the token's `views` include its view, and its
+  method is covered by `permissions` (`read` for GET; `feedback` for `POST …/feedback`; `write_cases` for
+  `POST …/traces/{traceId}/cases`). A route that is not in the table serves no embed view, so an embed
+  token gets `403 permission_denied` on it; every dataset, prompt, judge, annotation, SLO, alert and
+  webhook route under `/v1/projects/{p}` is one of those.
 - Feedback posted with an embed token takes `externalUserId` from the token's `sub`; a body value is ignored.
 
 ## Overview

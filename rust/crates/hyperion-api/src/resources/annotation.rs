@@ -77,7 +77,6 @@ async fn list_queues(
     QueryParams(page): QueryParams<PaginationQuery>,
 ) -> ApiResult<Json<List<AnnotationQueueView>>> {
     access.require(Need::Read)?;
-    access.require_not_embed()?;
     let request = page.request()?;
     let mut tx = state.db().tenant(access.org_id).await?;
     let page = annotation::list_queues(&mut tx, access.org_id, access.project_id, &request).await?;

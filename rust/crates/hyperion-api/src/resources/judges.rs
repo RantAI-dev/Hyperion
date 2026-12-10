@@ -128,7 +128,6 @@ async fn list_judges(
     QueryParams(page): QueryParams<PaginationQuery>,
 ) -> ApiResult<Json<List<JudgeView>>> {
     access.require(Need::Read)?;
-    access.require_not_embed()?;
     let request = page.request()?;
     let mut tx = state.db().tenant(access.org_id).await?;
     let page = judges::list(&mut tx, access.org_id, access.project_id, &request).await?;
@@ -245,7 +244,6 @@ async fn list_calibration(
     PathParams(path): PathParams<JudgePath>,
 ) -> ApiResult<Json<List<CalibrationItemView>>> {
     access.require(Need::Read)?;
-    access.require_not_embed()?;
     let mut tx = state.db().tenant(access.org_id).await?;
     let judge = resolve(&mut tx, &access, path.judge_id).await?;
     let items = judges::calibration_items(&mut tx, access.org_id, judge.id).await?;
