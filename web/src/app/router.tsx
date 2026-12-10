@@ -91,4 +91,8 @@ export const router = createRouter({
   context: { queryClient },
   defaultPreload: "intent",
   scrollRestoration: true,
+  // Shown while a feature's chunk loads, and when a page throws while rendering.
+  defaultPendingComponent: () => <SkeletonRows rows={6} />,
+  defaultPendingMs: 150,
+  defaultErrorComponent: ({ error, reset }) => <ErrorCallout error={error} retry={reset} />,
 });

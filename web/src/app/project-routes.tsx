@@ -1,48 +1,56 @@
-import { type AnyRoute, createRoute } from "@tanstack/react-router";
-import { AgentPage, AgentsPage, NewAgentPage } from "../features/agents";
-import {
-  DatasetPage,
-  DatasetsPage,
-  JudgesPage,
-  PromptPage,
-  PromptsPage,
-} from "../features/library";
-import { MonitorsPage } from "../features/monitors";
-import { OverviewPage } from "../features/overview";
-import { NewScanPage, RedteamPage, ScanPage } from "../features/redteam";
-import { ReviewPage } from "../features/review";
-import { RunPage, RunsPage } from "../features/runs";
-import { SettingsPage } from "../features/settings";
-import { NewSuitePage, SuitePage, SuitesPage } from "../features/suites";
-import { SessionPage, TracePage, TracesPage } from "../features/traces";
+import { type AnyRoute, createRoute, lazyRouteComponent } from "@tanstack/react-router";
 
-/** Every page inside a project. Each feature exports its pages from its index.ts. */
+// Each feature is its own chunk, loaded the first time one of its pages opens. Features export
+// their pages from index.ts, so these imports are the only coupling between router and feature.
+const agents = () => import("../features/agents");
+const library = () => import("../features/library");
+const monitors = () => import("../features/monitors");
+const overview = () => import("../features/overview");
+const redteam = () => import("../features/redteam");
+const review = () => import("../features/review");
+const runs = () => import("../features/runs");
+const settings = () => import("../features/settings");
+const suites = () => import("../features/suites");
+const traces = () => import("../features/traces");
+
+/** Every page inside a project. */
 export function projectRoutes(parent: AnyRoute) {
-  const route = (path: string, component: () => React.ReactNode) =>
-    createRoute({ getParentRoute: () => parent, path, component });
+  const route = <M extends Record<string, unknown>>(
+    path: string,
+    load: () => Promise<M>,
+    page: keyof M & string,
+  ) =>
+    createRoute({
+      getParentRoute: () => parent,
+      path,
+      component: lazyRouteComponent(
+        load as () => Promise<Record<string, () => React.ReactNode>>,
+        page,
+      ),
+    });
   return [
-    route("/", OverviewPage),
-    route("/agents", AgentsPage),
-    route("/agents/new", NewAgentPage),
-    route("/agents/$targetId", AgentPage),
-    route("/runs", RunsPage),
-    route("/runs/$runId", RunPage),
-    route("/suites", SuitesPage),
-    route("/suites/new", NewSuitePage),
-    route("/suites/$suiteId", SuitePage),
-    route("/traces", TracesPage),
-    route("/traces/$traceId", TracePage),
-    route("/sessions/$sessionId", SessionPage),
-    route("/redteam", RedteamPage),
-    route("/redteam/new", NewScanPage),
-    route("/redteam/$scanId", ScanPage),
-    route("/settings", SettingsPage),
-    route("/monitors", MonitorsPage),
-    route("/review", ReviewPage),
-    route("/datasets", DatasetsPage),
-    route("/datasets/$datasetId", DatasetPage),
-    route("/prompts", PromptsPage),
-    route("/prompts/$promptKey", PromptPage),
-    route("/judges", JudgesPage),
+    route("/", overview, "OverviewPage"),
+    route("/agents", agents, "AgentsPage"),
+    route("/agents/new", agents, "NewAgentPage"),
+    route("/agents/$targetId", agents, "AgentPage"),
+    route("/runs", runs, "RunsPage"),
+    route("/runs/$runId", runs, "RunPage"),
+    route("/suites", suites, "SuitesPage"),
+    route("/suites/new", suites, "NewSuitePage"),
+    route("/suites/$suiteId", suites, "SuitePage"),
+    route("/traces", traces, "TracesPage"),
+    route("/traces/$traceId", traces, "TracePage"),
+    route("/sessions/$sessionId", traces, "SessionPage"),
+    route("/redteam", redteam, "RedteamPage"),
+    route("/redteam/new", redteam, "NewScanPage"),
+    route("/redteam/$scanId", redteam, "ScanPage"),
+    route("/settings", settings, "SettingsPage"),
+    route("/monitors", monitors, "MonitorsPage"),
+    route("/review", review, "ReviewPage"),
+    route("/datasets", library, "DatasetsPage"),
+    route("/datasets/$datasetId", library, "DatasetPage"),
+    route("/prompts", library, "PromptsPage"),
+    route("/prompts/$promptKey", library, "PromptPage"),
+    route("/judges", library, "JudgesPage"),
   ];
 }
