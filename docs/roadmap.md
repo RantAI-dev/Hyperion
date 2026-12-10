@@ -22,17 +22,17 @@ reviewed, merged into `main` by the lead and pushed.
 | Id | Slice | Paths | Status |
 |---|---|---|---|
 | M0 | Foundation and contracts | everything | done |
-| M1-a | Core: rule metrics, stats, comparison, gate evaluation | `rust/crates/hyperion-core/` | todo |
+| M1-a | Core: rule metrics, stats, comparison, gate evaluation | `rust/crates/hyperion-core/` | done |
 | M1-b | Providers: targets, judges, cache | `rust/crates/hyperion-providers/` | todo |
 | M1-c | Runner + CLI local mode + reports + promptfoo import | `rust/crates/hyperion-eval/`, `rust/crates/hyperion-cli/` | todo |
 | M2-a | DB: repositories, RLS session, queue | `rust/crates/hyperion-db/` | todo |
 | M2-b | API: auth, orgs, projects, keys, targets, suites, runs, gate | `rust/crates/hyperion-api/` | todo |
 | M2-c | Worker: run jobs, publish trigger, webhooks | `rust/crates/hyperion-worker/` | todo |
-| M2-ui | Web: shell, auth, overview, targets, suites, runs, compare | `web/` | todo |
+| M2-ui | Web: shell, auth, overview, targets, suites, runs, compare | `web/` | done |
 | M3-a | OTLP ingest + normalisation + cost | `rust/crates/hyperion-api/src/otlp/`, `hyperion-core/src/genai/` | todo |
 | M3-b | Traces API, trace → case, feedback, online evaluators | api + worker | todo |
-| M3-ui | Traces, sessions, trace waterfall, feedback | `web/` | todo |
-| M4-a | Red team generators + scans | `hyperion-core/src/redteam/`, api, worker | todo |
+| M3-ui | Traces, sessions, trace waterfall, feedback | `web/` | done |
+| M4-a | Red team generators + scans | `hyperion-core/src/redteam/`, api, worker | core done; scans with M2-b/M2-c |
 | M4-b | Embed keys, JWT, provisioning | api | todo |
-| M4-ui | `packages/embed` components, red-team screens | `packages/embed/`, `web/` | todo |
-| M5-* | Datasets, prompts, judges, annotation, alerts, audit, secrets | api, worker, web | todo |
+| M4-ui | `packages/embed` components, red-team screens | `packages/embed/`, `web/` | done |
+| M5-* | Datasets, prompts, judges, annotation, alerts, audit, secrets | api, worker, web | web done; api and worker todo |

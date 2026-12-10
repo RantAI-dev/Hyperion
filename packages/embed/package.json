@@ -1,0 +1,18 @@
+{
+  "name": "@hyperion/embed",
+  "private": true,
+  "type": "module",
+  "description": "<hyperion-*> custom elements that show Hyperion views inside a host product.",
+  "scripts": {
+    "build": "vite build",
+    "typecheck": "tsc --noEmit -p .",
+    "test": "bun test src"
+  },
+  "dependencies": {
+    "lit": "3.3.1"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.5",
+    "vite": "8.4.2"
+  }
+}

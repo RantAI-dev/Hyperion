@@ -18,17 +18,23 @@ export function Embedding({ orgId, projectId }: { orgId: string; projectId: stri
   const toast = useToast();
   const path = `/v1/orgs/${orgId}/embed-keys`;
   const [name, setName] = useState("");
+  const [sites, setSites] = useState("");
   const [created, setCreated] = useState<{ embedKey: EmbedKey; secret: string } | null>(null);
   const keys = useQuery({
     queryKey: ["embed-keys", orgId],
     queryFn: () => api.get<{ data: EmbedKey[] }>(path),
   });
   const create = useMutation({
-    mutationFn: () => api.post<{ embedKey: EmbedKey; secret: string }>(path, { name }),
+    mutationFn: () =>
+      api.post<{ embedKey: EmbedKey; secret: string }>(path, {
+        name,
+        allowedOrigins: sites.split(/[\s,]+/).filter(Boolean),
+      }),
     onSuccess: (result) => {
       client.invalidateQueries({ queryKey: ["embed-keys", orgId] });
       setCreated(result);
       setName("");
+      setSites("");
     },
   });
   const revoke = useMutation({
@@ -61,6 +67,7 @@ export function Embedding({ orgId, projectId }: { orgId: string; projectId: stri
                 <tr>
                   <th>Name</th>
                   <th>Key ID</th>
+                  <th>Sites</th>
                   <th>Created</th>
                   <th>
                     <span className="visually-hidden">Action</span>
@@ -72,6 +79,13 @@ export function Embedding({ orgId, projectId }: { orgId: string; projectId: stri
                   <tr key={k.id}>
                     <td>{k.name}</td>
                     <td className="data">{k.id}</td>
+                    <td>
+                      {k.allowedOrigins.length === 0 ? (
+                        <span className="faint">Any site</span>
+                      ) : (
+                        k.allowedOrigins.join(", ")
+                      )}
+                    </td>
                     <td className="faint">{ago(k.createdAt)}</td>
                     <td className="num">
                       <button
@@ -115,6 +129,21 @@ export function Embedding({ orgId, projectId }: { orgId: string; projectId: stri
               />
             )}
           </Field>
+          <Field
+            label="Sites allowed to show it"
+            hint="Optional. Separate with spaces. Leave empty to allow any site."
+            error={err?.fieldError("allowedOrigins")}
+          >
+            {(p) => (
+              <input
+                {...p}
+                className="input"
+                placeholder="https://seller.example.com"
+                value={sites}
+                onChange={(e) => setSites(e.target.value)}
+              />
+            )}
+          </Field>
           <button
             type="submit"
             className="btn"
@@ -150,12 +179,17 @@ const token = await new SignJWT({
   .sign(new TextEncoder().encode(process.env.HYPERION_EMBED_SECRET));`}</pre>
         <pre className="code">{`<!-- Page -->
 <script type="module" src="${origin}/embed/hyperion.js"></script>
-<hyperion-agent-quality
-  base-url="${origin}"
-  token="…"
-  agent="support-bot"
-  locale="id"
-></hyperion-agent-quality>`}</pre>
+<hyperion-agent-quality agent="support-bot" locale="id"></hyperion-agent-quality>
+<hyperion-feedback trace="…"></hyperion-feedback>
+
+<script type="module">
+  // Fetch a fresh token from your server whenever the current one is about to expire.
+  const tokenProvider = () => fetch("/api/hyperion-token").then((r) => r.text());
+  for (const el of document.querySelectorAll("hyperion-agent-quality, hyperion-feedback")) {
+    el.tokenProvider = tokenProvider;
+    tokenProvider().then((token) => { el.token = token; });
+  }
+</script>`}</pre>
       </Section>
       {created ? (
         <OneTimeSecret
