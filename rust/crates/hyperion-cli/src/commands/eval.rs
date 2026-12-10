@@ -442,10 +442,18 @@ fn print_summary(report: &RunReport) {
         summary.ci_low * 100.0,
         summary.ci_high * 100.0
     );
+    let cost = summary.cost_micro_usd.map_or_else(
+        || "unknown".to_owned(),
+        |cost| format!("${:.6}", cost.0 as f64 / 1_000_000.0),
+    );
+    let partial = if summary.is_cost_partial {
+        " (some calls are unpriced)"
+    } else {
+        ""
+    };
     println!(
-        "p95 latency {} ms · cost ${:.6}",
-        summary.latency_p95_ms,
-        summary.cost_micro_usd.0 as f64 / 1_000_000.0
+        "p95 latency {} ms · cost {cost}{partial}",
+        summary.latency_p95_ms
     );
     print_run_tail(report);
 }

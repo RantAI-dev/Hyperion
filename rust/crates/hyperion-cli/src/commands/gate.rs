@@ -64,11 +64,19 @@ fn execute(args: &GateArgs) -> Result<u8, String> {
         ..GateSpec::default()
     };
     let required = hyperion_eval::required_keys(&report);
-    let Some(summary) = &report.summary else {
+    // The status decides first: a run that did not succeed cannot pass a gate, summary or not.
+    if report.status != hyperion_core::RunStatus::Succeeded {
         println!("gate: failed");
         println!(
             "  run_not_successful  The run {} before it finished, so the gate cannot pass.",
             report.status.as_str()
+        );
+        return Ok(exit::GATE_FAILED);
+    }
+    let Some(summary) = &report.summary else {
+        println!("gate: failed");
+        println!(
+            "  run_not_successful  The run finished without a summary, so the gate cannot pass."
         );
         return Ok(exit::GATE_FAILED);
     };
