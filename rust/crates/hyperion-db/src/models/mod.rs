@@ -1,0 +1,9 @@
+//! Row structs, one module per area. Every type that crosses the wire is `camelCase`; secret
+//! columns are never serialized.
+
+pub mod identity;
+pub mod ops;
+pub mod project;
+pub mod run;
+pub mod suite;
+pub mod target;

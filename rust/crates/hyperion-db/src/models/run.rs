@@ -1,0 +1,88 @@
+//! Runs, their trials, and the scores both carry.
+use chrono::{DateTime, Utc};
+use hyperion_core::{RunSummary, TargetOutput};
+use serde::Serialize;
+use serde_json::Value;
+use sqlx::types::Json;
+use uuid::Uuid;
+
+#[derive(Debug, Clone, sqlx::FromRow, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Run {
+    pub id: Uuid,
+    pub org_id: Uuid,
+    pub project_id: Uuid,
+    pub suite_id: Uuid,
+    pub target_id: Uuid,
+    pub target_version_id: Option<Uuid>,
+    pub status: String,
+    pub trigger: String,
+    pub resolved_suite: Value,
+    pub summary: Option<Json<RunSummary>>,
+    pub gate_result: Option<Value>,
+    pub baseline_run_id: Option<Uuid>,
+    pub comparison: Option<Value>,
+    pub error: Option<Value>,
+    pub progress_done: i32,
+    pub progress_total: i32,
+    pub cost_micro_usd: i64,
+    pub estimated_cost_micro_usd: Option<i64>,
+    pub budget_micro_usd: Option<i64>,
+    pub is_redteam: bool,
+    pub created_by: Option<Uuid>,
+    pub started_at: Option<DateTime<Utc>>,
+    pub finished_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Trial {
+    pub id: Uuid,
+    pub org_id: Uuid,
+    pub project_id: Uuid,
+    pub run_id: Uuid,
+    pub case_key: String,
+    /// 0-based index of the trial within its case.
+    pub index: i32,
+    pub output: Option<Json<TargetOutput>>,
+    pub is_passed: bool,
+    pub error: Option<String>,
+    pub latency_ms: Option<i64>,
+    pub cost_micro_usd: i64,
+    pub judge_cost_micro_usd: i64,
+    pub trace_id: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScoreRecord {
+    pub id: Uuid,
+    pub org_id: Uuid,
+    pub project_id: Uuid,
+    pub run_id: Option<Uuid>,
+    pub trial_id: Option<Uuid>,
+    pub trace_id: Option<String>,
+    pub span_id: Option<String>,
+    pub metric: String,
+    pub value: f64,
+    pub is_passed: bool,
+    pub source: String,
+    pub reason: Option<String>,
+    pub judge_id: Option<Uuid>,
+    pub user_id: Option<Uuid>,
+    pub online_evaluator_id: Option<Uuid>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Filters a run list accepts; each is optional and combines with AND.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RunFilters<'a> {
+    pub suite_id: Option<Uuid>,
+    pub target_id: Option<Uuid>,
+    pub status: Option<&'a str>,
+}

@@ -1,0 +1,122 @@
+//! Trials: one target call per case and repetition, with the scores it earned.
+use hyperion_core::{Score, TargetOutput};
+use sqlx::PgConnection;
+use sqlx::types::Json;
+use uuid::Uuid;
+
+use crate::error::DbError;
+use crate::models::run::Trial;
+use crate::repo::scores;
+
+/// What a finished trial carries; its scores are written in the same call.
+pub struct NewTrial<'a> {
+    pub org_id: Uuid,
+    pub project_id: Uuid,
+    pub run_id: Uuid,
+    pub case_key: &'a str,
+    pub index: u32,
+    pub output: Option<&'a TargetOutput>,
+    pub is_passed: bool,
+    pub error: Option<&'a str>,
+    pub latency_ms: Option<i64>,
+    pub cost_micro_usd: i64,
+    pub judge_cost_micro_usd: i64,
+    pub trace_id: Option<&'a str>,
+    pub scores: &'a [Score],
+}
+
+/// Inserts a trial and its scores.
+///
+/// # Errors
+/// `DbError::Conflict` when the same case and index was already written for the run.
+pub async fn insert(conn: &mut PgConnection, trial: NewTrial<'_>) -> Result<Trial, DbError> {
+    let row = sqlx::query_as::<_, Trial>(
+        "insert into trials
+           (id, org_id, project_id, run_id, case_key, index, output, is_passed, error,
+            latency_ms, cost_micro_usd, judge_cost_micro_usd, trace_id)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) returning *",
+    )
+    .bind(Uuid::now_v7())
+    .bind(trial.org_id)
+    .bind(trial.project_id)
+    .bind(trial.run_id)
+    .bind(trial.case_key)
+    .bind(i32::try_from(trial.index).unwrap_or(i32::MAX))
+    .bind(trial.output.map(Json))
+    .bind(trial.is_passed)
+    .bind(trial.error)
+    .bind(trial.latency_ms)
+    .bind(trial.cost_micro_usd)
+    .bind(trial.judge_cost_micro_usd)
+    .bind(trial.trace_id)
+    .fetch_one(&mut *conn)
+    .await?;
+
+    for score in trial.scores {
+        scores::insert(
+            &mut *conn,
+            &scores::NewScore {
+                org_id: trial.org_id,
+                project_id: trial.project_id,
+                run_id: Some(trial.run_id),
+                trial_id: Some(row.id),
+                trace_id: None,
+                span_id: None,
+                metric: &score.metric,
+                value: score.value,
+                is_passed: score.is_passed,
+                source: score.source,
+                reason: score.reason.as_deref(),
+                judge_id: None,
+                user_id: None,
+                online_evaluator_id: None,
+            },
+        )
+        .await?;
+    }
+    Ok(row)
+}
+
+/// A run's trials, ordered by case and repetition.
+///
+/// # Errors
+/// A driver error.
+pub async fn list(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    run_id: Uuid,
+) -> Result<Vec<Trial>, DbError> {
+    let trials = sqlx::query_as::<_, Trial>(
+        "select * from trials where org_id = $1 and run_id = $2 order by case_key, index",
+    )
+    .bind(org_id)
+    .bind(run_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(trials)
+}
+
+/// One trial with the scores that point at it.
+///
+/// # Errors
+/// `DbError::NotFound` when the trial is not this tenant's.
+pub async fn index(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    id: Uuid,
+) -> Result<(Trial, Vec<crate::models::run::ScoreRecord>), DbError> {
+    let trial = sqlx::query_as::<_, Trial>("select * from trials where org_id = $1 and id = $2")
+        .bind(org_id)
+        .bind(id)
+        .fetch_optional(&mut *conn)
+        .await?
+        .ok_or(DbError::NotFound)?;
+    let scores = sqlx::query_as::<_, crate::models::run::ScoreRecord>(
+        "select * from scores where org_id = $1 and trial_id = $2 order by metric, id",
+    )
+    .bind(org_id)
+    .bind(id)
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok((trial, scores))
+}

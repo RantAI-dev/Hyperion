@@ -21,5 +21,11 @@ tokio = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 
+[features]
+# The harness in `testing.rs`; on by default so this crate's own tests can use it, and other
+# crates' dev-dependencies can name it explicitly.
+default = ["testing"]
+testing = []
+
 [dev-dependencies]
 tokio = { workspace = true }

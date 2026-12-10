@@ -1,0 +1,179 @@
+//! The job queue: one `jobs` table, claimed with `FOR UPDATE SKIP LOCKED` in a security-definer
+//! function so a worker can find work across tenants before it knows the tenant.
+use chrono::{DateTime, Utc};
+use serde_json::Value;
+use sqlx::PgConnection;
+use uuid::Uuid;
+
+use crate::Db;
+use crate::error::DbError;
+use crate::models::ops::{ClaimedJob, Job};
+
+/// What a new job needs.
+pub struct NewJob<'a> {
+    pub org_id: Uuid,
+    pub project_id: Option<Uuid>,
+    pub kind: &'a str,
+    pub payload: &'a Value,
+    /// An active job with the same key is returned instead of a second one.
+    pub dedupe_key: Option<&'a str>,
+    /// When the job may run; `None` means now.
+    pub run_after: Option<DateTime<Utc>>,
+}
+
+/// Queues a job. A duplicate active `dedupe_key` returns the existing job's id, not an error.
+///
+/// # Errors
+/// `DbError::Conflict` when the insert was suppressed without an existing row to return.
+pub async fn enqueue(conn: &mut PgConnection, new: &NewJob<'_>) -> Result<Uuid, DbError> {
+    let inserted = sqlx::query_scalar::<_, Uuid>(
+        "insert into jobs (id, org_id, project_id, kind, payload, dedupe_key, run_after)
+         values ($1, $2, $3, $4, $5, $6, coalesce($7::timestamptz, now()))
+         on conflict (dedupe_key) where dedupe_key is not null and status in ('queued', 'running')
+         do nothing
+         returning id",
+    )
+    .bind(Uuid::now_v7())
+    .bind(new.org_id)
+    .bind(new.project_id)
+    .bind(new.kind)
+    .bind(new.payload)
+    .bind(new.dedupe_key)
+    .bind(new.run_after)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if let Some(id) = inserted {
+        return Ok(id);
+    }
+    let dedupe_key = new.dedupe_key.ok_or(DbError::NotFound)?;
+    sqlx::query_scalar::<_, Uuid>(
+        "select id from jobs
+         where org_id = $1 and dedupe_key = $2 and status in ('queued', 'running')",
+    )
+    .bind(new.org_id)
+    .bind(dedupe_key)
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or(DbError::NotFound)
+}
+
+/// Claims the next due job of any tenant and commits before returning it, so the worker can run
+/// it in its own tenant transaction.
+///
+/// # Errors
+/// A driver error.
+pub async fn claim(db: &Db, worker: &str, kinds: &[String]) -> Result<Option<ClaimedJob>, DbError> {
+    let mut tx = db.system().await?;
+    let job = sqlx::query_as::<_, ClaimedJob>(
+        "select id, org_id, project_id, kind, payload, attempts
+         from hyperion_claim_job($1, $2)",
+    )
+    .bind(worker)
+    .bind(kinds)
+    .fetch_optional(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(job)
+}
+
+/// Finds a job of the tenant.
+///
+/// # Errors
+/// A driver error.
+pub async fn get(conn: &mut PgConnection, org_id: Uuid, id: Uuid) -> Result<Option<Job>, DbError> {
+    let job = sqlx::query_as::<_, Job>("select * from jobs where org_id = $1 and id = $2")
+        .bind(org_id)
+        .bind(id)
+        .fetch_optional(&mut *conn)
+        .await?;
+    Ok(job)
+}
+
+/// Marks a job done, in its tenant's transaction.
+///
+/// # Errors
+/// `DbError::NotFound` when the job does not exist in this tenant.
+pub async fn succeed(db: &Db, org_id: Uuid, id: Uuid) -> Result<Job, DbError> {
+    let mut tx = db.tenant(org_id).await?;
+    let job = sqlx::query_as::<_, Job>(
+        "update jobs set status = 'succeeded', locked_at = null, locked_by = null
+         where org_id = $1 and id = $2 returning *",
+    )
+    .bind(org_id)
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(DbError::NotFound)?;
+    tx.commit().await?;
+    Ok(job)
+}
+
+/// Marks a job failed, or returns it to the queue with exponential back-off while it has attempts
+/// left. Runs in the job's tenant transaction.
+///
+/// # Errors
+/// `DbError::NotFound` when the job does not exist in this tenant.
+pub async fn fail(
+    db: &Db,
+    org_id: Uuid,
+    id: Uuid,
+    error: &str,
+    retry: bool,
+) -> Result<Job, DbError> {
+    let mut tx = db.tenant(org_id).await?;
+    let job = sqlx::query_as::<_, Job>(
+        "update jobs set
+           status = case when $3 and attempts < max_attempts then 'queued' else 'failed' end,
+           run_after = case when $3 and attempts < max_attempts
+                            then now() + make_interval(
+                              secs => (10 * power(2, greatest(attempts - 1, 0)))::double precision)
+                            else run_after end,
+           locked_at = null, locked_by = null, last_error = $4
+         where org_id = $1 and id = $2 returning *",
+    )
+    .bind(org_id)
+    .bind(id)
+    .bind(retry)
+    .bind(error)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(DbError::NotFound)?;
+    tx.commit().await?;
+    Ok(job)
+}
+
+/// Cancels every queued or running job that belongs to a run.
+///
+/// # Errors
+/// A driver error.
+pub async fn cancel_for_run(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    run_id: Uuid,
+) -> Result<u64, DbError> {
+    let result = sqlx::query(
+        "update jobs set status = 'cancelled'
+         where org_id = $1 and status in ('queued', 'running')
+           and (payload->>'runId' = $2::text or dedupe_key = concat('run:', $2::text))",
+    )
+    .bind(org_id)
+    .bind(run_id)
+    .execute(&mut *conn)
+    .await?;
+    Ok(result.rows_affected())
+}
+
+/// Returns jobs whose worker stopped responding to the queue, or fails them once they are out of
+/// attempts. The count is how many rows changed.
+///
+/// # Errors
+/// A driver error.
+pub async fn requeue_stale(db: &Db, stale_seconds: i32) -> Result<i32, DbError> {
+    let mut tx = db.system().await?;
+    let changed = sqlx::query_scalar::<_, i32>("select hyperion_requeue_stale_jobs($1)")
+        .bind(stale_seconds)
+        .fetch_one(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(changed)
+}
