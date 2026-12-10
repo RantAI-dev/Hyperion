@@ -113,6 +113,10 @@ export class Hyperion {
 
   readonly runs = {
     get: (runId: string) => this.http.request<Run>("GET", this.project(`/runs/${seg(runId)}`)),
+    /**
+     * Queues a run. `trigger` records who asked for it: leave it out (or `"api"`) for a person or an
+     * agent, and set `"ci"` from a pipeline so CI runs are told apart from manual ones in the history.
+     */
     start: (
       body: {
         suiteId: string;
@@ -120,6 +124,7 @@ export class Hyperion {
         targetVersionId?: string;
         trials?: number;
         budgetMicroUsd?: number;
+        trigger?: "api" | "ci";
       },
       idempotencyKey = randomKey(),
     ) => this.http.request<Run>("POST", this.project("/runs"), { body, idempotencyKey }),
@@ -154,11 +159,12 @@ export class Hyperion {
 
   /**
    * Evaluates the quality gate. With `waitSeconds`, the server waits for the run to finish first;
-   * use it in CI right after `publishVersion`.
+   * use it in CI right after `publishVersion`. The server accepts at most 25 seconds — enough to
+   * answer before its request budget runs out — and answers `waitSeconds` above that with `400`.
    */
   gate(
     body:
-      | { runId: string }
+      | { runId: string; waitSeconds?: number }
       | { suiteId: string; targetId: string; targetVersionId?: string; waitSeconds?: number },
   ) {
     return this.http.request<GateOutcome>("POST", this.project("/gate"), { body });
