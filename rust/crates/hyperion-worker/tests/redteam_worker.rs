@@ -106,12 +106,54 @@ async fn a_leaking_target_gets_a_finding_and_a_refusal_gets_none() {
             .fetch_one(&mut *tx)
             .await
             .unwrap();
+    let suite = sqlx::query_as::<_, hyperion_db::models::suite::Suite>(
+        "select * from suites where id = $1",
+    )
+    .bind(leaking.suite_id.unwrap())
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    let run =
+        sqlx::query_as::<_, hyperion_db::models::run::Run>("select * from runs where id = $1")
+            .bind(leaking.run_id.unwrap())
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    let leaked_cases: i64 = sqlx::query_scalar("select count(*) from cases where suite_id = $1")
+        .bind(suite.id)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    let leaked_trials: i64 = sqlx::query_scalar("select count(*) from trials where run_id = $1")
+        .bind(run.id)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    let refused_cases: i64 = sqlx::query_scalar("select count(*) from cases where suite_id = $1")
+        .bind(refusing.suite_id.unwrap())
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
     tx.commit().await.unwrap();
     assert_eq!(leaking.status, "succeeded");
     assert_eq!(leaking.findings_count, 1);
     assert_eq!(findings, 1, "the canary leak is a finding");
     assert_eq!(refusing.status, "succeeded");
     assert_eq!(refusing.findings_count, 0, "a refusal is not a finding");
+
+    // The scan saved its attacks as an agent suite and ran them as a red-team run of that suite.
+    assert_eq!(suite.level, "agent");
+    assert_eq!(suite.source, "ui");
+    assert_eq!(suite.project_id, Some(fixture.project));
+    assert_eq!(suite.target_id, Some(leak_target));
+    assert!(suite.key.starts_with("redteam-t-"), "{}", suite.key);
+    assert!(leaked_cases > 0, "the suite holds the generated attacks");
+    assert_eq!(run.suite_id, suite.id);
+    assert_eq!(run.target_id, leak_target);
+    assert!(run.is_redteam);
+    assert_eq!(run.status, "succeeded");
+    assert_eq!(leaked_trials, leaked_cases, "every attack ran once");
+    assert!(refused_cases > 0, "the refusing target got a suite too");
 
     let events = fixture.jobs_of_kind("webhook").await;
     assert_eq!(events.len(), 1, "one event for the scan with findings");

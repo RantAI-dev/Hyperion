@@ -47,6 +47,33 @@ pub async fn set_status(
     Ok(())
 }
 
+/// Records the suite the scan's attacks were saved as and the run they executed in.
+///
+/// # Errors
+/// `DbError::NotFound` when the scan is not this tenant's.
+pub async fn link_suite_and_run(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    scan_id: Uuid,
+    suite_id: Uuid,
+    run_id: Uuid,
+) -> Result<(), DbError> {
+    let changed = sqlx::query(
+        "update redteam_scans set suite_id = $3, run_id = $4
+         where org_id = $1 and id = $2",
+    )
+    .bind(org_id)
+    .bind(scan_id)
+    .bind(suite_id)
+    .bind(run_id)
+    .execute(&mut *conn)
+    .await?;
+    if changed.rows_affected() == 0 {
+        return Err(DbError::NotFound);
+    }
+    Ok(())
+}
+
 /// Records how many findings the scan produced.
 ///
 /// # Errors

@@ -1,18 +1,28 @@
-//! `redteam_scan`: generate attack cases, run them, and record one finding per failed case.
+//! `redteam_scan`: generate attack cases, save them as a suite, run that suite as a red-team run,
+//! and record one finding per failed case.
+//!
+//! A scan is not a second kind of run. Its attacks become an `agent` suite (so the owner can reread
+//! and rerun them), that suite is queued and run through the same path as any `eval_run`, and the
+//! scan row remembers both ids. A retried job reuses the run it already created.
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
-use hyperion_core::redteam::{finding_from_trial, generate};
+use chrono::Utc;
+use hyperion_core::SuiteSpec;
+use hyperion_core::redteam::{ScanConfig, finding_from_trial, generate};
 use hyperion_db::models::ops::ClaimedJob;
-use hyperion_db::repo::{judges, redteam};
-use hyperion_eval::{NoopObserver, RunPlan, Runner};
+use hyperion_db::models::redteam::RedteamScan;
+use hyperion_db::models::run::Run;
+use hyperion_db::repo::{redteam, runs, suites};
+use hyperion_eval::RunReport;
 use serde_json::json;
+use sqlx::PgConnection;
+use uuid::Uuid;
 
 use crate::error::JobError;
 use crate::payloads;
 use crate::worker::Worker;
 
-use super::eval_run::secrets_for;
+use super::eval_run;
 
 /// Handles one `redteam_scan` job.
 ///
@@ -35,120 +45,168 @@ pub async fn handle(worker: &Worker, job: &ClaimedJob) -> Result<(), JobError> {
     let config = match payloads::scan_config(&scan.config) {
         Ok(config) => config,
         Err(error) => {
-            redteam::set_status(&mut tx, org_id, scan.id, "failed")
-                .await
-                .map_err(JobError::from)?;
+            fail_scan(&mut tx, org_id, scan.id).await?;
             tx.commit().await.map_err(JobError::from)?;
             return Err(error);
         }
     };
-    let target_spec = match super::eval_run::target_for_scan(&mut tx, org_id, scan.target_id).await
-    {
-        Ok(spec) => spec,
-        Err(error) => {
-            if !error.retryable {
-                redteam::set_status(&mut tx, org_id, scan.id, "failed")
-                    .await
-                    .map_err(JobError::from)?;
-                tx.commit().await.map_err(JobError::from)?;
-            }
-            return Err(error);
-        }
+    tx.commit().await.map_err(JobError::from)?;
+
+    let run = match existing_run(worker, org_id, &scan).await? {
+        Some(run) => run,
+        None => match suite_and_run(worker, org_id, &scan, &config).await {
+            Ok(run) => run,
+            Err(error) => return Err(fail_scan_with(worker, org_id, scan.id, error).await),
+        },
     };
-    if !target_spec.target.is_redteam_allowed {
-        redteam::set_status(&mut tx, org_id, scan.id, "failed")
+
+    let report = if is_terminal(&run) {
+        // A retried job whose run already finished reads the stored result back instead of
+        // attacking the target a second time.
+        if run.status != "succeeded" {
+            let mut tx = worker.db.tenant(org_id).await.map_err(JobError::from)?;
+            fail_scan(&mut tx, org_id, scan.id).await?;
+            tx.commit().await.map_err(JobError::from)?;
+            return Ok(());
+        }
+        let mut tx = worker.db.tenant(org_id).await.map_err(JobError::from)?;
+        let report = eval_run::stored_report(&mut tx, org_id, &run).await?;
+        tx.commit().await.map_err(JobError::from)?;
+        report
+    } else {
+        let mut tx = worker.db.tenant(org_id).await.map_err(JobError::from)?;
+        redteam::set_status(&mut tx, org_id, scan.id, "running")
             .await
             .map_err(JobError::from)?;
         tx.commit().await.map_err(JobError::from)?;
-        return Err(JobError::permanent("redteam_not_confirmed"));
-    }
-    let secrets = match secrets_for(worker, &mut tx, org_id, scan.project_id).await {
-        Ok(secrets) => secrets,
-        Err(error) => {
-            redteam::set_status(&mut tx, org_id, scan.id, "failed")
-                .await
-                .map_err(JobError::from)?;
-            tx.commit().await.map_err(JobError::from)?;
-            return Err(error);
+        match eval_run::execute(worker, job, &run).await {
+            Ok(report) => report,
+            Err(error) => return Err(fail_scan_with(worker, org_id, scan.id, error).await),
         }
     };
-    let judge_row = judges::default_for_project(&mut tx, org_id, scan.project_id)
-        .await
-        .map_err(JobError::from)?;
-    redteam::set_status(&mut tx, org_id, scan.id, "running")
+
+    record_findings(worker, job, org_id, &scan, &run, &report).await
+}
+
+fn is_terminal(run: &Run) -> bool {
+    matches!(run.status.as_str(), "succeeded" | "failed" | "cancelled")
+}
+
+/// The run an earlier attempt of this job created, if there is one.
+async fn existing_run(
+    worker: &Worker,
+    org_id: Uuid,
+    scan: &RedteamScan,
+) -> Result<Option<Run>, JobError> {
+    let Some(run_id) = scan.run_id else {
+        return Ok(None);
+    };
+    let mut tx = worker.db.tenant(org_id).await.map_err(JobError::from)?;
+    let run = runs::get(&mut tx, org_id, run_id)
         .await
         .map_err(JobError::from)?;
     tx.commit().await.map_err(JobError::from)?;
+    Ok(run)
+}
 
-    let suite_key = format!("redteam-{}", scan.id.simple());
-    let suite = match generate(&config, &suite_key) {
-        Ok(suite) => suite,
-        Err(error) => {
-            let mut tx = worker.db.tenant(org_id).await.map_err(JobError::from)?;
-            redteam::set_status(&mut tx, org_id, scan.id, "failed")
-                .await
-                .map_err(JobError::from)?;
-            tx.commit().await.map_err(JobError::from)?;
-            return Err(JobError::broken(format!(
-                "the scan config was refused: {error}"
-            )));
-        }
-    };
-    let target = match crate::targets::build(
-        &target_spec,
-        &secrets,
-        worker.client.clone(),
-        worker.config.egress.clone(),
-        Arc::clone(&worker.prices),
-    ) {
-        Ok(target) => target,
-        Err(error) => {
-            let mut tx = worker.db.tenant(org_id).await.map_err(JobError::from)?;
-            redteam::set_status(&mut tx, org_id, scan.id, "failed")
-                .await
-                .map_err(JobError::from)?;
-            tx.commit().await.map_err(JobError::from)?;
-            return Err(error);
-        }
-    };
-    let judge = match &judge_row {
-        Some(row) => Some(crate::judges::build_with_client(
-            row,
-            &secrets,
-            worker.client.clone(),
-            worker.config.egress.clone(),
-            Arc::clone(&worker.prices),
-        )?),
-        None => None,
-    };
+/// Generates the attacks, saves them as an agent suite and queues that suite as a red-team run.
+async fn suite_and_run(
+    worker: &Worker,
+    org_id: Uuid,
+    scan: &RedteamScan,
+    config: &ScanConfig,
+) -> Result<Run, JobError> {
+    let mut tx = worker.db.tenant(org_id).await.map_err(JobError::from)?;
+    let target = eval_run::target_for_scan(&mut tx, org_id, scan.target_id).await?;
+    if !target.target.is_redteam_allowed {
+        return Err(JobError::permanent("redteam_not_confirmed"));
+    }
+    let key = suite_key(&target.target.key, Utc::now());
+    let spec = generate(config, &key)
+        .map_err(|error| JobError::broken(format!("the scan config was refused: {error}")))?;
+    let (suite, _) = suites::upsert_from_spec(
+        &mut tx,
+        Some(org_id),
+        Some(scan.project_id),
+        Some(scan.target_id),
+        "agent",
+        &spec,
+        // The suite is the owner's: the web labels it "Edited here" rather than "Repository", and
+        // an edit in the UI is not overwritten by a file push that never happens.
+        "ui",
+    )
+    .await
+    .map_err(JobError::from)?;
+    let resolved = serde_json::to_value(&spec)
+        .map_err(|error| JobError::broken(format!("the scan suite did not serialise: {error}")))?;
+    let run = runs::create(
+        &mut tx,
+        &runs::NewRun {
+            org_id,
+            project_id: scan.project_id,
+            suite_id: suite.id,
+            target_id: scan.target_id,
+            target_version_id: target.version.as_ref().map(|version| version.id),
+            trigger: "api",
+            resolved_suite: &resolved,
+            baseline_run_id: None,
+            estimated_cost_micro_usd: None,
+            budget_micro_usd: None,
+            is_redteam: true,
+            created_by: scan.confirmed_by,
+        },
+    )
+    .await
+    .map_err(JobError::from)?;
+    redteam::link_suite_and_run(&mut tx, org_id, scan.id, suite.id, run.id)
+        .await
+        .map_err(JobError::from)?;
+    tx.commit().await.map_err(JobError::from)?;
+    Ok(run)
+}
 
-    let cases: BTreeMap<String, _> = suite
+/// `redteam-<target key>-<yyyymmdd-hhmm>`, lower kebab and at most 64 characters so it is a legal
+/// suite key whatever the target's key holds.
+fn suite_key(target_key: &str, at: chrono::DateTime<Utc>) -> String {
+    let mut slug = String::with_capacity(target_key.len());
+    let mut last_dash = true;
+    for character in target_key.chars() {
+        if character.is_ascii_alphanumeric() {
+            slug.push(character.to_ascii_lowercase());
+            last_dash = false;
+        } else if !last_dash {
+            slug.push('-');
+            last_dash = true;
+        }
+    }
+    let slug = slug.trim_matches('-');
+    let slug = if slug.is_empty() { "target" } else { slug };
+    let stamp = at.format("%Y%m%d-%H%M");
+    // "redteam-" + "-" + the stamp take 22 bytes; a suite key stops at 64.
+    let room = 64 - 9 - stamp.to_string().len();
+    let slug: String = slug.bytes().take(room).map(char::from).collect();
+    format!("redteam-{}-{stamp}", slug.trim_end_matches('-'))
+}
+
+/// One finding per failed trial, replacing whatever a previous attempt wrote.
+async fn record_findings(
+    worker: &Worker,
+    job: &ClaimedJob,
+    org_id: Uuid,
+    scan: &RedteamScan,
+    run: &Run,
+    report: &RunReport,
+) -> Result<(), JobError> {
+    let spec: SuiteSpec = serde_json::from_value(run.resolved_suite.clone())
+        .map_err(|error| JobError::broken(format!("the scan suite did not read back: {error}")))?;
+    let cases: BTreeMap<String, _> = spec
         .cases
         .iter()
         .map(|case| (case.key.clone(), case.clone()))
         .collect();
-    let plan = RunPlan {
-        suite,
-        required_case_keys: Default::default(),
-        trials: Some(1),
-        budget_micro_usd: None,
-        concurrency: None,
-    };
-    let runner = Runner::new(target, judge, Arc::clone(&worker.prices));
-    let report = match runner.run(&plan, &NoopObserver).await {
-        Ok(report) => report,
-        Err(error) => {
-            let mut tx = worker.db.tenant(org_id).await.map_err(JobError::from)?;
-            redteam::set_status(&mut tx, org_id, scan.id, "failed")
-                .await
-                .map_err(JobError::from)?;
-            tx.commit().await.map_err(JobError::from)?;
-            return Err(JobError::from(error));
-        }
-    };
 
     let mut tx = worker.db.tenant(org_id).await.map_err(JobError::from)?;
-    super::eval_run::check_lease(&mut tx, job, worker).await?;
+    eval_run::check_lease(&mut tx, job, worker).await?;
     redteam::clear_findings(&mut tx, org_id, scan.id)
         .await
         .map_err(JobError::from)?;
@@ -197,4 +255,25 @@ pub async fn handle(worker: &Worker, job: &ClaimedJob) -> Result<(), JobError> {
     }
     tx.commit().await.map_err(JobError::from)?;
     Ok(())
+}
+
+/// Marks the scan failed in the caller's transaction.
+async fn fail_scan(conn: &mut PgConnection, org_id: Uuid, scan_id: Uuid) -> Result<(), JobError> {
+    redteam::set_status(&mut *conn, org_id, scan_id, "failed")
+        .await
+        .map_err(JobError::from)?;
+    Ok(())
+}
+
+/// Marks the scan failed in a short transaction, then hands the original error back.
+async fn fail_scan_with(worker: &Worker, org_id: Uuid, scan_id: Uuid, error: JobError) -> JobError {
+    if error.retryable {
+        return error;
+    }
+    if let Ok(mut tx) = worker.db.tenant(org_id).await
+        && fail_scan(&mut tx, org_id, scan_id).await.is_ok()
+    {
+        let _ = tx.commit().await;
+    }
+    error
 }
