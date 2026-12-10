@@ -7,6 +7,7 @@
 )]
 
 use hyperion_db::error::DbError;
+use hyperion_db::page::PageRequest;
 use hyperion_db::repo::guard_policies;
 use hyperion_db::testing::{TestDb, seed_org};
 use serde_json::json;
@@ -65,10 +66,22 @@ async fn create_read_list_update_and_delete_one_policy() {
             .unwrap()
             .expect("the key finds the policy");
         assert_eq!(found.id, created.id);
-        let listed = guard_policies::list(&mut tx, org_id, project_id)
+        let page = guard_policies::list(
+            &mut tx,
+            org_id,
+            project_id,
+            &PageRequest::clamped(None, None).unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(page.data.len(), 1);
+        assert!(page.next_cursor.is_none());
+        let state = guard_policies::state_by_key(&mut tx, org_id, project_id, "support-input")
             .await
-            .unwrap();
-        assert_eq!(listed.len(), 1);
+            .unwrap()
+            .expect("the cached state resolves");
+        assert!(state.is_enabled);
+        assert_eq!(state.updated_at, found.updated_at);
         tx.commit().await.unwrap();
     }
 
@@ -115,6 +128,58 @@ async fn create_read_list_update_and_delete_one_policy() {
         );
         tx.commit().await.unwrap();
     }
+
+    test.drop_db().await;
+}
+
+#[tokio::test]
+async fn list_pages_newest_first_with_an_opaque_cursor() {
+    let test = TestDb::new().await;
+    let db = &test.db;
+    let (org_id, project_id) = seed_org(db, "org").await;
+    {
+        let mut tx = db.tenant(org_id).await.unwrap();
+        for key in ["first", "second", "third"] {
+            create_policy(&mut tx, org_id, project_id, key)
+                .await
+                .unwrap();
+        }
+        tx.commit().await.unwrap();
+    }
+
+    let first = {
+        let mut tx = db.tenant(org_id).await.unwrap();
+        let page = guard_policies::list(
+            &mut tx,
+            org_id,
+            project_id,
+            &PageRequest::clamped(Some(2), None).unwrap(),
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        page
+    };
+    assert_eq!(first.data.len(), 2);
+    assert_eq!(first.data[0].key, "third");
+    let cursor = first.next_cursor.expect("a third policy follows");
+
+    let second = {
+        let mut tx = db.tenant(org_id).await.unwrap();
+        let page = guard_policies::list(
+            &mut tx,
+            org_id,
+            project_id,
+            &PageRequest::clamped(Some(2), Some(cursor)).unwrap(),
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        page
+    };
+    assert_eq!(second.data.len(), 1);
+    assert_eq!(second.data[0].key, "first");
+    assert!(second.next_cursor.is_none());
 
     test.drop_db().await;
 }
@@ -197,10 +262,16 @@ async fn another_org_cannot_read_or_write_the_policy() {
                 .is_none()
         );
         assert!(
-            guard_policies::list(&mut tx, other_org, project_id)
-                .await
-                .unwrap()
-                .is_empty()
+            guard_policies::list(
+                &mut tx,
+                other_org,
+                project_id,
+                &PageRequest::clamped(None, None).unwrap(),
+            )
+            .await
+            .unwrap()
+            .data
+            .is_empty()
         );
         tx.commit().await.unwrap();
     }

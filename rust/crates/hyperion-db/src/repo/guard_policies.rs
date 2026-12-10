@@ -1,10 +1,12 @@
 //! Guard policies: the checks a host product runs inline on a user message or an agent answer.
+use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
 use crate::error::DbError;
 use crate::models::guard::GuardPolicy;
+use crate::page::{Cursor, Page, PageRequest, build};
 
 /// What a new policy carries.
 pub struct NewGuardPolicy<'a> {
@@ -30,7 +32,7 @@ pub struct GuardPolicyUpdate<'a> {
     pub is_enabled: Option<bool>,
 }
 
-/// The project's policies, oldest first.
+/// One page of a project's policies, newest first.
 ///
 /// # Errors
 /// A driver error.
@@ -38,17 +40,58 @@ pub async fn list(
     conn: &mut PgConnection,
     org_id: Uuid,
     project_id: Uuid,
-) -> Result<Vec<GuardPolicy>, DbError> {
+    request: &PageRequest,
+) -> Result<Page<GuardPolicy>, DbError> {
+    let (after_at, after_id) = request.after();
     let rows = sqlx::query_as::<_, GuardPolicy>(
         "select * from guard_policies
          where org_id = $1 and project_id = $2
-         order by created_at, id",
+           and ($3::timestamptz is null or (created_at, id) < ($3, $4::uuid))
+         order by created_at desc, id desc
+         limit $5",
     )
     .bind(org_id)
     .bind(project_id)
+    .bind(after_at)
+    .bind(after_id)
+    .bind(request.fetch_limit())
     .fetch_all(&mut *conn)
     .await?;
-    Ok(rows)
+    Ok(build(rows, request, |policy| Cursor {
+        created_at: policy.created_at,
+        id: policy.id,
+    }))
+}
+
+/// What a guard decision needs to know about a cached policy before using it: whether it is still
+/// enabled and whether any field changed. One indexed read, so a disable in another process takes
+/// effect on the next decision.
+#[derive(Debug, Clone, Copy, sqlx::FromRow)]
+pub struct GuardPolicyState {
+    pub is_enabled: bool,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// The enabled flag and update time of the policy a guard call names.
+///
+/// # Errors
+/// A driver error.
+pub async fn state_by_key(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    project_id: Uuid,
+    key: &str,
+) -> Result<Option<GuardPolicyState>, DbError> {
+    let state = sqlx::query_as::<_, GuardPolicyState>(
+        "select is_enabled, updated_at from guard_policies
+         where org_id = $1 and project_id = $2 and key = $3",
+    )
+    .bind(org_id)
+    .bind(project_id)
+    .bind(key)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(state)
 }
 
 /// Finds one policy of the tenant.
