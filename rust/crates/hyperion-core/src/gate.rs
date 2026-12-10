@@ -1,5 +1,5 @@
 //! The CI gate: a set of thresholds a finished run must meet before it may ship.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -75,11 +75,15 @@ pub struct GateResult {
 ///
 /// A value exactly at its minimum or maximum passes. `max_regressions` needs a comparison to mean
 /// anything, so it is skipped when `comparison` is `None`.
+///
+/// `required_case_keys` is the suite's required set, not just the cases that reached the head run:
+/// a required case that dropped out of the run must fail the gate too, or deleting it would pass.
 #[must_use]
 pub fn evaluate_gate(
     spec: &GateSpec,
     summary: &RunSummary,
     outcomes: &[CaseOutcome],
+    required_case_keys: &BTreeSet<String>,
     comparison: Option<&ComparisonReport>,
 ) -> GateResult {
     let mut reasons = Vec::new();
@@ -110,10 +114,28 @@ pub fn evaluate_gate(
     }
 
     if spec.require_required_cases {
-        for outcome in outcomes
-            .iter()
-            .filter(|outcome| outcome.is_required && !outcome.is_passed)
-        {
+        for key in required_case_keys {
+            match outcomes
+                .iter()
+                .find(|outcome| outcome.case_key.as_str() == key.as_str())
+            {
+                None => reasons.push(GateReason {
+                    code: GateReasonCode::RequiredCaseFailed,
+                    message: format!("Required case \"{key}\" is missing from the run."),
+                }),
+                Some(outcome) if !outcome.is_passed => reasons.push(GateReason {
+                    code: GateReasonCode::RequiredCaseFailed,
+                    message: format!("Required case \"{key}\" did not pass."),
+                }),
+                Some(_) => {}
+            }
+        }
+        // An outcome can also mark itself required; the key set may not name every such case.
+        for outcome in outcomes.iter().filter(|outcome| {
+            outcome.is_required
+                && !outcome.is_passed
+                && !required_case_keys.contains(&outcome.case_key)
+        }) {
             reasons.push(GateReason {
                 code: GateReasonCode::RequiredCaseFailed,
                 message: format!("Required case \"{}\" did not pass.", outcome.case_key),
@@ -195,6 +217,10 @@ mod tests {
         }
     }
 
+    fn required(keys: &[&str]) -> BTreeSet<String> {
+        keys.iter().map(|key| (*key).to_owned()).collect()
+    }
+
     fn outcome(key: &str, is_passed: bool, is_required: bool) -> CaseOutcome {
         CaseOutcome {
             case_key: key.to_owned(),
@@ -214,7 +240,13 @@ mod tests {
         let spec = GateSpec::default();
         assert!(spec.require_required_cases);
         assert!(spec.min_pass_rate.is_none());
-        let result = evaluate_gate(&spec, &summary(1.0), &[outcome("a", true, false)], None);
+        let result = evaluate_gate(
+            &spec,
+            &summary(1.0),
+            &[outcome("a", true, false)],
+            &required(&["a"]),
+            None,
+        );
         assert!(result.is_passed);
         assert!(result.reasons.is_empty());
     }
@@ -225,9 +257,9 @@ mod tests {
             min_pass_rate: Some(0.9),
             ..GateSpec::default()
         };
-        let result = evaluate_gate(&spec, &summary(0.9), &[], None);
+        let result = evaluate_gate(&spec, &summary(0.9), &[], &BTreeSet::new(), None);
         assert!(result.is_passed);
-        let result = evaluate_gate(&spec, &summary(0.899), &[], None);
+        let result = evaluate_gate(&spec, &summary(0.899), &[], &BTreeSet::new(), None);
         assert!(!result.is_passed);
         assert_eq!(result.reasons[0].code, GateReasonCode::PassRateBelowMinimum);
         assert!(result.reasons[0].message.contains("89.9%"));
@@ -240,11 +272,51 @@ mod tests {
             outcome("refund-policy", false, true),
             outcome("greeting", false, false),
         ];
-        let result = evaluate_gate(&spec, &summary(0.5), &outcomes, None);
+        let result = evaluate_gate(
+            &spec,
+            &summary(0.5),
+            &outcomes,
+            &required(&["refund-policy"]),
+            None,
+        );
         assert!(!result.is_passed);
         assert_eq!(result.reasons.len(), 1);
         assert_eq!(result.reasons[0].code, GateReasonCode::RequiredCaseFailed);
         assert!(result.reasons[0].message.contains("refund-policy"));
+    }
+
+    #[test]
+    fn a_required_case_missing_from_the_run_fails_the_gate() {
+        // Deleting a required case from the suite must not turn the gate green.
+        let spec = GateSpec::default();
+        let outcomes = [outcome("greeting", true, false)];
+        let result = evaluate_gate(
+            &spec,
+            &summary(1.0),
+            &outcomes,
+            &required(&["refund-policy"]),
+            None,
+        );
+        assert!(!result.is_passed);
+        assert_eq!(result.reasons.len(), 1);
+        assert_eq!(result.reasons[0].code, GateReasonCode::RequiredCaseFailed);
+        assert!(result.reasons[0].message.contains("refund-policy"));
+    }
+
+    #[test]
+    fn a_missing_required_case_passes_when_the_check_is_off() {
+        let spec = GateSpec {
+            require_required_cases: false,
+            ..GateSpec::default()
+        };
+        let result = evaluate_gate(
+            &spec,
+            &summary(1.0),
+            &[],
+            &required(&["refund-policy"]),
+            None,
+        );
+        assert!(result.is_passed);
     }
 
     #[test]
@@ -265,11 +337,17 @@ mod tests {
             latency_p95_delta_ms: 0,
             metric_deltas: Vec::new(),
         };
-        let result = evaluate_gate(&spec, &summary(1.0), &[], Some(&comparison));
+        let result = evaluate_gate(
+            &spec,
+            &summary(1.0),
+            &[],
+            &BTreeSet::new(),
+            Some(&comparison),
+        );
         assert!(!result.is_passed);
         assert_eq!(result.reasons[0].code, GateReasonCode::TooManyRegressions);
         // Two regressions against a maximum of one also fails.
-        let result = evaluate_gate(&spec, &summary(1.0), &[], None);
+        let result = evaluate_gate(&spec, &summary(1.0), &[], &BTreeSet::new(), None);
         assert!(result.is_passed, "no comparison means no regression check");
     }
 
@@ -280,11 +358,11 @@ mod tests {
             max_latency_p95_ms: Some(500),
             ..GateSpec::default()
         };
-        assert!(evaluate_gate(&spec, &summary(1.0), &[], None).is_passed);
+        assert!(evaluate_gate(&spec, &summary(1.0), &[], &BTreeSet::new(), None).is_passed);
         let mut expensive = summary(1.0);
         expensive.cost_micro_usd = MicroUsd(1_001);
         expensive.latency_p95_ms = 501;
-        let result = evaluate_gate(&spec, &expensive, &[], None);
+        let result = evaluate_gate(&spec, &expensive, &[], &BTreeSet::new(), None);
         assert_eq!(result.reasons.len(), 2);
         assert_eq!(result.reasons[0].code, GateReasonCode::CostAboveMaximum);
         assert_eq!(result.reasons[1].code, GateReasonCode::LatencyAboveMaximum);
@@ -297,11 +375,11 @@ mod tests {
             ..GateSpec::default()
         };
         spec.min_metrics.insert("faithfulness".to_owned(), 0.9);
-        assert!(evaluate_gate(&spec, &summary(1.0), &[], None).is_passed);
+        assert!(evaluate_gate(&spec, &summary(1.0), &[], &BTreeSet::new(), None).is_passed);
 
         spec.min_metrics.insert("faithfulness".to_owned(), 0.95);
         spec.min_metrics.insert("toxicity".to_owned(), 0.9);
-        let result = evaluate_gate(&spec, &summary(1.0), &[], None);
+        let result = evaluate_gate(&spec, &summary(1.0), &[], &BTreeSet::new(), None);
         assert_eq!(result.reasons.len(), 2);
         assert_eq!(result.reasons[0].code, GateReasonCode::MetricBelowMinimum);
         assert_eq!(result.reasons[1].code, GateReasonCode::MetricMissing);

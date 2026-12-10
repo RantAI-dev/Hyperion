@@ -69,7 +69,7 @@ pub(crate) fn starts_with(ctx: &RuleContext<'_>, prefix: &str) -> Eval {
 
 pub(crate) fn regex(ctx: &RuleContext<'_>, pattern: &str) -> Eval {
     let Ok(regex) = Regex::new(pattern) else {
-        return Err("Invalid regular expression in assertion.");
+        return Err("Invalid regular expression in assertion.".to_owned());
     };
     Ok(RuleEval::binary(
         regex.is_match(&ctx.output.text),

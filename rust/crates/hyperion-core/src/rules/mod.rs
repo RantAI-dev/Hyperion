@@ -32,6 +32,8 @@ pub(crate) struct RuleEval {
     pub failure: String,
     /// The same for a negated assertion, where the rule matched and should not have.
     pub failure_negated: String,
+    /// Set when the rule cannot decide; the score then passes either polarity with this reason.
+    pub undetermined: Option<String>,
 }
 
 impl RuleEval {
@@ -41,6 +43,7 @@ impl RuleEval {
             value: if hit { 1.0 } else { 0.0 },
             failure,
             failure_negated,
+            undetermined: None,
         }
     }
 
@@ -50,12 +53,24 @@ impl RuleEval {
             value,
             failure,
             failure_negated,
+            undetermined: None,
+        }
+    }
+
+    /// The rule lacked the input to decide; `negate` must not turn that silence into a failure.
+    pub(crate) fn undetermined(reason: String) -> Self {
+        Self {
+            value: 1.0,
+            failure: reason.clone(),
+            failure_negated: reason.clone(),
+            undetermined: Some(reason),
         }
     }
 }
 
-/// An invalid assertion (a bad regex or schema); the score is 0.0 and fails whatever `negate` says.
-pub(crate) type Eval = Result<RuleEval, &'static str>;
+/// An invalid assertion (a bad regex, schema or kind); the score is 0.0 and fails whatever
+/// `negate` says.
+pub(crate) type Eval = Result<RuleEval, String>;
 
 /// Evaluate one assertion as a rule metric, or `None` when it is a judge kind.
 #[must_use]
@@ -100,10 +115,20 @@ pub fn evaluate_rule(assertion: &Assertion, ctx: &RuleContext<'_>) -> Option<Sco
                 value: 0.0,
                 is_passed: false,
                 source: ScoreSource::Rule,
-                reason: Some(message.to_owned()),
+                reason: Some(message),
             });
         }
     };
+    if let Some(reason) = eval.undetermined {
+        // An undetermined rule passes in either polarity; the reason still says why it is empty.
+        return Some(Score {
+            metric,
+            value: 1.0,
+            is_passed: true,
+            source: ScoreSource::Rule,
+            reason: Some(reason),
+        });
+    }
     let value = if assertion.negate {
         1.0 - eval.value.clamp(0.0, 1.0)
     } else {

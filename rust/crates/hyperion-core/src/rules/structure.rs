@@ -36,8 +36,8 @@ pub(crate) fn is_json(ctx: &RuleContext<'_>) -> Eval {
 }
 
 pub(crate) fn json_schema(ctx: &RuleContext<'_>, schema: &Value) -> Eval {
-    let validator =
-        jsonschema::validator_for(schema).map_err(|_| "Invalid JSON Schema in assertion.")?;
+    let validator = jsonschema::validator_for(schema)
+        .map_err(|_| "Invalid JSON Schema in assertion.".to_owned())?;
     let Some(instance) = extract_json(&ctx.output.text) else {
         return Ok(RuleEval::binary(
             false,

@@ -88,8 +88,12 @@ fn render_assertion(
                 *entry = renderer.text(&format!("assert/{index}/values/{position}"), entry)?;
             }
         }
-        AssertionKind::ToolCalled { name, .. } | AssertionKind::ToolArgs { name, .. } => {
+        AssertionKind::ToolCalled { name, .. } => {
             *name = renderer.text(&format!("assert/{index}/name"), name)?;
+        }
+        AssertionKind::ToolArgs { name, arguments } => {
+            *name = renderer.text(&format!("assert/{index}/name"), name)?;
+            render_json(arguments, renderer, &format!("assert/{index}/arguments"))?;
         }
         AssertionKind::ToolSequence { names, .. } => {
             for (position, entry) in names.iter_mut().enumerate() {
@@ -100,6 +104,25 @@ fn render_assertion(
             *role = renderer.text(&format!("assert/{index}/role"), role)?;
         }
         _ => {}
+    }
+    Ok(())
+}
+
+/// Render every string leaf of a JSON value, leaving its shape and its non-string leaves alone.
+fn render_json(value: &mut Value, renderer: &Renderer, field: &str) -> Result<(), RenderError> {
+    match value {
+        Value::String(text) => *text = renderer.text(field, text)?,
+        Value::Array(items) => {
+            for (position, item) in items.iter_mut().enumerate() {
+                render_json(item, renderer, &format!("{field}/{position}"))?;
+            }
+        }
+        Value::Object(map) => {
+            for (key, entry) in map.iter_mut() {
+                render_json(entry, renderer, &format!("{field}/{key}"))?;
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
     }
     Ok(())
 }
@@ -285,6 +308,48 @@ mod tests {
         only_input.assert.clear();
         let rendered = render_case(&only_input, &BTreeMap::new()).unwrap();
         assert_eq!(rendered.input, only_input.input);
+    }
+
+    #[test]
+    fn renders_string_values_inside_tool_arguments() {
+        let mut case = case();
+        case.input = CaseInput::Text("plain".to_owned());
+        case.expected = None;
+        case.context.clear();
+        case.assert = vec![Assertion {
+            kind: AssertionKind::ToolArgs {
+                name: "{{ tool }}".to_owned(),
+                arguments: serde_json::json!({
+                    "q": "{{ query }}",
+                    "nested": {"value": "{{ query }}"},
+                    "ids": ["{{ query }}", 3],
+                    "limit": 5
+                }),
+            },
+            metric: None,
+            threshold: None,
+            negate: false,
+            weight: None,
+        }];
+        let mut vars = BTreeMap::new();
+        vars.insert("tool".to_owned(), Value::String("search".to_owned()));
+        vars.insert("query".to_owned(), Value::String("refund".to_owned()));
+        let rendered = render_case(&case, &vars).unwrap();
+        match &rendered.assert[0].kind {
+            AssertionKind::ToolArgs { name, arguments } => {
+                assert_eq!(*name, "search");
+                assert_eq!(
+                    *arguments,
+                    serde_json::json!({
+                        "q": "refund",
+                        "nested": {"value": "refund"},
+                        "ids": ["refund", 3],
+                        "limit": 5
+                    })
+                );
+            }
+            other => panic!("unexpected kind {other:?}"),
+        }
     }
 
     #[test]

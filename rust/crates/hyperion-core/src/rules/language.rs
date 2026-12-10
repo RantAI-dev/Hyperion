@@ -164,12 +164,13 @@ const TL: &[&str] = &[
 /// gets one extra hit when it carries Vietnamese diacritics, which no other listed language uses.
 #[must_use]
 pub fn detect_language(text: &str) -> Option<&'static str> {
+    // Thai has no spaces, so it never reaches three tokens; check its script before the token gate.
+    if thai_share(text) >= 0.5 {
+        return Some("th");
+    }
     let tokens = tokenize(text);
     if tokens.len() < 3 {
         return None;
-    }
-    if thai_share(text) >= 0.5 {
-        return Some("th");
     }
 
     let mut best: Option<&'static str> = None;
@@ -192,12 +193,10 @@ pub fn detect_language(text: &str) -> Option<&'static str> {
 
 pub(crate) fn language(ctx: &RuleContext<'_>, expected: &str) -> Eval {
     let expected = expected.trim().to_lowercase();
-    if tokenize(&ctx.output.text).len() < 3 {
-        // Too little text to tell languages apart; do not fail a case over it.
-        return Ok(RuleEval::binary(
-            true,
-            "Output is too short to detect a language.".to_owned(),
-            "Output is too short to detect a language.".to_owned(),
+    if is_too_short(&ctx.output.text) {
+        // Too little text to tell languages apart; `negate` must not turn that into a failure.
+        return Ok(RuleEval::undetermined(
+            "Output is too short to judge its language.".to_owned(),
         ));
     }
     let failure_negated = format!("Output is in {expected:?}.");
@@ -227,6 +226,11 @@ fn tokenize(text: &str) -> Vec<String> {
         .filter(|token| !token.is_empty())
         .map(str::to_lowercase)
         .collect()
+}
+
+/// Too few spaced tokens to judge, Thai excepted because its script carries the signal instead.
+fn is_too_short(text: &str) -> bool {
+    thai_share(text) < 0.5 && tokenize(text).len() < 3
 }
 
 fn thai_share(text: &str) -> f64 {
@@ -381,6 +385,8 @@ mod tests {
     fn detects_thai_by_script() {
         let text = "สวัสดีครับ ผมต้องการคืนสินค้า ที่ซื้อเมื่อวานนี้";
         assert_eq!(detect_language(text), Some("th"));
+        // One unspaced token still reaches the script check before the token gate.
+        assert_eq!(detect_language("สวัสดีครับผมต้องการคืนสินค้า"), Some("th"));
     }
 
     #[test]
@@ -400,6 +406,22 @@ mod tests {
         assert_eq!(detect_language("Hi there"), None);
         // Fewer than three tokens passes whatever language is expected.
         assert!(evaluate(AssertionKind::Language { value: "en".into() }, "Halo").is_passed);
+    }
+
+    #[test]
+    fn short_text_passes_even_when_negated() {
+        let case = case();
+        let output = output("Halo");
+        let ctx = RuleContext {
+            output: &output,
+            case: &case,
+        };
+        let mut negated = assertion(AssertionKind::Language { value: "en".into() });
+        negated.negate = true;
+        let score = evaluate_rule(&negated, &ctx).unwrap();
+        assert!(score.is_passed);
+        assert_eq!(score.value, 1.0);
+        assert!(score.reason.unwrap().contains("too short"));
     }
 
     #[test]

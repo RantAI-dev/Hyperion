@@ -61,7 +61,9 @@ pub struct ComparisonReport {
 /// Compare two runs case by case, matching them on `caseKey`.
 ///
 /// A case is `Regressed` when it passed in the base and fails now, or when its interval moved
-/// entirely below the base interval; `Improved` is the mirror. Deltas are head minus base.
+/// entirely below the base interval; `Improved` is the mirror. With more than one trial on either
+/// side a pass/fail flip alone is not enough: the intervals must also be disjoint, so one flaky
+/// trial does not count as a regression. Deltas are head minus base.
 #[must_use]
 pub fn compare(
     base_summary: &RunSummary,
@@ -139,17 +141,37 @@ fn compare_case(base: &CaseOutcome, head: &CaseOutcome) -> CaseComparison {
         base_pass_rate: Some(base.pass_rate),
         head_pass_rate: Some(head.pass_rate),
         delta: Some(head.pass_rate - base.pass_rate),
-        is_significant: head.ci_low > base.ci_high || base.ci_low > head.ci_high,
+        is_significant: is_significant(base, head),
         metric_deltas: delta_means(&head.metric_means, &base.metric_means),
     }
 }
 
-fn regressed(base: &CaseOutcome, head: &CaseOutcome) -> bool {
-    (base.is_passed && !head.is_passed) || head.ci_high < base.ci_low
+/// The two Wilson intervals do not overlap, so the move is unlikely to be noise.
+fn is_significant(base: &CaseOutcome, head: &CaseOutcome) -> bool {
+    head.ci_low > base.ci_high || base.ci_low > head.ci_high
 }
 
+/// A case regressed when it passed in the base and fails now, or when its interval moved entirely
+/// below the base interval.
+///
+/// With more than one trial on either side, only a statistically significant move counts: one
+/// flaky trial in ten must not fail a gate whose `maxRegressions` is 0. A pass→fail flip between
+/// single trials is still a regression, because one trial carries no interval to compare.
+fn regressed(base: &CaseOutcome, head: &CaseOutcome) -> bool {
+    if base.trials > 1 || head.trials > 1 {
+        head.ci_high < base.ci_low
+    } else {
+        (base.is_passed && !head.is_passed) || head.ci_high < base.ci_low
+    }
+}
+
+/// The mirror of [`regressed`], with the same single-trial rule.
 fn improved(base: &CaseOutcome, head: &CaseOutcome) -> bool {
-    (head.is_passed && !base.is_passed) || head.ci_low > base.ci_high
+    if base.trials > 1 || head.trials > 1 {
+        head.ci_low > base.ci_high
+    } else {
+        (head.is_passed && !base.is_passed) || head.ci_low > base.ci_high
+    }
 }
 
 fn one_sided(
@@ -251,6 +273,63 @@ mod tests {
         assert_eq!(report.cases[0].delta, Some(-1.0));
         assert_eq!(report.regressed, 1);
         assert_eq!(report.pass_rate_delta, -1.0);
+    }
+
+    fn single_trial(key: &str, is_passed: bool) -> CaseOutcome {
+        CaseOutcome {
+            case_key: key.to_owned(),
+            trials: 1,
+            passed: u32::from(is_passed),
+            pass_rate: f64::from(u32::from(is_passed)),
+            ci_low: if is_passed { 0.2 } else { 0.0 },
+            ci_high: if is_passed { 1.0 } else { 0.8 },
+            metric_means: Vec::new(),
+            is_passed,
+            is_required: false,
+        }
+    }
+
+    #[test]
+    fn one_flaky_trial_out_of_ten_is_not_a_regression() {
+        // Base 10/10 vs head 9/10: the intervals overlap, so the flip may be noise.
+        let base = vec![outcome("a", 1.0, true)];
+        let head = vec![outcome("a", 0.9, false)];
+        let report = compare(
+            &summary(1.0, 100, 100),
+            &base,
+            &summary(0.9, 100, 100),
+            &head,
+        );
+        assert_eq!(report.cases[0].change, CaseChange::Unchanged);
+        assert!(!report.cases[0].is_significant);
+        assert_eq!(report.regressed, 0);
+    }
+
+    #[test]
+    fn single_trial_flip_is_still_a_regression() {
+        let base = vec![single_trial("a", true)];
+        let head = vec![single_trial("a", false)];
+        let report = compare(
+            &summary(1.0, 100, 100),
+            &base,
+            &summary(0.0, 100, 100),
+            &head,
+        );
+        assert_eq!(report.cases[0].change, CaseChange::Regressed);
+        assert!(!report.cases[0].is_significant);
+    }
+
+    #[test]
+    fn single_trial_flip_is_still_an_improvement() {
+        let base = vec![single_trial("a", false)];
+        let head = vec![single_trial("a", true)];
+        let report = compare(
+            &summary(0.0, 100, 100),
+            &base,
+            &summary(1.0, 100, 100),
+            &head,
+        );
+        assert_eq!(report.cases[0].change, CaseChange::Improved);
     }
 
     #[test]
