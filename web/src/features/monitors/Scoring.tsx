@@ -1,10 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Empty, ErrorCallout, SkeletonRows } from "../../components/Feedback";
+import { LoadMore } from "../../components/LoadMore";
 import { Section } from "../../components/Page";
 import { useToast } from "../../components/Toast";
 import { api } from "../../lib/api";
 import { ago, pct } from "../../lib/format";
+import { usePaged } from "../../lib/hooks";
 import type { Judge, OnlineEvaluator } from "../../lib/types";
 import { describeAssertion, isJudged } from "../suites";
 import { EvaluatorDialog } from "./EvaluatorDialog";
@@ -15,10 +17,7 @@ export function Scoring({ projectId }: { projectId: string }) {
   const toast = useToast();
   const [editing, setEditing] = useState<OnlineEvaluator | "new" | null>(null);
   const path = `/v1/projects/${projectId}/online-evaluators`;
-  const evaluators = useQuery({
-    queryKey: ["online-evaluators", projectId],
-    queryFn: () => api.get<{ data: OnlineEvaluator[] }>(path),
-  });
+  const evaluators = usePaged<OnlineEvaluator>(["online-evaluators", projectId], path);
   const judges = useQuery({
     queryKey: ["judges", projectId],
     queryFn: () => api.get<{ data: Judge[] }>(`/v1/projects/${projectId}/judges`),
@@ -46,7 +45,7 @@ export function Scoring({ projectId }: { projectId: string }) {
         <SkeletonRows rows={3} />
       ) : evaluators.isError ? (
         <ErrorCallout error={evaluators.error} retry={() => evaluators.refetch()} />
-      ) : evaluators.data.data.length === 0 ? (
+      ) : evaluators.rows.length === 0 ? (
         <Empty title="No production scoring yet" action={newButton}>
           A scorer runs one check on a sample of finished traces, for example "the answer is in
           Indonesian" on 10% of support-bot traffic. Its results feed the online pass-rate
@@ -73,7 +72,7 @@ export function Scoring({ projectId }: { projectId: string }) {
                 </tr>
               </thead>
               <tbody>
-                {evaluators.data.data.map((e) => (
+                {evaluators.rows.map((e) => (
                   <tr key={e.id} data-muted={e.isEnabled ? undefined : true}>
                     <td>
                       <button type="button" className="row-link" onClick={() => setEditing(e)}>
@@ -101,6 +100,11 @@ export function Scoring({ projectId }: { projectId: string }) {
                 ))}
               </tbody>
             </table>
+            <LoadMore
+              hasNext={evaluators.hasNextPage}
+              isLoading={evaluators.isFetchingNextPage}
+              onClick={() => evaluators.fetchNextPage()}
+            />
           </div>
           {toggle.error ? <ErrorCallout error={toggle.error} /> : null}
         </Section>

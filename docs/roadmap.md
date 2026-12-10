@@ -38,7 +38,7 @@ reviewed, merged into `main` by the lead and pushed.
 | M5-* | Datasets, prompts, judges, annotation, alerts, audit, secrets | api, worker, web | done |
 | M5-ui | Production scoring, playground, trace replay, audit log | `web/` | done |
 | M6-a | One binary: `migrate`, `serve --with-worker`, `worker`, probes, shared key loader, container | `rust/crates/hyperion-cli/`, `hyperion-db/src/crypto.rs`, `Dockerfile`, `compose.yaml` | done |
-| M6-b | Guard: runtime policies, prompt-injection rule (EN/ID), decision API, web page | core, db, api, sdk, `web/` | in progress |
+| M6-b | Guard: runtime policies, prompt-injection rule (EN/ID), decision API, web page | core, db, api, sdk, `web/` | done |
 | M6-c | API fixes from the web/API contract audit | api, worker, sdk | in progress |
 
 ## Later work

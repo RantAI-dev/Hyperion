@@ -4,15 +4,8 @@ import { ErrorCallout } from "../../components/Feedback";
 import { Field } from "../../components/Field";
 import { useToast } from "../../components/Toast";
 import { ApiError, api } from "../../lib/api";
+import { PII_KINDS } from "../../lib/pii";
 import type { Project } from "../../lib/types";
-
-const REDACTION: [string, string][] = [
-  ["email", "Email addresses"],
-  ["phone", "Phone numbers, including +62 and 08…"],
-  ["card", "Payment card numbers"],
-  ["nik", "Indonesian NIK"],
-  ["iban", "IBAN"],
-];
 
 export function ProjectForm({ project }: { project: Project }) {
   const client = useQueryClient();
@@ -95,7 +88,7 @@ export function ProjectForm({ project }: { project: Project }) {
           Matching text in incoming traces is replaced with a placeholder before it is written. This
           cannot be undone for traces already stored.
         </p>
-        {REDACTION.map(([id, label]) => (
+        {PII_KINDS.map(([id, label]) => (
           <label key={id} className="checkbox">
             <input
               type="checkbox"

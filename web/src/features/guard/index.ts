@@ -1,0 +1,1 @@
+export { GuardPage } from "./GuardPage";

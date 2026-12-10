@@ -7,7 +7,7 @@ import { Empty, ErrorCallout, SkeletonRows } from "../../components/Feedback";
 import { Field } from "../../components/Field";
 import { PageHead } from "../../components/Page";
 import { ApiError, api } from "../../lib/api";
-import { ago } from "../../lib/format";
+import { ago, slug } from "../../lib/format";
 import { useProjectId } from "../../lib/hooks";
 import type { Prompt } from "../../lib/types";
 
@@ -93,10 +93,7 @@ function NewPromptDialog({ projectId, onClose }: { projectId: string; onClose: (
   const client = useQueryClient();
   const [name, setName] = useState("");
   const [template, setTemplate] = useState("");
-  const key = name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-|-$/g, "");
+  const key = slug(name);
   const create = useMutation({
     mutationFn: async () => {
       const prompt = await api.post<Prompt>(`/v1/projects/${projectId}/prompts`, {

@@ -34,10 +34,10 @@ export function MessagesEditor({
   const hasSystem = value.some((m) => m.role === "system");
 
   return (
-    <div className="turns">
-      <ol className="turn-list">
+    <div className="messages">
+      <ol className="message-list">
         {value.map((m, i) => (
-          <li key={keys.current[i]} className="turn">
+          <li key={keys.current[i]} className="message-row">
             <select
               className="select select-sm"
               aria-label={`Turn ${i + 1} speaker`}
@@ -82,7 +82,7 @@ export function MessagesEditor({
           </li>
         ))}
       </ol>
-      <div className="turn-actions">
+      <div className="message-actions">
         <button
           type="button"
           className="btn btn-sm"

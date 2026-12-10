@@ -1,5 +1,5 @@
 import type { Assertion } from "../../lib/types";
-import { kindOf } from "./AssertionEditor";
+import { kindOf } from "./assertionKinds";
 
 /**
  * What a person must fix before the server will accept this assertion, or null.

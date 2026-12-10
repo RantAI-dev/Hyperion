@@ -444,6 +444,14 @@
   box-shadow: 0 0 0 3px color-mix(in oklch, var(--focus) 25%, transparent);
 }
 
+/* Read-only reads as a value on a sunken surface, so nobody types into a field that ignores them. */
+.input[readonly],
+.textarea[readonly] {
+  background: var(--paper-sunken);
+  border-color: var(--grid-faint);
+  color: var(--ink-2);
+}
+
 .input[aria-invalid="true"],
 .textarea[aria-invalid="true"] {
   border-color: var(--red);
@@ -783,6 +791,11 @@
 .callout svg {
   flex: none;
   margin-top: 0.1rem;
+}
+
+.callout-list {
+  margin: var(--s-1) 0 0;
+  padding-left: var(--s-4);
 }
 
 .skeleton {

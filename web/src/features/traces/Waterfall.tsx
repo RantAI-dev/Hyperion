@@ -28,15 +28,19 @@ export function treeRows(spans: Span[]): Row[] {
   return rows;
 }
 
+// OpenTelemetry GenAI `gen_ai.operation.name` values, plus the span kinds older exporters send.
 const KIND_LABEL: Record<string, string> = {
   llm: "Model",
   chat: "Model",
+  text_completion: "Model",
+  generate_content: "Model",
   tool: "Tool",
   execute_tool: "Tool",
   retrieval: "Retrieval",
   embeddings: "Embedding",
   agent: "Agent",
   invoke_agent: "Agent",
+  create_agent: "Agent",
 };
 
 export function spanKindLabel(s: Span): string {
