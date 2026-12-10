@@ -52,7 +52,7 @@ pub const ALL_KINDS: [&str; 5] = [
 ];
 
 /// Everything one worker needs.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct WorkerConfig {
     /// `HYPERION_DATABASE_URL`: the Postgres URL.
     pub database_url: String,
@@ -77,6 +77,28 @@ pub struct WorkerConfig {
     /// `HYPERION_ENCRYPTION_KEY`, or `HYPERION_DATA_DIR/encryption.key`. A worker never creates a
     /// key: it must read the one the server wrote, or it decrypts nothing.
     pub encryption_key: Vec<u8>,
+}
+
+// Written by hand so neither the key nor the database password can reach a log through `{:?}`.
+impl std::fmt::Debug for WorkerConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WorkerConfig")
+            .field(
+                "database_url",
+                &hyperion_db::pool::url_without_password(&self.database_url),
+            )
+            .field("worker_id", &self.worker_id)
+            .field("concurrency", &self.concurrency)
+            .field("kinds", &self.kinds)
+            .field("poll_interval", &self.poll_interval)
+            .field("stale_seconds", &self.stale_seconds)
+            .field("heartbeat_seconds", &self.heartbeat_seconds)
+            .field("stop_timeout_seconds", &self.stop_timeout_seconds)
+            .field("retention_days", &self.retention_days)
+            .field("egress", &self.egress)
+            .field("encryption_key", &"[redacted]")
+            .finish()
+    }
 }
 
 const DEFAULT_CONCURRENCY: usize = 4;
@@ -281,6 +303,20 @@ fn bounded(name: &'static str, value: &str, min: i32, max: i32) -> Result<i32, C
 mod tests {
     #![allow(clippy::unwrap_used, reason = "tests")]
     use super::*;
+
+    #[test]
+    fn debug_output_hides_the_key_and_the_database_password() {
+        let mut config = WorkerConfig::for_test("postgres://app:s3cret@db:5432/hyperion");
+        config.encryption_key = b"0123456789abcdef0123456789abcdef".to_vec();
+        let text = format!("{config:?}");
+        assert!(!text.contains("s3cret"), "{text}");
+        assert!(!text.contains("0123456789abcdef"), "{text}");
+        assert!(!text.contains("48, 49, 50"), "{text}");
+        assert!(
+            text.contains("postgres://app:***@db:5432/hyperion"),
+            "{text}"
+        );
+    }
 
     #[test]
     fn a_heartbeat_too_slow_for_the_stale_window_is_refused() {

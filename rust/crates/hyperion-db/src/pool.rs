@@ -105,3 +105,43 @@ pub(crate) async fn run_migrations_to(pool: &PgPool, version: i64) -> Result<(),
         .await?;
     Ok(())
 }
+
+/// `url` with any password replaced by `***`, for logs and `Debug` output.
+/// `postgres://app:s3cret@db:5432/hyperion` becomes `postgres://app:***@db:5432/hyperion`.
+#[must_use]
+pub fn url_without_password(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_owned();
+    };
+    let authority_end = rest.find(['/', '?']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(authority_end);
+    let Some((userinfo, host)) = authority.rsplit_once('@') else {
+        return url.to_owned();
+    };
+    let user = userinfo.split_once(':').map_or(userinfo, |(user, _)| user);
+    let hidden = if userinfo.contains(':') { ":***" } else { "" };
+    format!("{scheme}://{user}{hidden}@{host}{tail}")
+}
+
+#[cfg(test)]
+mod url_tests {
+    use super::url_without_password;
+
+    #[test]
+    fn a_password_never_reaches_a_log() {
+        assert_eq!(
+            url_without_password("postgres://app:s3cret@db:5432/hyperion?sslmode=require"),
+            "postgres://app:***@db:5432/hyperion?sslmode=require"
+        );
+        assert_eq!(
+            url_without_password("postgres://p%40ss:x@y@db/h"),
+            "postgres://p%40ss:***@db/h"
+        );
+        assert_eq!(
+            url_without_password("postgres://app@db/h"),
+            "postgres://app@db/h"
+        );
+        assert_eq!(url_without_password("postgres://db/h"), "postgres://db/h");
+        assert_eq!(url_without_password("not a url"), "not a url");
+    }
+}

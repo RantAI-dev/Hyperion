@@ -50,6 +50,8 @@ async fn readyz(State(state): State<AppState>) -> Response {
         (StatusCode::OK, Json(json!({"status": "ok"}))).into_response()
     } else {
         tracing::warn!("readiness probe failed: postgres did not answer");
-        AppError::new(ErrorCode::Unavailable).into_response()
+        AppError::new(ErrorCode::Unavailable)
+            .retry_after(5)
+            .into_response()
     }
 }

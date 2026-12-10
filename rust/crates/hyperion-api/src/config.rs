@@ -42,7 +42,7 @@ impl fmt::Display for ConfigError {
 impl std::error::Error for ConfigError {}
 
 /// Everything the server reads from the environment, resolved into typed values.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ApiConfig {
     /// `HYPERION_DATABASE_URL`: the Postgres URL.
     pub database_url: String,
@@ -69,6 +69,29 @@ pub struct ApiConfig {
     pub allow_insecure_webhooks: bool,
     /// `HYPERION_ALLOW_PRIVATE_NETWORKS`: whether targets may resolve to private addresses.
     pub allow_private_networks: bool,
+}
+
+// Written by hand so neither the key nor the database password can reach a log through `{:?}`.
+impl std::fmt::Debug for ApiConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ApiConfig")
+            .field(
+                "database_url",
+                &hyperion_db::pool::url_without_password(&self.database_url),
+            )
+            .field("listen", &self.listen)
+            .field("public_url", &self.public_url)
+            .field("encryption_key", &"[redacted]")
+            .field("open_signup", &self.open_signup)
+            .field("trust_proxy", &self.trust_proxy)
+            .field("cookie_secure", &self.cookie_secure)
+            .field("web_dir", &self.web_dir)
+            .field("embed_dir", &self.embed_dir)
+            .field("max_body_bytes", &self.max_body_bytes)
+            .field("allow_insecure_webhooks", &self.allow_insecure_webhooks)
+            .field("allow_private_networks", &self.allow_private_networks)
+            .finish()
+    }
 }
 
 const DEFAULT_LISTEN: &str = "0.0.0.0:8080";

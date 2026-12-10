@@ -100,6 +100,20 @@ That migrates the database, generates `/data/encryption.key` on first start, and
 the web app and the worker. Open <http://localhost:8080> and create the first account: the first
 user is the instance admin and owns the first organisation.
 
+The compose defaults suit one machine over plain HTTP. Before anyone else can reach the
+instance, set these in a `.env` file next to `compose.yaml`:
+
+| Variable | Why |
+|---|---|
+| `POSTGRES_PASSWORD` | The default is `hyperion`. Postgres is published on `127.0.0.1` only, but the password is also the server's. |
+| `HYPERION_ENCRYPTION_KEY` | 64 hex characters (`openssl rand -hex 32`), kept somewhere other than the `/data` volume. |
+| `HYPERION_COOKIE_SECURE=true` | Behind HTTPS. The compose default is `false` so a local browser keeps the session cookie. |
+| `HYPERION_PUBLIC_URL` | The address people use, for links in reports and webhooks. |
+| `HYPERION_PORT` | The host port, if `8080` is taken. |
+
+The key file is refused if it is a symbolic link, and narrowed to mode `0600` with a warning if
+other users can read it.
+
 Without Docker, with a Postgres you already run:
 
 ```bash

@@ -96,6 +96,8 @@ pub enum KeyError {
     FileValue { path: PathBuf },
     #[error("is not set and {} does not exist", path.display())]
     Missing { path: PathBuf },
+    #[error("is not set and {} is a symbolic link; use the key file itself", path.display())]
+    Symlink { path: PathBuf },
     #[error("could not read {}: {source}", path.display())]
     Read {
         path: PathBuf,
@@ -126,6 +128,12 @@ pub fn load_key(
         return parse_key(value).ok_or(KeyError::Value);
     }
     let path = data_dir.join(KEY_FILE);
+    // The file decrypts every stored secret, so it is only ever read where the operator put it:
+    // a link could point anywhere, including at a file another user controls.
+    if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return Err(KeyError::Symlink { path });
+    }
+    tighten_mode(&path);
     match std::fs::read_to_string(&path) {
         Ok(text) => parse_key(text.trim()).ok_or(KeyError::FileValue { path }),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound && create => generate_key(&path),
@@ -156,6 +164,7 @@ fn generate_key(path: &Path) -> Result<Vec<u8>, KeyError> {
     match std::fs::hard_link(&temp, path) {
         Ok(()) => {
             remove_temp(&temp);
+            sync_directory(directory);
         }
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
             remove_temp(&temp);
@@ -181,6 +190,45 @@ fn generate_key(path: &Path) -> Result<Vec<u8>, KeyError> {
         "generated an encryption key; keep this file, losing it makes stored secrets unreadable"
     );
     Ok(key.to_vec())
+}
+
+/// Narrows an existing key file to `0600`, warning once, so a file restored with loose permissions
+/// does not stay readable by every user on the host.
+fn tighten_mode(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let Ok(meta) = std::fs::metadata(path) else {
+            return;
+        };
+        if meta.permissions().mode() & 0o077 == 0 {
+            return;
+        }
+        match std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
+            Ok(()) => tracing::warn!(
+                path = %path.display(),
+                "the encryption key file was readable by other users; narrowed it to 0600"
+            ),
+            Err(error) => tracing::warn!(
+                path = %path.display(),
+                error = %error,
+                "the encryption key file is readable by other users and could not be narrowed"
+            ),
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+/// Makes the new directory entry durable: without it a crash right after publishing could lose the
+/// link, and the next start would mint a different key than the one already used to seal secrets.
+fn sync_directory(directory: &Path) {
+    #[cfg(unix)]
+    if let Err(error) = std::fs::File::open(directory).and_then(|dir| dir.sync_all()) {
+        tracing::warn!(path = %directory.display(), error = %error, "could not sync the key directory");
+    }
+    #[cfg(not(unix))]
+    let _ = directory;
 }
 
 fn remove_temp(path: &Path) {
@@ -279,6 +327,35 @@ mod tests {
             !directory.path().join(KEY_FILE).exists(),
             "a bad value creates nothing"
         );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_linked_key_file_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let elsewhere = dir.path().join("elsewhere.key");
+        std::fs::write(&elsewhere, STANDARD.encode([7_u8; KEY_LEN])).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, dir.path().join(KEY_FILE)).unwrap();
+        assert!(matches!(
+            load_key(None, dir.path(), true),
+            Err(KeyError::Symlink { .. })
+        ));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_loose_key_file_is_narrowed_to_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(KEY_FILE);
+        std::fs::write(&path, STANDARD.encode([9_u8; KEY_LEN])).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(
+            load_key(None, dir.path(), false).unwrap(),
+            vec![9_u8; KEY_LEN]
+        );
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
     }
 
     #[test]
