@@ -29,7 +29,7 @@ reviewed, merged into `main` by the lead and pushed.
 | M2-b | API: auth, orgs, projects, keys, targets, suites, runs, gate | `rust/crates/hyperion-api/` | todo |
 | M2-c | Worker: run jobs, publish trigger, webhooks | `rust/crates/hyperion-worker/` | todo |
 | M2-ui | Web: shell, auth, overview, targets, suites, runs, compare | `web/` | done |
-| M3-a | OTLP ingest + normalisation + cost | `rust/crates/hyperion-api/src/otlp/`, `hyperion-core/src/genai/` | todo |
+| M3-a | OTLP ingest + normalisation + cost | `rust/crates/hyperion-ingest/` | done |
 | M3-b | Traces API, trace → case, feedback, online evaluators | api + worker | todo |
 | M3-ui | Traces, sessions, trace waterfall, feedback | `web/` | done |
 | M4-a | Red team generators + scans | `hyperion-core/src/redteam/`, api, worker | core done; scans with M2-b/M2-c |
