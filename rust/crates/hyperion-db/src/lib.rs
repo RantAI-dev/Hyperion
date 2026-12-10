@@ -11,6 +11,7 @@ pub mod repo;
 pub mod tenant;
 #[cfg(feature = "testing")]
 pub mod testing;
+pub mod time;
 
 pub use error::DbError;
 pub use page::{Page, PageRequest};

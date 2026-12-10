@@ -1,0 +1,367 @@
+//! Shared harness for the API tests: one database per test, the router built over it, and a small
+//! HTTP client that never starts a socket.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    dead_code,
+    reason = "tests"
+)]
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{HeaderMap, Method, Request, StatusCode, header};
+use http_body_util::BodyExt;
+use hyperion_api::{ApiConfig, AppState, router};
+use hyperion_db::testing::TestDb;
+use serde_json::Value;
+use tower::ServiceExt;
+
+/// How a request authenticates.
+#[derive(Clone, Copy)]
+pub enum Auth<'a> {
+    None,
+    Cookie(&'a str),
+    Bearer(&'a str),
+}
+
+/// One response, with its body already read.
+pub struct Reply {
+    pub status: StatusCode,
+    pub headers: HeaderMap,
+    pub body: String,
+}
+
+impl Reply {
+    #[must_use]
+    pub fn json(&self) -> Value {
+        serde_json::from_str(&self.body)
+            .unwrap_or_else(|_| panic!("response is not JSON: {}", self.body))
+    }
+
+    /// `error.code`, or panics with the body for a test that expected an error.
+    #[must_use]
+    pub fn code(&self) -> String {
+        self.json()
+            .pointer("/error/code")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("no error.code in {}", self.body))
+            .to_owned()
+    }
+
+    #[must_use]
+    pub fn header(&self, name: header::HeaderName) -> Option<&str> {
+        self.headers.get(name).and_then(|value| value.to_str().ok())
+    }
+}
+
+/// A migrated database and the router on top of it.
+pub struct TestApp {
+    pub db: TestDb,
+    pub router: Router,
+}
+
+impl TestApp {
+    /// A fresh database; sign-up is open so a test can create two tenants.
+    pub async fn new() -> Self {
+        Self::with_open_signup(true).await
+    }
+
+    /// A fresh database with sign-up open or closed.
+    pub async fn with_open_signup(open_signup: bool) -> Self {
+        Self::with_dirs(open_signup, None, None).await
+    }
+
+    /// A fresh database with optional directories for the web app and the embed script.
+    pub async fn with_dirs(
+        open_signup: bool,
+        web_dir: Option<std::path::PathBuf>,
+        embed_dir: Option<std::path::PathBuf>,
+    ) -> Self {
+        Self::with_options(open_signup, web_dir, embed_dir, false).await
+    }
+
+    /// A fresh database that believes a proxy sets `X-Forwarded-For`.
+    pub async fn with_trust_proxy() -> Self {
+        Self::with_options(true, None, None, true).await
+    }
+
+    /// A fresh database and the router on top of it, with every option set.
+    pub async fn with_options(
+        open_signup: bool,
+        web_dir: Option<std::path::PathBuf>,
+        embed_dir: Option<std::path::PathBuf>,
+        trust_proxy: bool,
+    ) -> Self {
+        let db = TestDb::new().await;
+        let config = ApiConfig {
+            database_url: String::new(),
+            listen: "127.0.0.1:0".parse().unwrap(),
+            public_url: None,
+            encryption_key: vec![7_u8; 32],
+            open_signup,
+            trust_proxy,
+            cookie_secure: false,
+            web_dir,
+            embed_dir,
+            max_body_bytes: 10 * 1024 * 1024,
+        };
+        let state = AppState::new(db.db.clone(), config).unwrap();
+        Self {
+            db,
+            router: router(state),
+        }
+    }
+
+    pub async fn shutdown(self) {
+        self.db.drop_db().await;
+    }
+
+    pub async fn send(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+        auth: Auth<'_>,
+    ) -> Reply {
+        self.send_raw(method, path, body.map(|body| body.to_string()), auth, true)
+            .await
+    }
+
+    pub async fn send_raw(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<String>,
+        auth: Auth<'_>,
+        csrf: bool,
+    ) -> Reply {
+        self.send_extra(method, path, body, auth, csrf, &[]).await
+    }
+
+    /// A request with extra headers, such as `Idempotency-Key`.
+    pub async fn send_with(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+        auth: Auth<'_>,
+        extra: &[(&str, &str)],
+    ) -> Reply {
+        self.send_extra(
+            method,
+            path,
+            body.map(|body| body.to_string()),
+            auth,
+            true,
+            extra,
+        )
+        .await
+    }
+
+    async fn send_extra(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<String>,
+        auth: Auth<'_>,
+        csrf: bool,
+        extra: &[(&str, &str)],
+    ) -> Reply {
+        let mut builder = Request::builder().method(method.clone()).uri(path);
+        if body.is_some() {
+            builder = builder.header(header::CONTENT_TYPE, "application/json");
+        }
+        for (name, value) in extra {
+            builder = builder.header(*name, *value);
+        }
+        match auth {
+            Auth::None => {}
+            Auth::Cookie(token) => {
+                builder = builder.header(header::COOKIE, format!("hyperion_session={token}"));
+            }
+            Auth::Bearer(token) => {
+                builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
+            }
+        }
+        if csrf && method != Method::GET {
+            builder = builder.header("x-requested-with", "hyperion");
+        }
+        let request = builder.body(Body::from(body.unwrap_or_default())).unwrap();
+        let response = self.router.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        Reply {
+            status,
+            headers,
+            body: String::from_utf8_lossy(&bytes).into_owned(),
+        }
+    }
+
+    pub async fn get(&self, path: &str, auth: Auth<'_>) -> Reply {
+        self.send(Method::GET, path, None, auth).await
+    }
+
+    pub async fn post(&self, path: &str, body: Value, auth: Auth<'_>) -> Reply {
+        self.send(Method::POST, path, Some(body), auth).await
+    }
+
+    pub async fn patch(&self, path: &str, body: Value, auth: Auth<'_>) -> Reply {
+        self.send(Method::PATCH, path, Some(body), auth).await
+    }
+
+    pub async fn put(&self, path: &str, body: Value, auth: Auth<'_>) -> Reply {
+        self.send(Method::PUT, path, Some(body), auth).await
+    }
+
+    pub async fn delete(&self, path: &str, auth: Auth<'_>) -> Reply {
+        self.send(Method::DELETE, path, None, auth).await
+    }
+
+    /// Signs up, returning the session cookie and the response body.
+    pub async fn signup(&self, email: &str, org: &str) -> (String, Value) {
+        let reply = self
+            .post(
+                "/v1/auth/signup",
+                serde_json::json!({
+                    "email": email,
+                    "name": "Test Person",
+                    "password": "correct horse battery staple",
+                    "orgName": org,
+                }),
+                Auth::None,
+            )
+            .await;
+        assert_eq!(
+            reply.status,
+            StatusCode::CREATED,
+            "signup failed: {}",
+            reply.body
+        );
+        let cookie = cookie_of(&reply);
+        (cookie, reply.json())
+    }
+
+    /// Signs in, returning the session cookie.
+    pub async fn login(&self, email: &str, password: &str) -> Reply {
+        self.post(
+            "/v1/auth/login",
+            serde_json::json!({"email": email, "password": password}),
+            Auth::None,
+        )
+        .await
+    }
+
+    /// Creates a project in an org and returns its id.
+    pub async fn create_project(&self, cookie: &str, org_id: &str, name: &str) -> String {
+        let reply = self
+            .post(
+                &format!("/v1/orgs/{org_id}/projects"),
+                serde_json::json!({"name": name}),
+                Auth::Cookie(cookie),
+            )
+            .await;
+        assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
+        id_of(&reply.json(), "/id")
+    }
+
+    /// Creates a target in a project and returns its id.
+    pub async fn create_target(&self, cookie: &str, project_id: &str, key: &str) -> String {
+        let reply = self
+            .post(
+                &format!("/v1/projects/{project_id}/targets"),
+                serde_json::json!({
+                    "key": key,
+                    "name": key,
+                    "kind": "http",
+                    "config": {"url": "https://example.com/agent"},
+                }),
+                Auth::Cookie(cookie),
+            )
+            .await;
+        assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
+        id_of(&reply.json(), "/id")
+    }
+
+    /// Creates a suite in a project and returns its id.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one argument per field a test suite sets"
+    )]
+    pub async fn create_suite(
+        &self,
+        cookie: &str,
+        project_id: &str,
+        key: &str,
+        level: &str,
+        target_id: Option<&str>,
+        triggers: &[&str],
+        parent_suite_id: Option<&str>,
+    ) -> String {
+        let reply = self
+            .post(
+                &format!("/v1/projects/{project_id}/suites"),
+                serde_json::json!({
+                    "key": key,
+                    "name": key,
+                    "level": level,
+                    "targetId": target_id,
+                    "parentSuiteId": parent_suite_id,
+                    "triggers": triggers,
+                }),
+                Auth::Cookie(cookie),
+            )
+            .await;
+        assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
+        id_of(&reply.json(), "/id")
+    }
+
+    /// Creates a project API key and returns the one-time secret.
+    pub async fn create_api_key(&self, cookie: &str, project_id: &str, scopes: &[&str]) -> String {
+        let reply = self
+            .post(
+                &format!("/v1/projects/{project_id}/api-keys"),
+                serde_json::json!({"name": "test", "scopes": scopes}),
+                Auth::Cookie(cookie),
+            )
+            .await;
+        assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
+        reply.json()["secret"].as_str().unwrap().to_owned()
+    }
+
+    /// Creates an org-level API key and returns the one-time secret.
+    pub async fn create_org_api_key(&self, cookie: &str, org_id: &str, scopes: &[&str]) -> String {
+        let reply = self
+            .post(
+                &format!("/v1/orgs/{org_id}/api-keys"),
+                serde_json::json!({"name": "test", "scopes": scopes}),
+                Auth::Cookie(cookie),
+            )
+            .await;
+        assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
+        reply.json()["secret"].as_str().unwrap().to_owned()
+    }
+}
+
+#[must_use]
+pub fn id_of(body: &Value, pointer: &str) -> String {
+    body.pointer(pointer)
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("no id at {pointer} in {body}"))
+        .to_owned()
+}
+
+#[must_use]
+pub fn cookie_of(reply: &Reply) -> String {
+    let header = reply
+        .headers
+        .get(header::SET_COOKIE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_else(|| panic!("no Set-Cookie on {}", reply.body));
+    let pair = header.split(';').next().unwrap();
+    pair.split_once('=')
+        .map(|(_, value)| value.to_owned())
+        .unwrap_or_else(|| panic!("malformed cookie: {header}"))
+}

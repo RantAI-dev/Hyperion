@@ -13,7 +13,9 @@ pub struct Project {
     pub name: String,
     pub external_id: Option<String>,
     pub settings: Value,
+    #[serde(serialize_with = "crate::time::serialize")]
     pub created_at: DateTime<Utc>,
+    #[serde(serialize_with = "crate::time::serialize")]
     pub updated_at: DateTime<Utc>,
 }
 
@@ -30,9 +32,13 @@ pub struct ApiKey {
     pub key_hash: String,
     pub scopes: Vec<String>,
     pub created_by: Option<Uuid>,
+    #[serde(serialize_with = "crate::time::serialize_option")]
     pub last_used_at: Option<DateTime<Utc>>,
+    #[serde(serialize_with = "crate::time::serialize_option")]
     pub revoked_at: Option<DateTime<Utc>>,
+    #[serde(serialize_with = "crate::time::serialize")]
     pub created_at: DateTime<Utc>,
+    #[serde(serialize_with = "crate::time::serialize")]
     pub updated_at: DateTime<Utc>,
 }
 
@@ -52,11 +58,16 @@ pub struct EmbedKey {
     pub id: Uuid,
     pub org_id: Uuid,
     pub name: String,
+    /// Sites allowed to use tokens signed with this key; empty means any site.
+    pub allowed_origins: Vec<String>,
     /// AES-256-GCM `nonce || ciphertext`; never leaves the server.
     #[serde(skip_serializing)]
     pub secret_ciphertext: Vec<u8>,
+    #[serde(serialize_with = "crate::time::serialize_option")]
     pub revoked_at: Option<DateTime<Utc>>,
+    #[serde(serialize_with = "crate::time::serialize")]
     pub created_at: DateTime<Utc>,
+    #[serde(serialize_with = "crate::time::serialize")]
     pub updated_at: DateTime<Utc>,
 }
 
@@ -76,6 +87,8 @@ pub struct Secret {
     pub org_id: Uuid,
     pub project_id: Uuid,
     pub name: String,
+    #[serde(serialize_with = "crate::time::serialize")]
     pub created_at: DateTime<Utc>,
+    #[serde(serialize_with = "crate::time::serialize")]
     pub updated_at: DateTime<Utc>,
 }

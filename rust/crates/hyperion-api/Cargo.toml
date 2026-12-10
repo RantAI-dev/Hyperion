@@ -14,6 +14,7 @@ hyperion-db = { workspace = true }
 hyperion-eval = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+serde_norway = { workspace = true }
 thiserror = { workspace = true }
 uuid = { workspace = true }
 chrono = { workspace = true }
@@ -24,6 +25,7 @@ tower-http = { workspace = true }
 tracing = { workspace = true }
 sqlx = { workspace = true }
 argon2 = { workspace = true }
+aes-gcm = { workspace = true }
 jsonwebtoken = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
@@ -36,3 +38,4 @@ futures = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true }
+hyperion-db = { path = "../hyperion-db", features = ["testing"] }

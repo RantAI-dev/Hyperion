@@ -27,7 +27,9 @@ pub struct Suite {
     pub content_hash: String,
     pub revision: i32,
     pub is_archived: bool,
+    #[serde(serialize_with = "crate::time::serialize")]
     pub created_at: DateTime<Utc>,
+    #[serde(serialize_with = "crate::time::serialize")]
     pub updated_at: DateTime<Utc>,
 }
 
@@ -43,7 +45,9 @@ pub struct CaseRecord {
     pub position: i32,
     pub source_trace_id: Option<String>,
     pub is_archived: bool,
+    #[serde(serialize_with = "crate::time::serialize")]
     pub created_at: DateTime<Utc>,
+    #[serde(serialize_with = "crate::time::serialize")]
     pub updated_at: DateTime<Utc>,
 }
 
@@ -56,6 +60,8 @@ pub struct CaseOptOut {
     pub case_id: Uuid,
     pub reason: String,
     pub created_by: Option<Uuid>,
+    #[serde(serialize_with = "crate::time::serialize")]
     pub created_at: DateTime<Utc>,
+    #[serde(serialize_with = "crate::time::serialize")]
     pub updated_at: DateTime<Utc>,
 }

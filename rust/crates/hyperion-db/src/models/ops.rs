@@ -15,12 +15,16 @@ pub struct Job {
     pub status: String,
     pub attempts: i32,
     pub max_attempts: i32,
+    #[serde(serialize_with = "crate::time::serialize")]
     pub run_after: DateTime<Utc>,
+    #[serde(serialize_with = "crate::time::serialize_option")]
     pub locked_at: Option<DateTime<Utc>>,
     pub locked_by: Option<String>,
     pub last_error: Option<String>,
     pub dedupe_key: Option<String>,
+    #[serde(serialize_with = "crate::time::serialize")]
     pub created_at: DateTime<Utc>,
+    #[serde(serialize_with = "crate::time::serialize")]
     pub updated_at: DateTime<Utc>,
 }
 
@@ -48,7 +52,9 @@ pub struct AuditEvent {
     pub resource_type: String,
     pub resource_id: Option<String>,
     pub data: Value,
+    #[serde(serialize_with = "crate::time::serialize")]
     pub created_at: DateTime<Utc>,
+    #[serde(serialize_with = "crate::time::serialize")]
     pub updated_at: DateTime<Utc>,
 }
 
@@ -62,7 +68,9 @@ pub struct IdempotencyKey {
     /// `None` while the row is a reservation held by an in-flight request.
     pub response_status: Option<i32>,
     pub response_body: Option<Value>,
+    #[serde(serialize_with = "crate::time::serialize")]
     pub created_at: DateTime<Utc>,
+    #[serde(serialize_with = "crate::time::serialize")]
     pub updated_at: DateTime<Utc>,
 }
 
@@ -73,7 +81,10 @@ pub struct ResponseCache {
     pub org_id: Uuid,
     pub key_hash: String,
     pub value: Value,
+    #[serde(serialize_with = "crate::time::serialize")]
     pub expires_at: DateTime<Utc>,
+    #[serde(serialize_with = "crate::time::serialize")]
     pub created_at: DateTime<Utc>,
+    #[serde(serialize_with = "crate::time::serialize")]
     pub updated_at: DateTime<Utc>,
 }

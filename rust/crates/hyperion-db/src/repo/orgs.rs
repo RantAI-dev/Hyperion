@@ -5,7 +5,7 @@ use uuid::Uuid;
 use crate::error::DbError;
 use crate::models::identity::{Org, OrgWithRole};
 
-/// Creates an org with a unique slug.
+/// Creates an org with a unique slug. Not provisioned: no host owns it.
 ///
 /// # Errors
 /// `DbError::Conflict` when the slug or external id is taken.
@@ -15,13 +15,29 @@ pub async fn create(
     name: &str,
     external_id: Option<&str>,
 ) -> Result<Org, DbError> {
+    create_provisioned(&mut *conn, None, slug, name, external_id).await
+}
+
+/// Creates an org owned by the host that provisioned it; `provisioned_by` is that host's org.
+///
+/// # Errors
+/// `DbError::Conflict` when the slug or the host's external id is taken.
+pub async fn create_provisioned(
+    conn: &mut PgConnection,
+    provisioned_by: Option<Uuid>,
+    slug: &str,
+    name: &str,
+    external_id: Option<&str>,
+) -> Result<Org, DbError> {
     let org = sqlx::query_as::<_, Org>(
-        "insert into orgs (id, slug, name, external_id) values ($1, $2, $3, $4) returning *",
+        "insert into orgs (id, slug, name, external_id, provisioned_by_org_id)
+         values ($1, $2, $3, $4, $5) returning *",
     )
     .bind(Uuid::now_v7())
     .bind(slug)
     .bind(name)
     .bind(external_id)
+    .bind(provisioned_by)
     .fetch_one(&mut *conn)
     .await?;
     Ok(org)
@@ -51,40 +67,63 @@ pub async fn by_slug(conn: &mut PgConnection, slug: &str) -> Result<Option<Org>,
     Ok(org)
 }
 
-/// Provisions an org from a host platform: creates it the first time and updates its name and slug
-/// afterwards. The second value says whether this call created it.
+/// Renames an org.
 ///
 /// # Errors
-/// `DbError::Conflict` when the new slug belongs to another org.
+/// `DbError::NotFound` when the org does not exist.
+pub async fn rename(conn: &mut PgConnection, id: Uuid, name: &str) -> Result<Org, DbError> {
+    let org = sqlx::query_as::<_, Org>("update orgs set name = $2 where id = $1 returning *")
+        .bind(id)
+        .bind(name)
+        .fetch_optional(&mut *conn)
+        .await?
+        .ok_or(DbError::NotFound)?;
+    Ok(org)
+}
+
+/// Provisions an org for one host: creates it the first time and updates its name afterwards. The
+/// lookup key is `(provisioned_by, external_id)`, so another host's id is not found. The slug is
+/// only used on create; a rename leaves the slug alone so links keep working. The second value
+/// says whether this call created it.
+///
+/// # Errors
+/// `DbError::Conflict` when the slug or the host's external id is taken.
 pub async fn upsert_by_external_id(
     conn: &mut PgConnection,
+    provisioned_by: Option<Uuid>,
     external_id: &str,
     name: &str,
     slug: &str,
 ) -> Result<(Org, bool), DbError> {
-    if let Some(org) = by_external_id(&mut *conn, external_id).await? {
-        let org = sqlx::query_as::<_, Org>(
-            "update orgs set name = $2, slug = $3 where id = $1 returning *",
-        )
-        .bind(org.id)
-        .bind(name)
-        .bind(slug)
-        .fetch_one(&mut *conn)
-        .await?;
+    if let Some(org) = find_by_external_id(&mut *conn, provisioned_by, external_id).await? {
+        let org = sqlx::query_as::<_, Org>("update orgs set name = $2 where id = $1 returning *")
+            .bind(org.id)
+            .bind(name)
+            .fetch_one(&mut *conn)
+            .await?;
         return Ok((org, false));
     }
-    let org = create(&mut *conn, slug, name, Some(external_id)).await?;
+    let org = create_provisioned(&mut *conn, provisioned_by, slug, name, Some(external_id)).await?;
     Ok((org, true))
 }
 
-async fn by_external_id(
+/// Finds an org by the id its host platform gave it, inside that host's provisioning scope.
+///
+/// # Errors
+/// A driver error.
+pub async fn find_by_external_id(
     conn: &mut PgConnection,
+    provisioned_by: Option<Uuid>,
     external_id: &str,
 ) -> Result<Option<Org>, DbError> {
-    let org = sqlx::query_as::<_, Org>("select * from orgs where external_id = $1")
-        .bind(external_id)
-        .fetch_optional(&mut *conn)
-        .await?;
+    let org = sqlx::query_as::<_, Org>(
+        "select * from orgs
+         where provisioned_by_org_id is not distinct from $1 and external_id = $2",
+    )
+    .bind(provisioned_by)
+    .bind(external_id)
+    .fetch_optional(&mut *conn)
+    .await?;
     Ok(org)
 }
 
