@@ -160,7 +160,12 @@ fn convert_item(
     }
 
     let mut assertions: Vec<Assertion> = Vec::new();
-    for name in tool_names(map, &["expected_tools", "expectedTools"]) {
+    for name in tool_names(
+        map,
+        &["expected_tools", "expectedTools"],
+        &format!("{path}/expected_tools"),
+        warnings,
+    ) {
         assertions.push(base_assertion(
             AssertionKind::ToolCalled {
                 name,
@@ -232,7 +237,12 @@ fn collect_context(map: &serde_json::Map<String, Value>, keys: &[&str], out: &mu
     }
 }
 
-fn tool_names(map: &serde_json::Map<String, Value>, keys: &[&str]) -> Vec<String> {
+fn tool_names(
+    map: &serde_json::Map<String, Value>,
+    keys: &[&str],
+    path: &str,
+    warnings: &mut Vec<ImportWarning>,
+) -> Vec<String> {
     for key in keys {
         let Some(v) = map.get(*key) else {
             continue;
@@ -252,15 +262,26 @@ fn tool_names(map: &serde_json::Map<String, Value>, keys: &[&str]) -> Vec<String
                             .map(str::to_owned),
                         _ => None,
                     };
-                    if let Some(name) = name
-                        && seen.insert(name.clone())
-                    {
-                        out.push(name);
+                    if let Some(name) = name {
+                        if seen.insert(name.clone()) {
+                            out.push(name);
+                        }
+                    } else {
+                        warnings.push(ImportWarning {
+                            path: path.to_owned(),
+                            message: "a tool entry is not a string and has no name; it was ignored"
+                                .to_owned(),
+                        });
                     }
                 }
                 return out;
             }
-            _ => {}
+            _ => {
+                warnings.push(ImportWarning {
+                    path: path.to_owned(),
+                    message: "expected_tools is not a string or list and was ignored".to_owned(),
+                });
+            }
         }
     }
     Vec::new()
@@ -381,5 +402,18 @@ mod tests {
         assert!(from_deepeval("not json", "k").is_err());
         assert!(from_deepeval("", "k").is_err());
         assert!(from_deepeval("123", "k").is_err());
+    }
+
+    #[test]
+    fn non_string_tool_entries_warn_instead_of_vanishing() {
+        let json = r#"{"goldens": [{"input": "q", "expected_tools": [42, "search", {"name": 123}, {"name": "ok"}]}]}"#;
+        let report = from_deepeval(json, "k").unwrap();
+        assert_eq!(report.suite.cases[0].assert.len(), 2);
+        let warnings = report
+            .warnings
+            .iter()
+            .filter(|w| w.message.contains("tool entry is not a string"))
+            .count();
+        assert_eq!(warnings, 2);
     }
 }

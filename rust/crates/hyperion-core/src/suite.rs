@@ -207,6 +207,9 @@ impl SuiteSpec {
         if self.name.is_empty() {
             return invalid("/name".into(), "must not be empty");
         }
+        if self.cases.is_empty() {
+            return invalid("/cases".into(), "must contain at least one case");
+        }
         if self.defaults.timeout_ms == 0 {
             return invalid("/defaults/timeoutMs".into(), "must be at least 1");
         }
@@ -350,6 +353,12 @@ cases:
             SuiteSpec::from_yaml(&text),
             Err(SuiteError::Parse(_))
         ));
+    }
+
+    #[test]
+    fn empty_cases_is_an_error() {
+        let yaml = "version: 1\nkey: k\nname: N\ncases: []";
+        assert!(SuiteSpec::from_yaml(yaml).is_err());
     }
 
     #[test]

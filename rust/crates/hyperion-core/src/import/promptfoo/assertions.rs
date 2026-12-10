@@ -18,6 +18,18 @@ pub(super) fn map_assertion(
     warnings: &mut Vec<ImportWarning>,
     case_label: &str,
 ) -> Option<Assertion> {
+    for dropped in ["transform", "config"] {
+        if let Value::Object(map) = raw
+            && map.contains_key(dropped)
+        {
+            warnings.push(ImportWarning {
+                path: format!("{path}/{dropped}"),
+                message: format!(
+                    "assertion in case \"{case_label}\" carries `{dropped}`, which changes what is checked and was ignored"
+                ),
+            });
+        }
+    }
     let (type_name, raw_value, raw_threshold, weight, metric) = extract_fields(raw);
     let Some(type_name) = type_name else {
         warnings.push(ImportWarning {

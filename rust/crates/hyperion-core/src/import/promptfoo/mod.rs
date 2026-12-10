@@ -44,9 +44,15 @@ pub fn from_promptfoo(yaml: &str, suite_key: &str) -> Result<ImportReport, Impor
     let single_prompt = extract_single_prompt(obj, &mut warnings);
     let target = extract_target(obj, &mut warnings);
 
-    let defaults = extract_defaults(obj, &mut warnings);
+    let (defaults, default_threshold) = extract_defaults(obj, &mut warnings);
 
-    let cases = cases::extract_cases(obj, &single_prompt, &mut warnings, &defaults);
+    let cases = cases::extract_cases(
+        obj,
+        &single_prompt,
+        &mut warnings,
+        &defaults,
+        default_threshold,
+    );
 
     let suite = SuiteSpec {
         version: 1,
@@ -96,6 +102,15 @@ fn extract_single_prompt(
     }
     if usable.len() == 1 {
         usable.into_iter().next()
+    } else if usable.len() > 1 {
+        warnings.push(ImportWarning {
+            path: "/prompts".to_owned(),
+            message: format!(
+                "promptfoo lists {} plain prompts but Hyperion imports only one template; cases fall back to vars.input",
+                usable.len()
+            ),
+        });
+        None
     } else {
         None
     }
@@ -152,9 +167,9 @@ fn provider_id_of(value: &Value) -> Option<String> {
 fn extract_defaults(
     obj: &serde_json::Map<String, Value>,
     warnings: &mut Vec<ImportWarning>,
-) -> SuiteDefaults {
+) -> (SuiteDefaults, Option<f64>) {
     let Some(default_test) = obj.get("defaultTest") else {
-        return SuiteDefaults::default();
+        return (SuiteDefaults::default(), None);
     };
     let Some(map) = default_test.as_object() else {
         warnings.push(ImportWarning {
@@ -162,8 +177,16 @@ fn extract_defaults(
             message: "defaultTest as a file path or string cannot be followed and was ignored"
                 .to_owned(),
         });
-        return SuiteDefaults::default();
+        return (SuiteDefaults::default(), None);
     };
+    for key in map.keys() {
+        if !["threshold", "vars", "assert"].contains(&key.as_str()) {
+            warnings.push(ImportWarning {
+                path: format!("/defaultTest/{key}"),
+                message: format!("defaultTest `{key}` does not map to Hyperion and was ignored"),
+            });
+        }
+    }
     let default_threshold = map.get("threshold").and_then(|v| v.as_f64());
     let mut vars = BTreeMap::new();
     if let Some(Value::Object(vars_map)) = map.get("vars") {
@@ -203,11 +226,14 @@ fn extract_defaults(
             });
         }
     }
-    SuiteDefaults {
-        assert: assertions,
-        vars,
-        ..SuiteDefaults::default()
-    }
+    (
+        SuiteDefaults {
+            assert: assertions,
+            vars,
+            ..SuiteDefaults::default()
+        },
+        default_threshold,
+    )
 }
 
 #[cfg(test)]
@@ -482,12 +508,25 @@ tests:
         threshold: 500
       - type: contains
         value: hi
+  - description: b
+    assert:
+      - type: llm-rubric
+        value: be nice
+      - type: contains
+        value: hi
+      - type: latency
+        threshold: 500
 "#;
         let report = import(yaml);
-        let asserts = &report.suite.cases[0].assert;
-        assert_eq!(asserts[0].threshold, Some(0.7));
+        let first = &report.suite.cases[0].assert;
+        assert_eq!(first[0].threshold, Some(0.7));
         // latency never takes the test-level threshold; its own threshold stays the max.
-        assert_eq!(asserts[1].threshold, None);
+        assert_eq!(first[1].threshold, None);
+        let second = &report.suite.cases[1].assert;
+        // A test with no test-level threshold inherits the default on judges only.
+        assert_eq!(second[0].threshold, Some(0.9));
+        assert_eq!(second[1].threshold, None);
+        assert_eq!(second[2].threshold, None);
     }
 
     #[test]
@@ -547,5 +586,111 @@ tests:
         let yaml = "prompts: [\"hi\"]\nproviders: openai:gpt-4o\ntests: tests.yaml\n";
         let err = from_promptfoo(yaml, "k").unwrap_err();
         assert!(err.to_string().contains("no cases"));
+    }
+
+    #[test]
+    fn transform_and_config_warn_and_are_dropped() {
+        let yaml = r#"
+prompts: ["hi"]
+providers: openai:gpt-4o
+tests:
+  - description: a
+    assert:
+      - type: contains
+        value: hi
+        transform: "output.upper()"
+        config:
+          foo: bar
+"#;
+        let report = import(yaml);
+        assert!(has_warning(&report, "transform"));
+        assert!(has_warning(&report, "config"));
+    }
+
+    #[test]
+    fn multiple_plain_prompts_warn_and_use_vars_input() {
+        let yaml = r#"
+prompts: ["a", "b"]
+providers: openai:gpt-4o
+tests:
+  - description: a
+    vars:
+      input: Hello
+    assert:
+      - type: contains
+        value: hi
+"#;
+        let report = import(yaml);
+        assert!(has_warning(&report, "only one template"));
+        assert_eq!(
+            report.suite.cases[0].input,
+            crate::suite::CaseInput::Text("Hello".to_owned())
+        );
+    }
+
+    #[test]
+    fn unknown_default_test_keys_warn() {
+        let yaml = r#"
+prompts: ["hi"]
+providers: openai:gpt-4o
+defaultTest:
+  threshold: 0.9
+  description: hello
+  options:
+    temperature: 0.5
+tests:
+  - description: a
+    assert:
+      - type: contains
+        value: hi
+"#;
+        let report = import(yaml);
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.message.contains("defaultTest `description`"))
+        );
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.message.contains("defaultTest `options`"))
+        );
+    }
+
+    #[test]
+    fn not_context_faithfulness_maps_to_faithfulness() {
+        let yaml = r#"
+prompts: ["hi"]
+providers: openai:gpt-4o
+tests:
+  - description: a
+    assert:
+      - type: context-faithfulness
+      - type: not-context-faithfulness
+"#;
+        let report = import(yaml);
+        // context-faithfulness maps to faithfulness; the `not-` form is a negated judge
+        // and is skipped with the judge-negation warning rather than "unknown".
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.message.contains("not-context-faithfulness"))
+        );
+        let judge_skipped = report
+            .warnings
+            .iter()
+            .any(|w| w.message.contains("only supported for binary"));
+        assert!(judge_skipped);
+        // The non-negated faithfulness maps to the faithfulness judge kind.
+        // It is among the imported assertions (the `not-` one was skipped).
+        assert!(
+            report.suite.cases[0]
+                .assert
+                .iter()
+                .any(|a| a.kind.name() == "faithfulness")
+        );
     }
 }

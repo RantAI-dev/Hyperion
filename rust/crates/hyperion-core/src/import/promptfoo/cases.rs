@@ -13,6 +13,7 @@ pub(super) fn extract_cases(
     single_prompt: &Option<String>,
     warnings: &mut Vec<ImportWarning>,
     defaults: &crate::suite::SuiteDefaults,
+    default_threshold: Option<f64>,
 ) -> Vec<CaseSpec> {
     let Some(tests) = obj.get("tests") else {
         return Vec::new();
@@ -41,9 +42,15 @@ pub(super) fn extract_cases(
                         });
                     }
                     Value::Object(map) => {
-                        if let Some(case) =
-                            convert_test(map, i, single_prompt, warnings, defaults, &mut seen)
-                        {
+                        if let Some(case) = convert_test(
+                            map,
+                            i,
+                            single_prompt,
+                            warnings,
+                            defaults,
+                            default_threshold,
+                            &mut seen,
+                        ) {
                             cases.push(case);
                         }
                     }
@@ -74,6 +81,7 @@ fn convert_test(
     single_prompt: &Option<String>,
     warnings: &mut Vec<ImportWarning>,
     defaults: &crate::suite::SuiteDefaults,
+    default_threshold: Option<f64>,
     seen: &mut BTreeSet<String>,
 ) -> Option<CaseSpec> {
     let path = format!("/tests/{index}");
@@ -135,7 +143,7 @@ fn convert_test(
             raw,
             &assert_path,
             test_threshold,
-            None,
+            default_threshold,
             &mut expected,
             warnings,
             &key,

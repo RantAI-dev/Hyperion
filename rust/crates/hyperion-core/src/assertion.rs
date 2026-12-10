@@ -50,39 +50,33 @@ impl<'de> Deserialize<'de> for Assertion {
                 )));
             }
         }
-        let metric = map.get("metric").map(|v| {
-            v.as_str()
-                .map(str::to_owned)
-                .ok_or_else(|| serde::de::Error::custom("`metric` must be a string"))
-        });
-        let metric = match metric {
-            None => None,
-            Some(Ok(m)) => Some(m),
-            Some(Err(e)) => return Err(e),
+        let metric = match map.get("metric") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(
+                v.as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| serde::de::Error::custom("`metric` must be a string"))?,
+            ),
         };
-        let threshold = map.get("threshold").map(|v| {
-            v.as_f64()
-                .ok_or_else(|| serde::de::Error::custom("`threshold` must be a number"))
-        });
-        let threshold = match threshold {
-            None => None,
-            Some(Ok(t)) => Some(t),
-            Some(Err(e)) => return Err(e),
+        let threshold = match map.get("threshold") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(
+                v.as_f64()
+                    .ok_or_else(|| serde::de::Error::custom("`threshold` must be a number"))?,
+            ),
         };
         let negate = match map.get("negate") {
-            None => false,
+            None | Some(Value::Null) => false,
             Some(v) => v
                 .as_bool()
                 .ok_or_else(|| serde::de::Error::custom("`negate` must be a boolean"))?,
         };
-        let weight = map.get("weight").map(|v| {
-            v.as_f64()
-                .ok_or_else(|| serde::de::Error::custom("`weight` must be a number"))
-        });
-        let weight = match weight {
-            None => None,
-            Some(Ok(w)) => Some(w),
-            Some(Err(e)) => return Err(e),
+        let weight = match map.get("weight") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(
+                v.as_f64()
+                    .ok_or_else(|| serde::de::Error::custom("`weight` must be a number"))?,
+            ),
         };
         Ok(Self {
             kind,
@@ -239,14 +233,34 @@ const fn default_true() -> bool {
 
 impl AssertionKind {
     fn deserialize_from_value(value: &Value) -> Result<Self, Box<dyn std::error::Error>> {
-        let kind = serde_json::from_value(value.clone())?;
+        // Treat an explicit null for an optional kind field as absent, so the old
+        // serialization shape (`"caseSensitive":null`, `threshold:` with no value, …)
+        // parses like the field never appeared.
+        let filtered = if let Value::Object(map) = value {
+            let mut map = map.clone();
+            for key in [
+                "caseSensitive",
+                "minTimes",
+                "isOrdered",
+                "min",
+                "max",
+                "kinds",
+            ] {
+                if map.get(key).is_some_and(Value::is_null) {
+                    map.remove(key);
+                }
+            }
+            Value::Object(map)
+        } else {
+            value.clone()
+        };
+        let kind = serde_json::from_value(filtered)?;
         Ok(kind)
     }
 
     /// Flat field names a serialized assertion of this kind may carry, tag and shared keys
     /// included. The manual `Deserialize` for `Assertion` rejects anything else.
-    fn allowed_fields(&self) -> [&'static str; 11] {
-        let shared = ["type", "metric", "threshold", "negate", "weight"];
+    fn allowed_fields(&self) -> &'static [&'static str] {
         match self {
             Self::Contains { .. }
             | Self::Icontains { .. }
@@ -255,24 +269,26 @@ impl AssertionKind {
             | Self::Regex { .. }
             | Self::Similar { .. }
             | Self::Language { .. }
-            | Self::LlmRubric { .. } => [
-                shared[0], shared[1], shared[2], shared[3], shared[4], "value", "", "", "", "", "",
-            ],
-            Self::ContainsAny { .. } | Self::ContainsAll { .. } => [
-                shared[0],
-                shared[1],
-                shared[2],
-                shared[3],
-                shared[4],
+            | Self::LlmRubric { .. } => {
+                &["type", "metric", "threshold", "negate", "weight", "value"]
+            }
+            Self::ContainsAny { .. } | Self::ContainsAll { .. } => &[
+                "type",
+                "metric",
+                "threshold",
+                "negate",
+                "weight",
                 "values",
                 "caseSensitive",
-                "",
-                "",
-                "",
-                "",
             ],
-            Self::Length { .. } => [
-                shared[0], shared[1], shared[2], shared[3], shared[4], "min", "max", "", "", "", "",
+            Self::Length { .. } => &[
+                "type",
+                "metric",
+                "threshold",
+                "negate",
+                "weight",
+                "min",
+                "max",
             ],
             Self::IsJson
             | Self::Refusal
@@ -283,51 +299,44 @@ impl AssertionKind {
             | Self::TaskCompletion
             | Self::Toxicity
             | Self::Bias
-            | Self::FactualityVsExpected => [
-                shared[0], shared[1], shared[2], shared[3], shared[4], "", "", "", "", "", "",
+            | Self::FactualityVsExpected => &["type", "metric", "threshold", "negate", "weight"],
+            Self::JsonSchema { .. } => {
+                &["type", "metric", "threshold", "negate", "weight", "schema"]
+            }
+            Self::LatencyMs { .. } | Self::CostMicroUsd { .. } => {
+                &["type", "metric", "threshold", "negate", "weight", "max"]
+            }
+            Self::ToolCalled { .. } => &[
+                "type",
+                "metric",
+                "threshold",
+                "negate",
+                "weight",
+                "name",
+                "minTimes",
             ],
-            Self::JsonSchema { .. } => [
-                shared[0], shared[1], shared[2], shared[3], shared[4], "schema", "", "", "", "", "",
-            ],
-            Self::LatencyMs { .. } | Self::CostMicroUsd { .. } => [
-                shared[0], shared[1], shared[2], shared[3], shared[4], "max", "", "", "", "", "",
-            ],
-            Self::ToolCalled { .. } => [
-                shared[0], shared[1], shared[2], shared[3], shared[4], "name", "minTimes", "", "",
-                "", "",
-            ],
-            Self::ToolArgs { .. } => [
-                shared[0],
-                shared[1],
-                shared[2],
-                shared[3],
-                shared[4],
+            Self::ToolArgs { .. } => &[
+                "type",
+                "metric",
+                "threshold",
+                "negate",
+                "weight",
                 "name",
                 "arguments",
-                "",
-                "",
-                "",
-                "",
             ],
-            Self::ToolSequence { .. } => [
-                shared[0],
-                shared[1],
-                shared[2],
-                shared[3],
-                shared[4],
+            Self::ToolSequence { .. } => &[
+                "type",
+                "metric",
+                "threshold",
+                "negate",
+                "weight",
                 "names",
                 "isOrdered",
-                "",
-                "",
-                "",
-                "",
             ],
-            Self::NoPii { .. } => [
-                shared[0], shared[1], shared[2], shared[3], shared[4], "kinds", "", "", "", "", "",
-            ],
-            Self::RoleAdherence { .. } => [
-                shared[0], shared[1], shared[2], shared[3], shared[4], "role", "", "", "", "", "",
-            ],
+            Self::NoPii { .. } => &["type", "metric", "threshold", "negate", "weight", "kinds"],
+            Self::RoleAdherence { .. } => {
+                &["type", "metric", "threshold", "negate", "weight", "role"]
+            }
         }
     }
 
@@ -406,6 +415,25 @@ impl Assertion {
             AssertionKind::ToolArgs { arguments, .. } if !arguments.is_object() => {
                 Err(("arguments", "must be an object"))
             }
+            AssertionKind::ContainsAny { values, .. }
+            | AssertionKind::ContainsAll { values, .. }
+                if values.is_empty() =>
+            {
+                Err(("values", "must not be empty"))
+            }
+            AssertionKind::ToolSequence { names, .. } if names.is_empty() => {
+                Err(("names", "must not be empty"))
+            }
+            AssertionKind::CostMicroUsd { max } if *max < 0 => Err(("max", "must not be negative")),
+            AssertionKind::LatencyMs { max } => {
+                // `max` is unsigned, so it cannot be negative; this arm exists to
+                // keep the schema (`minimum: 0`) and the parser in one place.
+                let _ = max;
+                Ok(())
+            }
+            AssertionKind::ToolCalled {
+                min_times: Some(0), ..
+            } => Err(("minTimes", "must be at least 1")),
             _ => Ok(()),
         }
     }
@@ -582,6 +610,81 @@ mod tests {
             text.contains("thresold"),
             "error names the offending key: {text}"
         );
+    }
+
+    #[test]
+    fn null_optionals_are_treated_as_absent() {
+        let json = r#"{"type":"contains","value":"x","metric":null,"threshold":null,"negate":false,"weight":null}"#;
+        let assertion: Assertion = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            assertion.kind,
+            AssertionKind::Contains { value: "x".into() }
+        );
+        assert_eq!(assertion.metric, None);
+        assert_eq!(assertion.threshold, None);
+        assert_eq!(assertion.weight, None);
+        // YAML `threshold:` with no value parses as null.
+        let yaml = "type: contains\nvalue: x\nthreshold:\n";
+        let a2: Assertion = serde_norway::from_str(yaml).unwrap();
+        assert_eq!(a2.threshold, None);
+        // Optional kind fields as null are absent too.
+        let json2 = r#"{"type":"contains_any","values":["x"],"caseSensitive":null,"metric":null,"threshold":null,"negate":false,"weight":null}"#;
+        let a3: Assertion = serde_json::from_str(json2).unwrap();
+        assert!(matches!(
+            a3.kind,
+            AssertionKind::ContainsAny {
+                case_sensitive: false,
+                ..
+            }
+        ));
+        let json3 = r#"{"type":"tool_called","name":"search","minTimes":null}"#;
+        let a4: Assertion = serde_json::from_str(json3).unwrap();
+        assert!(matches!(
+            a4.kind,
+            AssertionKind::ToolCalled {
+                min_times: None,
+                ..
+            }
+        ));
+        let json4 = r#"{"type":"tool_sequence","names":["a"],"isOrdered":null,"metric":null,"threshold":null,"negate":false,"weight":null}"#;
+        let a5: Assertion = serde_json::from_str(json4).unwrap();
+        assert!(matches!(
+            a5.kind,
+            AssertionKind::ToolSequence {
+                is_ordered: true,
+                ..
+            }
+        ));
+        let json5 = r#"{"type":"length","min":null,"max":null}"#;
+        let a6: Assertion = serde_json::from_str(json5).unwrap();
+        assert!(matches!(
+            a6.kind,
+            AssertionKind::Length {
+                min: None,
+                max: None
+            }
+        ));
+    }
+
+    #[test]
+    fn validate_rejects_empty_values_names_negative_max_and_zero_min_times() {
+        let empty_values = "version: 1\nkey: k\nname: N\ncases:\n  - key: one\n    input: hi\n    assert:\n      - type: contains_any\n        values: []";
+        assert!(SuiteSpec::from_yaml(empty_values).is_err());
+        let empty_names = "version: 1\nkey: k\nname: N\ncases:\n  - key: one\n    input: hi\n    assert:\n      - type: tool_sequence\n        names: []";
+        assert!(SuiteSpec::from_yaml(empty_names).is_err());
+        let negative_max = "version: 1\nkey: k\nname: N\ncases:\n  - key: one\n    input: hi\n    assert:\n      - type: cost_micro_usd\n        max: -1";
+        assert!(SuiteSpec::from_yaml(negative_max).is_err());
+        let zero_min_times = "version: 1\nkey: k\nname: N\ncases:\n  - key: one\n    input: hi\n    assert:\n      - type: tool_called\n        name: search\n        minTimes: 0";
+        assert!(SuiteSpec::from_yaml(zero_min_times).is_err());
+    }
+
+    #[test]
+    fn empty_key_is_rejected() {
+        let err = SuiteSpec::from_yaml(
+            "version: 1\nkey: bad\nname: Bad\ncases:\n  - key: one\n    input: hi\n    assert:\n      - type: contains\n        value: hi\n        '': 1",
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("unknown field"));
     }
 
     #[test]
