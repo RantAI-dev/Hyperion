@@ -1433,6 +1433,7 @@ dependencies = [
  "hyperion-core",
  "hyperion-db",
  "hyperion-eval",
+ "hyperion-providers",
  "jsonwebtoken",
  "opentelemetry-proto",
  "prost",
@@ -1448,6 +1449,7 @@ dependencies = [
  "tower-http",
  "tracing",
  "uuid",
+ "wiremock",
 ]
 
 [[package]]

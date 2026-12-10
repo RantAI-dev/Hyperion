@@ -54,6 +54,10 @@ pub struct ApiConfig {
     pub embed_dir: Option<PathBuf>,
     /// `HYPERION_MAX_BODY_BYTES`: the largest request body accepted.
     pub max_body_bytes: usize,
+    /// `HYPERION_ALLOW_INSECURE_WEBHOOKS`: whether a webhook may use `http://`.
+    pub allow_insecure_webhooks: bool,
+    /// `HYPERION_ALLOW_PRIVATE_NETWORKS`: whether targets may resolve to private addresses.
+    pub allow_private_networks: bool,
 }
 
 const DEFAULT_LISTEN: &str = "0.0.0.0:8080";
@@ -104,6 +108,8 @@ impl ApiConfig {
             }
             None => DEFAULT_MAX_BODY_BYTES,
         };
+        let allow_insecure_webhooks = boolean("HYPERION_ALLOW_INSECURE_WEBHOOKS")?.unwrap_or(false);
+        let allow_private_networks = boolean("HYPERION_ALLOW_PRIVATE_NETWORKS")?.unwrap_or(false);
         Ok(Self {
             database_url,
             listen,
@@ -115,6 +121,8 @@ impl ApiConfig {
             web_dir,
             embed_dir,
             max_body_bytes,
+            allow_insecure_webhooks,
+            allow_private_networks,
         })
     }
 }

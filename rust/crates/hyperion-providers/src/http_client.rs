@@ -118,7 +118,29 @@ impl EgressPolicy {
         }
     }
 
-    /// Rejects non-http(s) URLs and IP-literal URLs on blocked addresses.
+    /// Host names that only reach a private network or the local machine. They are refused
+    /// unless private networks are allowed, the same switch that unblocks their IPs; the name
+    /// list is here so a caller never keeps a second copy of it.
+    fn blocked_host(&self, host: &str) -> Option<&'static str> {
+        if self.allow_private_networks {
+            return None;
+        }
+        // `url` lower-cases and keeps the trailing dot of a fully qualified name.
+        let host = host.trim_end_matches('.').to_ascii_lowercase();
+        if host == "localhost" || host.ends_with(".localhost") {
+            return Some("loopback");
+        }
+        if host == "metadata.google.internal" {
+            return Some("cloud-metadata");
+        }
+        if host.ends_with(".local") || host.ends_with(".internal") {
+            return Some("private");
+        }
+        None
+    }
+
+    /// Rejects non-http(s) URLs, IP-literal URLs on blocked addresses, and host names that only
+    /// resolve inside a private network.
     pub fn check_url(&self, url: &str) -> Result<(), ProviderError> {
         let parsed = Url::parse(url)
             .map_err(|_| ProviderError::Config("target URL is not valid".to_string()))?;
@@ -130,11 +152,22 @@ impl EgressPolicy {
                 ));
             }
         }
-        // Hosts that are IP literals must pass the egress rules; domain
-        // names are checked after DNS resolution instead.
-        if let Ok(ip) = parsed.host_str().unwrap_or("").parse::<IpAddr>()
+        let raw_host = parsed.host_str().unwrap_or("");
+        // `url` serialises an IPv6 literal with its brackets.
+        let host = raw_host
+            .strip_prefix('[')
+            .and_then(|host| host.strip_suffix(']'))
+            .unwrap_or(raw_host);
+        // Hosts that are IP literals must pass the egress rules; other domain names are checked
+        // after DNS resolution as well, and against the private name list right here.
+        if let Ok(ip) = host.parse::<IpAddr>()
             && let Some(rule) = self.blocked_rule(&ip)
         {
+            return Err(ProviderError::Config(format!(
+                "egress blocked by {rule} rule"
+            )));
+        }
+        if let Some(rule) = self.blocked_host(host) {
             return Err(ProviderError::Config(format!(
                 "egress blocked by {rule} rule"
             )));
@@ -611,6 +644,58 @@ mod tests {
             .check_url("http://169.254.169.254/latest/meta-data/")
             .unwrap_err();
         assert!(matches!(error, ProviderError::Config(_)), "{error:?}");
+    }
+
+    #[test]
+    fn check_url_rejects_private_addresses_and_names_by_default() {
+        let strict = EgressPolicy {
+            allow_private_networks: false,
+            ..EgressPolicy::default()
+        };
+        // Metadata and link-local stay blocked with either setting.
+        assert!(strict.check_url("http://169.254.169.254/").is_err());
+        assert!(
+            EgressPolicy::default()
+                .check_url("http://169.254.169.254/")
+                .is_err()
+        );
+        for url in [
+            "https://127.0.0.1/hook",
+            "https://[::1]/hook",
+            "https://10.0.0.1/hook",
+            "https://172.16.0.1/hook",
+            "https://192.168.1.1/hook",
+            "https://100.64.0.1/hook",
+            "https://[fd00::1]/hook",
+            "https://0.0.0.0/hook",
+            "https://224.0.0.1/hook",
+            "https://localhost/hook",
+            "http://api.localhost/hook",
+            "https://agent.local/hook",
+            "https://agent.internal/hook",
+            "https://metadata.google.internal/computeMetadata/v1/",
+        ] {
+            assert!(strict.check_url(url).is_err(), "{url} was allowed");
+        }
+        assert_eq!(
+            strict
+                .check_url("https://localhost/hook")
+                .unwrap_err()
+                .to_string(),
+            "invalid configuration: egress blocked by loopback rule"
+        );
+        assert_eq!(
+            strict
+                .check_url("https://agent.local/hook")
+                .unwrap_err()
+                .to_string(),
+            "invalid configuration: egress blocked by private rule"
+        );
+        // A self-hosted instance may name itself.
+        let permissive = EgressPolicy::default();
+        assert!(permissive.check_url("http://localhost:8080/hook").is_ok());
+        assert!(permissive.check_url("https://agent.local/hook").is_ok());
+        assert!(permissive.check_url("https://8.8.8.8/hook").is_ok());
     }
 
     #[test]

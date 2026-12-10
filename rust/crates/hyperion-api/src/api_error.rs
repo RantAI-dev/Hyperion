@@ -22,6 +22,7 @@ pub struct ApiError {
     pub code: ErrorCode,
     message: Option<String>,
     errors: Vec<FieldError>,
+    details: Option<serde_json::Value>,
     retry_after_seconds: Option<u64>,
 }
 
@@ -38,6 +39,8 @@ struct Inner<'a> {
     request_id: &'a str,
     #[serde(skip_serializing_if = "<[FieldError]>::is_empty")]
     errors: &'a [FieldError],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    details: Option<&'a serde_json::Value>,
 }
 
 impl ApiError {
@@ -47,6 +50,7 @@ impl ApiError {
             code,
             message: None,
             errors: Vec::new(),
+            details: None,
             retry_after_seconds: None,
         }
     }
@@ -65,6 +69,13 @@ impl ApiError {
             errors,
             ..Self::new(ErrorCode::InvalidRequest)
         }
+    }
+
+    /// Facts a client needs for one code, such as the line numbers a bad import row is on.
+    #[must_use]
+    pub fn details(mut self, details: serde_json::Value) -> Self {
+        self.details = Some(details);
+        self
     }
 
     #[must_use]
@@ -98,6 +109,7 @@ impl ApiError {
                 message,
                 request_id,
                 errors: &self.errors,
+                details: self.details.as_ref(),
             },
         };
         (status, headers, Json(body)).into_response()

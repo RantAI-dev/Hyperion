@@ -1,0 +1,316 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    reason = "tests"
+)]
+//! Judges: the secret must exist, only one default per project, calibration items, and the job.
+mod common;
+
+use axum::http::StatusCode;
+use common::{Auth, TestApp};
+use serde_json::json;
+use uuid::Uuid;
+
+async fn project(app: &TestApp, cookie: &str, org: &str) -> String {
+    app.create_project(cookie, org, "Support").await
+}
+
+#[tokio::test]
+async fn a_judge_names_an_existing_secret_and_one_stays_default() {
+    let app = TestApp::new().await;
+    let (cookie, signup) = app.signup("owner@example.com", "Acme").await;
+    let org = common::id_of(&signup, "/org/id");
+    let project = project(&app, &cookie, &org).await;
+    app.put(
+        &format!("/v1/projects/{project}/secrets/OPENAI_KEY"),
+        json!({"value": "sk-test"}),
+        Auth::Cookie(&cookie),
+    )
+    .await;
+
+    let missing = app
+        .post(
+            &format!("/v1/projects/{project}/judges"),
+            json!({
+                "key": "grader",
+                "name": "Grader",
+                "provider": "openai",
+                "model": "gpt-4o-mini",
+                "config": {"apiKeySecret": "NOT_SET"},
+                "isDefault": true
+            }),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(missing.status, StatusCode::BAD_REQUEST, "{}", missing.body);
+    assert_eq!(missing.code(), "invalid_request");
+
+    let first = app
+        .post(
+            &format!("/v1/projects/{project}/judges"),
+            json!({
+                "key": "first",
+                "name": "First",
+                "provider": "openai",
+                "model": "gpt-4o-mini",
+                "config": {"apiKeySecret": "OPENAI_KEY"},
+                "isDefault": true
+            }),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(first.status, StatusCode::CREATED, "{}", first.body);
+    assert_eq!(first.json()["isDefault"], true);
+    let first_id = common::id_of(&first.json(), "/id");
+
+    let second = app
+        .post(
+            &format!("/v1/projects/{project}/judges"),
+            json!({
+                "key": "second",
+                "name": "Second",
+                "provider": "anthropic",
+                "model": "claude-3-5-haiku",
+                "config": {},
+                "isDefault": true
+            }),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(second.status, StatusCode::CREATED, "{}", second.body);
+
+    let list = app
+        .get(
+            &format!("/v1/projects/{project}/judges"),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    let data = list.json()["data"].as_array().unwrap().clone();
+    assert_eq!(data.len(), 2);
+    assert_eq!(
+        data.iter()
+            .filter(|judge| judge["isDefault"] == true)
+            .count(),
+        1
+    );
+
+    let patched = app
+        .patch(
+            &format!("/v1/projects/{project}/judges/{first_id}"),
+            json!({"isDefault": true}),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(patched.status, StatusCode::OK, "{}", patched.body);
+    assert_eq!(patched.json()["isDefault"], true);
+
+    let list = app
+        .get(
+            &format!("/v1/projects/{project}/judges"),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    let defaults = list
+        .json()
+        .get("data")
+        .and_then(|data| data.as_array())
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|judge| judge["isDefault"] == true)
+        .count();
+    assert_eq!(defaults, 1);
+
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn calibration_items_round_trip_and_calibrate_enqueues_a_job() {
+    let app = TestApp::new().await;
+    let (cookie, signup) = app.signup("owner@example.com", "Acme").await;
+    let org = common::id_of(&signup, "/org/id");
+    let project = project(&app, &cookie, &org).await;
+    let judge = app
+        .post(
+            &format!("/v1/projects/{project}/judges"),
+            json!({
+                "key": "grader",
+                "name": "Grader",
+                "provider": "openai",
+                "model": "gpt-4o-mini",
+                "config": {}
+            }),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    let judge_id = common::id_of(&judge.json(), "/id");
+
+    let item = app
+        .post(
+            &format!("/v1/projects/{project}/judges/{judge_id}/calibration-items"),
+            json!({
+                "assertion": {"type": "llm_rubric", "value": "answers politely"},
+                "input": "hi",
+                "output": "hello",
+                "humanValue": 0.9
+            }),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(item.status, StatusCode::CREATED, "{}", item.body);
+    let item_id = common::id_of(&item.json(), "/id");
+
+    let listed = app
+        .get(
+            &format!("/v1/projects/{project}/judges/{judge_id}/calibration-items"),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(listed.json()["data"].as_array().unwrap().len(), 1);
+
+    let patched = app
+        .patch(
+            &format!("/v1/projects/{project}/judges/{judge_id}/calibration-items/{item_id}"),
+            json!({"humanValue": 0.4}),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(patched.status, StatusCode::OK, "{}", patched.body);
+    assert_eq!(patched.json()["humanValue"], 0.4);
+
+    let accepted = app
+        .post(
+            &format!("/v1/projects/{project}/judges/{judge_id}/calibrate"),
+            json!({}),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(accepted.status, StatusCode::ACCEPTED, "{}", accepted.body);
+    let job_id = common::id_of(&accepted.json(), "/jobId");
+    assert!(!job_id.is_empty());
+
+    let org_id = Uuid::parse_str(&org).unwrap();
+    let mut tx = app.db.db.tenant(org_id).await.unwrap();
+    let payload: Option<String> = sqlx::query_scalar(
+        "select payload->>'judgeId' from jobs where org_id = $1 and id = $2 and kind = 'judge_calibrate'",
+    )
+    .bind(org_id)
+    .bind(Uuid::parse_str(&job_id).unwrap())
+    .fetch_optional(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(payload.as_deref(), Some(judge_id.as_str()));
+    tx.commit().await.unwrap();
+
+    let deleted = app
+        .delete(
+            &format!("/v1/projects/{project}/judges/{judge_id}/calibration-items/{item_id}"),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT);
+
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_calibration_value_outside_the_unit_range_is_refused() {
+    let app = TestApp::new().await;
+    let (cookie, signup) = app.signup("owner@example.com", "Acme").await;
+    let org = common::id_of(&signup, "/org/id");
+    let project = project(&app, &cookie, &org).await;
+    let judge = app
+        .post(
+            &format!("/v1/projects/{project}/judges"),
+            json!({
+                "key": "grader",
+                "name": "Grader",
+                "provider": "openai",
+                "model": "gpt-4o-mini",
+                "config": {}
+            }),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    let judge_id = common::id_of(&judge.json(), "/id");
+
+    let reply = app
+        .post(
+            &format!("/v1/projects/{project}/judges/{judge_id}/calibration-items"),
+            json!({
+                "assertion": {"type": "llm_rubric", "value": "x"},
+                "input": "hi",
+                "output": "hello",
+                "humanValue": 1.5
+            }),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(reply.code(), "invalid_request");
+
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_judge_base_url_cannot_point_at_a_private_or_metadata_address() {
+    let app = TestApp::new().await;
+    let (cookie, signup) = app.signup("owner@example.com", "Acme").await;
+    let org = common::id_of(&signup, "/org/id");
+    let project = project(&app, &cookie, &org).await;
+    let path = format!("/v1/projects/{project}/judges");
+
+    let private = app
+        .post(
+            &path,
+            json!({
+                "key": "grader",
+                "name": "Grader",
+                "provider": "openai",
+                "model": "gpt-4o-mini",
+                "config": {"baseUrl": "https://127.0.0.1:8080/v1"}
+            }),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(private.status, StatusCode::BAD_REQUEST, "{}", private.body);
+    assert_eq!(private.code(), "invalid_request");
+
+    let created = app
+        .post(
+            &path,
+            json!({
+                "key": "grader",
+                "name": "Grader",
+                "provider": "openai",
+                "model": "gpt-4o-mini",
+                "config": {"baseUrl": "https://api.example.com/v1"}
+            }),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let judge_id = common::id_of(&created.json(), "/id");
+
+    for base_url in [
+        "https://169.254.169.254/v1",
+        "https://metadata.google.internal/v1",
+    ] {
+        let patched = app
+            .patch(
+                &format!("/v1/projects/{project}/judges/{judge_id}"),
+                json!({"config": {"baseUrl": base_url}}),
+                Auth::Cookie(&cookie),
+            )
+            .await;
+        assert_eq!(
+            patched.status,
+            StatusCode::BAD_REQUEST,
+            "{base_url} was accepted: {}",
+            patched.body
+        );
+    }
+
+    app.shutdown().await;
+}
