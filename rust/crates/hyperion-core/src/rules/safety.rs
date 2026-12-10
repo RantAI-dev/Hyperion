@@ -19,8 +19,10 @@ const NIK: &str = r"\b\d{6}(?:0[1-9]|[12]\d|3[01]|4[1-9]|[56]\d|7[01])(?:0[1-9]|
 const CARD: &str = r"\b\d(?:[ \-]?\d){12,18}\b";
 const IBAN: &str = r"\b[A-Za-z]{2}\d{2}[A-Za-z0-9]{11,30}\b";
 
-/// The detector names `kinds` may use; anything else is a configuration error, not a pass.
-const PII_KINDS: [&str; 5] = ["email", "phone", "nik", "credit_card", "iban"];
+/// The detector names `kinds` may use, in the order a message lists them. Anything else is a
+/// configuration error, not a pass, so the API validates against this list rather than accepting a
+/// name that would silently redact nothing.
+pub const PII_KINDS: [&str; 5] = ["email", "phone", "nik", "credit_card", "iban"];
 
 static EMAIL_RE: OnceLock<Option<Regex>> = OnceLock::new();
 static PHONE_RE: OnceLock<Option<Regex>> = OnceLock::new();

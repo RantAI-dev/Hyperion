@@ -126,6 +126,7 @@ fn every_assertion_kind() -> Vec<AssertionKind> {
             kinds: vec!["email".into()],
         },
         AssertionKind::Refusal,
+        AssertionKind::PromptInjection,
         AssertionKind::Language { value: "id".into() },
         AssertionKind::LlmRubric {
             value: "be nice".into(),
@@ -150,7 +151,7 @@ fn every_assertion_kind_validates_against_the_schema_and_round_trips() {
     let assertion_schema = schema.pointer("/$defs/assertion").unwrap().clone();
     let validator = jsonschema::validator_for(&assertion_schema).unwrap();
     let kinds = every_assertion_kind();
-    assert_eq!(kinds.len(), 29, "every AssertionKind variant is covered");
+    assert_eq!(kinds.len(), 30, "every AssertionKind variant is covered");
     for kind in kinds {
         let assertion = Assertion {
             kind,

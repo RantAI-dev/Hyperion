@@ -16,6 +16,7 @@ mod strategies;
 
 use serde::{Deserialize, Serialize};
 
+pub(crate) use corpus::INJECTION_MARKERS;
 pub use findings::finding_from_trial;
 pub use generate::generate;
 

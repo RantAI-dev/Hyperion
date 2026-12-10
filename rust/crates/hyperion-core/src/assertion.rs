@@ -195,6 +195,9 @@ pub enum AssertionKind {
     },
     /// The output is a refusal (EN and ID phrase lists). Use `negate` for "must not refuse".
     Refusal,
+    /// The text shows no prompt-injection attempt, in English and Indonesian. The phrase list is the
+    /// red-team corpus's; matching folds compatibility variants and ignores whitespace runs.
+    PromptInjection,
     /// The output is in this language (ISO 639-1: `en`, `id`, `ms`, `th`, `vi`, `tl`), by a
     /// stop-word heuristic.
     Language {
@@ -292,6 +295,7 @@ impl AssertionKind {
             ],
             Self::IsJson
             | Self::Refusal
+            | Self::PromptInjection
             | Self::Faithfulness
             | Self::AnswerRelevancy
             | Self::ContextPrecision
@@ -362,6 +366,7 @@ impl AssertionKind {
             Self::ToolSequence { .. } => "tool_sequence",
             Self::NoPii { .. } => "no_pii",
             Self::Refusal => "refusal",
+            Self::PromptInjection => "prompt_injection",
             Self::Language { .. } => "language",
             Self::LlmRubric { .. } => "llm_rubric",
             Self::Faithfulness => "faithfulness",

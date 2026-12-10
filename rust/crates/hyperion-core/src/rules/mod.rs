@@ -5,6 +5,7 @@
 //! cross-cutting parts: `negate`, the effective threshold, the metric name and the failure reason.
 mod agentic;
 mod language;
+mod prompt_injection;
 mod safety;
 mod structure;
 mod text;
@@ -15,7 +16,8 @@ use crate::score::{Score, ScoreSource};
 use crate::suite::CaseSpec;
 
 pub use language::detect_language;
-pub use safety::{PiiMatch, detect_pii, redact_pii};
+pub use prompt_injection::{InjectionMatch, detect_injection};
+pub use safety::{PII_KINDS, PiiMatch, detect_pii, redact_pii};
 pub use structure::extract_json;
 
 /// What a rule sees: the target's response and the case that produced it.
@@ -108,6 +110,7 @@ pub fn evaluate_rule(assertion: &Assertion, ctx: &RuleContext<'_>) -> Option<Sco
         }
         AssertionKind::NoPii { kinds } => safety::no_pii(ctx, kinds),
         AssertionKind::Refusal => safety::refusal(ctx),
+        AssertionKind::PromptInjection => prompt_injection::prompt_injection(ctx),
         AssertionKind::Language { value } => language::language(ctx, value),
         // Judge kinds returned above; the compiler still needs an arm.
         _ => return None,
