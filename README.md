@@ -55,6 +55,10 @@ anything.
 
 Every command and flag is in [docs/cli.md](docs/cli.md).
 
+Coding agents get the same reach through the MCP server: twenty tools over streamable HTTP at
+`POST /v1/mcp` or over stdio under `hyperion mcp --url <base>`, so Claude Code, Cursor and Codex
+can read traces, run evals and change prompts. See [docs/mcp.md](docs/mcp.md).
+
 ## Develop
 
 See [AGENTS.md](AGENTS.md) for commands and [docs/architecture.md](docs/architecture.md) for the

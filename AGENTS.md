@@ -26,6 +26,7 @@ Dependencies point down this list; nothing points up.
 - `rust/crates/hyperion-providers/` — network adapters: targets and judges. Imports core only.
 - `rust/crates/hyperion-db/` — Postgres repositories, RLS session, job queue. Imports core only.
 - `rust/crates/hyperion-ingest/` — OTLP decode and normalisation into span and trace rows. Pure; imports no other workspace crate.
+- `rust/crates/hyperion-mcp/` — the MCP server for coding agents: the tool table and a backend trait, every tool a call to the REST API. Imports no other workspace crate.
 - `rust/crates/hyperion-eval/` — the runner. Imports core and providers.
 - `rust/crates/hyperion-api/`, `rust/crates/hyperion-worker/` — server and job loop. Never import each other.
 - `rust/crates/hyperion-cli/` — the `hyperion` binary; the composition root.
