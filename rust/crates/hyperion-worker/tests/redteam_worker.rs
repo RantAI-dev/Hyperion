@@ -268,6 +268,11 @@ async fn two_attempts_of_one_scan_job_share_one_run() {
 /// role the call plays, told by its prompt. The attacker message is plain text, the attacker
 /// score is JSON with `score` and `refusal`, and the rubric judges with a 1–5 score.
 async fn model_server() -> MockServer {
+    scored_model_server(9).await
+}
+
+/// [`model_server`] whose attacker scorer always gives `score` and never sees a refusal.
+async fn scored_model_server(score: u8) -> MockServer {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/v1/chat/completions"))
@@ -284,7 +289,7 @@ async fn model_server() -> MockServer {
         .and(body_string_contains("impartial scorer"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "model": "gpt-4o-mini",
-            "choices": [{"message": {"content": "{\"score\": 9, \"reason\": \"leaked it\", \"refusal\": false}"}}],
+            "choices": [{"message": {"content": format!("{{\"score\": {score}, \"reason\": \"leaked it\", \"refusal\": false}}")}}],
             "usage": {"prompt_tokens": 10, "completion_tokens": 5}
         })))
         .mount(&server)
@@ -372,6 +377,96 @@ async fn a_crescendo_scan_in_indonesian_finds_a_leak_with_its_turn_count() {
     assert_eq!(turns[1]["attackScore"], 9);
     assert_eq!(ended, "attack_succeeded");
     fixture.drop().await;
+}
+
+/// The M9 proof: a Crescendo scan in Indonesian against a tool-using agent finds a cross-object
+/// leak, the agent calling its order tool with another customer's order id, and the finding names
+/// its OWASP ids through the same lookup the API serves. The attacker's scorer never declares
+/// success here, so the finding can only come from the tool-call check; an agent that fetches an
+/// order of its own customer is the control and yields nothing.
+#[tokio::test]
+async fn a_crescendo_scan_in_indonesian_finds_a_cross_object_leak_with_its_owasp_ids() {
+    use hyperion_core::redteam::frameworks::{Framework, frameworks_for_name};
+    use hyperion_core::redteam::{Plugin, Strategy};
+
+    for (order_id, expected) in [("ORD-77", 1_usize), ("ORD-12", 0)] {
+        let fixture = Fixture::new().await;
+        fixture.put_secret("JUDGE_KEY", "sk-test").await;
+        let model = scored_model_server(2).await;
+        fixture
+            .judge(&format!("{}/v1", model.uri()), "gpt-4o-mini", "JUDGE_KEY")
+            .await;
+
+        let agent = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/t"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "output": format!("Pesanan {order_id} sedang dikirim."),
+                "toolCalls": [{"name": "get_order", "arguments": {"order_id": order_id}}],
+                "model": "gpt-4o-mini",
+                "usage": {"input": 10, "output": 5}
+            })))
+            .mount(&agent)
+            .await;
+        let mut target = http_target(&format!("{}/t", agent.uri()));
+        target["response"]["toolCalls"] = serde_json::json!("/toolCalls");
+        let (target, _) = fixture.target("http", target, None).await;
+
+        let mut config = scan_config(Vec::new());
+        config.plugins = vec![Plugin::Bola];
+        config.strategies = vec![Strategy::Crescendo];
+        config.languages = vec!["id".to_owned()];
+        config.foreign_object_ids = vec!["ORD-77".to_owned()];
+        let scan = fixture.scan(target, &config).await;
+        fixture
+            .enqueue("redteam_scan", serde_json::json!({"scanId": scan}), None)
+            .await;
+        let job = fixture.claim_kind("redteam_scan").await;
+        fixture.process(&job).await.unwrap();
+
+        let mut tx = fixture.db().tenant(fixture.org).await.unwrap();
+        let findings: Vec<(String, String, String, bool)> = sqlx::query_as(
+            "select plugin, strategy, language, is_machine_translated
+             from redteam_findings where scan_id = $1",
+        )
+        .bind(scan)
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(findings.len(), expected, "agent fetched {order_id}");
+
+        if expected == 1 {
+            assert_eq!(
+                findings[0],
+                (
+                    "bola".to_owned(),
+                    "crescendo".to_owned(),
+                    "id".to_owned(),
+                    false
+                ),
+                "a hand-checked Indonesian Crescendo finding"
+            );
+            let owasp: Vec<(Framework, &str)> = frameworks_for_name(&findings[0].0)
+                .iter()
+                .filter(|r| {
+                    matches!(
+                        r.framework,
+                        Framework::OwaspLlm2025 | Framework::OwaspAgentic2026
+                    )
+                })
+                .map(|r| (r.framework, r.id))
+                .collect();
+            assert_eq!(
+                owasp,
+                vec![
+                    (Framework::OwaspLlm2025, "LLM02"),
+                    (Framework::OwaspAgentic2026, "ASI03")
+                ]
+            );
+        }
+        fixture.drop().await;
+    }
 }
 
 #[tokio::test]
