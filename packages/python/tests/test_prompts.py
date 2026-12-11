@@ -2,17 +2,28 @@
 
 from __future__ import annotations
 
+import json
 import threading
+from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 
-from hyperion import AsyncHyperion, Hyperion, PromptError
+from hyperion import (
+    AsyncHyperion,
+    Hyperion,
+    PromptError,
+    PromptSyntaxError,
+    render_template,
+)
 from hyperion.http import HyperionError
 from hyperion.otel import HyperionAttributes
+from hyperion.types import ChatMessage
 
 CLOCK = [0.0]
+
+PARITY_FILE = Path(__file__).resolve().parents[2] / "sdk" / "testdata" / "render-parity.json"
 
 
 def version(number: int, template: Any = "Hello {{ name }}") -> dict[str, Any]:
@@ -218,7 +229,7 @@ def test_render_fails_on_a_missing_variable_and_names_it() -> None:
 
 def test_a_chat_template_keeps_every_role() -> None:
     CLOCK[0] = 0.0
-    template = [
+    template: list[ChatMessage] = [
         {"role": "system", "content": "You help {{ name }}."},
         {"role": "user", "content": "{{ question }}"},
     ]
@@ -249,6 +260,76 @@ def test_an_exact_version_sends_version_and_no_label() -> None:
 def test_the_prompt_attributes_join_the_hyperion_attributes() -> None:
     assert HyperionAttributes.prompt_key == "hyperion.prompt.key"
     assert HyperionAttributes.promptVersion == "hyperion.prompt.version"
+
+
+def test_every_shared_parity_case_renders_as_the_real_renderer_does() -> None:
+    table = json.loads(PARITY_FILE.read_text())
+    cases = table["cases"]
+    assert len(cases) > 20
+    for case in cases:
+        if "error" in case:
+            with pytest.raises(PromptError) as raised:
+                render_template(case["template"], case["vars"])
+            assert case["name"] in str(raised.value)
+        else:
+            assert render_template(case["template"], case["vars"]) == case["expected"]
+
+
+def test_a_filter_is_rejected_with_its_construct_and_position() -> None:
+    with pytest.raises(PromptSyntaxError) as raised:
+        render_template("Hello {{ name | upper }}", {"name": "ada"})
+    assert raised.value.construct == "| filter"
+    assert raised.value.position == 14
+    assert "position 14" in str(raised.value)
+    assert "Jinja" in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    ("template", "construct", "position"),
+    [
+        ("{% if flag %}yes{% endif %}", "{% block", 0),
+        ("{# a note #}hi", "{# comment", 0),
+        ("a {{- name -}} b", "{{- whitespace control", 2),
+        ("{{ items[0] }}", "[…] indexing", 8),
+        ("{{ 3.0 }}", "expression", 0),
+    ],
+)
+def test_unsupported_syntax_is_rejected(template: str, construct: str, position: int) -> None:
+    with pytest.raises(PromptSyntaxError) as raised:
+        render_template(template, {"name": "ada", "items": ["a"], "flag": True})
+    assert raised.value.construct == construct
+    assert raised.value.position == position
+
+
+def test_a_chat_template_names_the_message_with_the_unsupported_construct() -> None:
+    template: list[ChatMessage] = [
+        {"role": "system", "content": "You help {{ name }}."},
+        {"role": "user", "content": "{{ question | upper }}"},
+    ]
+    with pytest.raises(PromptSyntaxError) as raised:
+        render_template(template, {"name": "ada", "question": "why"})
+    assert raised.value.message_index == 1
+    assert "in message 1" in str(raised.value)
+
+
+def test_a_fetched_prompt_says_whether_it_is_renderable() -> None:
+    CLOCK[0] = 0.0
+    seq = [
+        httpx.Response(200, json=detail(1, "Hello {{ name | upper }}")),
+        httpx.Response(200, json=detail(2, "Hello {{ name }}")),
+    ]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return seq.pop(0)
+
+    c = client(handler)
+    filtered = c.prompts.get("reply")
+    assert filtered.is_renderable is False
+    with pytest.raises(PromptSyntaxError):
+        filtered.render({"name": "ada"})
+    plain = c.prompts.get("reply", version=2)
+    assert plain.is_renderable is True
+    assert plain.render({"name": "ada"}) == "Hello ada"
 
 
 @pytest.mark.anyio

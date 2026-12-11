@@ -50,8 +50,14 @@ request; an expired one answers at once and refreshes in the background with `If
 and nothing is cached, `fallback: { template, config? }` is returned with `isFallback: true` and `version: null`;
 with no fallback the `HyperionError` is thrown. `render` takes the same `{{ name }}` variables the editor scans and
 throws `PromptRenderError` naming a variable you did not pass. A chat template renders to `[{ role, content }]`.
-A template that uses Jinja logic beyond a variable interpolation is left as written; keep those prompts simple, or
-render them in a playground run.
+
+`render` supports exactly `{{ name }}` and `{{ a.b }}` (optional inner whitespace). A filter, a `{% %}` block, a
+`{# #}` comment, `{{-`/`-}}` whitespace control, indexing or any other expression throws `PromptSyntaxError` naming
+the construct and its position instead of returning the text unchanged; check `prompt.isRenderable` before relying
+on `render`, or render that prompt on the server (the playground) or with a Jinja engine. Value formatting matches
+the server's renderer — `null` is empty, booleans are `true`/`false`, and lists and objects print Python-style
+(`[1, 2]`, `{'a': 1}`). The shared cases live in `testdata/render-parity.json`, which the server's test also reads.
+One limit: JavaScript has no float/integer distinction, so a whole float stored as `3.0` prints as `3`.
 
 ## Embed views in your product
 

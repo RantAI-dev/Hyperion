@@ -26,7 +26,9 @@ PromptTemplate = str | list[ChatMessage]
 
 DEFAULT_CACHE_TTL_MS = 60_000.0
 
-_VARIABLE = re.compile(r"\{\{\s*([A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*)\s*\}\}")
+_VARIABLE = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)\s*\}\}")
+
+_SIMPLE_EXPRESSION = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$")
 
 _MISSING = object()
 
@@ -35,11 +37,30 @@ class PromptError(Exception):
     """A template that names a variable the caller did not pass, or reaches outside the object."""
 
 
+class PromptSyntaxError(PromptError):
+    """A template that uses Jinja syntax the SDK does not render.
+
+    ``construct`` and ``position`` (0-based, inside the text or message) say what and where; render
+    the prompt on the server (the playground) or with a Jinja engine instead.
+    """
+
+    def __init__(self, construct: str, position: int, message_index: int | None = None) -> None:
+        where = "" if message_index is None else f" in message {message_index}"
+        super().__init__(
+            f'Unsupported prompt template syntax "{construct}" at position {position}{where}. '
+            "Render it on the server (the playground) or with a Jinja engine."
+        )
+        self.construct = construct
+        self.position = position
+        self.message_index = message_index
+
+
 class Prompt:
     """A prompt version ready to use.
 
     ``version`` is ``None`` and ``is_fallback`` is ``True`` when this is the caller's fallback
-    rather than a fetched version.
+    rather than a fetched version. ``is_renderable`` is ``False`` when the template uses syntax
+    :meth:`render` does not support; ``template`` still holds it.
     """
 
     def __init__(
@@ -50,6 +71,7 @@ class Prompt:
         config: dict[str, Any],
         variables: list[str],
         is_fallback: bool,
+        is_renderable: bool,
     ) -> None:
         self.key = key
         self.version = version
@@ -57,6 +79,7 @@ class Prompt:
         self.config = config
         self.variables = variables
         self.is_fallback = is_fallback
+        self.is_renderable = is_renderable
 
     def render(self, variables: dict[str, Any] | None = None) -> str | list[ChatMessage]:
         """Renders the template; keeps a chat template's roles."""
@@ -74,6 +97,7 @@ class _Entry:
     template: PromptTemplate
     config: dict[str, Any]
     variables: list[str]
+    is_renderable: bool
     etag: str | None
     fresh_until: float
 
@@ -85,6 +109,7 @@ class _Entry:
             config=self.config,
             variables=self.variables,
             is_fallback=False,
+            is_renderable=self.is_renderable,
         )
 
 
@@ -118,6 +143,7 @@ def _entry(body: Any, key: str, etag: str | None, fresh_until: float) -> _Entry:
         template=template,
         config=config,
         variables=list(variables),
+        is_renderable=scan_template(template).problem is None,
         etag=etag,
         fresh_until=fresh_until,
     )
@@ -126,14 +152,82 @@ def _entry(body: Any, key: str, etag: str | None, fresh_until: float) -> _Entry:
 def render_template(template: PromptTemplate, variables: dict[str, Any]) -> str | list[ChatMessage]:
     """Renders a text template to a string and a chat template to messages, keeping each role.
 
-    Variable syntax is ``{{ name }}`` or ``{{ a.b }}``, the subset the prompt editor scans. A
-    variable that is missing is an error that names it, as the server's own renderer does.
+    The supported syntax is exactly ``{{ name }}`` and ``{{ a.b }}``, with optional inner whitespace.
+    Anything else (a ``{% %}`` block, a ``|`` filter, ``{{-``/``-}}`` whitespace control, indexing, a
+    ``{# #}`` comment or any other expression) raises :class:`PromptSyntaxError` instead of
+    returning the text unchanged. A variable that is missing is a :class:`PromptError` that names
+    it, as the server's own renderer does.
     """
+    problem = scan_template(template).problem
+    if problem is not None:
+        raise PromptSyntaxError(*problem)
     if isinstance(template, str):
         return _render_text(template, variables)
     return [
         {**message, "content": _render_text(message["content"], variables)} for message in template
     ]
+
+
+@dataclass
+class _Scan:
+    variables: list[str]
+    problem: tuple[str, int, int | None] | None
+
+
+def scan_template(template: PromptTemplate) -> _Scan:
+    """The variables the template interpolates, and the first construct the SDK cannot render."""
+    texts = [template] if isinstance(template, str) else [m["content"] for m in template]
+    variables: list[str] = []
+    for index, text in enumerate(texts):
+        problem = _scan_text(text, None if isinstance(template, str) else index)
+        if problem is not None:
+            return _Scan(variables, problem)
+        variables.extend(_simple_expressions(text))
+    return _Scan(variables, None)
+
+
+def _scan_text(text: str, message_index: int | None) -> tuple[str, int, int | None] | None:
+    cursor = 0
+    while cursor < len(text):
+        brace = text.find("{", cursor)
+        if brace == -1:
+            return None
+        opener = text[brace : brace + 2]
+        if opener == "{%":
+            return ("{% block", brace, message_index)
+        if opener == "{#":
+            return ("{# comment", brace, message_index)
+        if opener != "{{":
+            cursor = brace + 1
+            continue
+        if text.startswith("{{-", brace):
+            return ("{{- whitespace control", brace, message_index)
+        close = text.find("}}", brace + 2)
+        if close == -1:
+            return ("unclosed {{", brace, message_index)
+        raw = text[brace + 2 : close]
+        if raw.endswith("-"):
+            return ("-}} whitespace control", close - 1, message_index)
+        expression = raw.strip()
+        if not expression:
+            return ("empty expression", brace, message_index)
+        if not _SIMPLE_EXPRESSION.match(expression):
+            pipe = raw.find("|")
+            if pipe != -1:
+                return ("| filter", brace + 2 + pipe, message_index)
+            bracket = min(
+                (index for index in (raw.find("["), raw.find("]")) if index != -1),
+                default=-1,
+            )
+            if bracket != -1:
+                return ("[…] indexing", brace + 2 + bracket, message_index)
+            return ("expression", brace, message_index)
+        cursor = close + 2
+    return None
+
+
+def _simple_expressions(text: str) -> list[str]:
+    return [match.group(1) for match in _VARIABLE.finditer(text)]
 
 
 def _render_text(template: str, variables: dict[str, Any]) -> str:
@@ -152,24 +246,84 @@ def _lookup(variables: dict[str, Any], expression: str) -> Any:
     for part in expression.split("."):
         if isinstance(current, dict) and part in current:
             current = current[part]
-        elif isinstance(current, list) and part.isdigit() and int(part) < len(current):
-            current = current[int(part)]
         else:
             return _MISSING
     return current
 
 
 def _format(value: Any) -> str:
-    """A null renders as nothing, a boolean JSON-style, and an object or list as JSON."""
+    """A value interpolated into text, as ``template.rs`` prints it.
+
+    A null is nothing, a boolean is ``true``/``false``, a string is itself, and a number, list or
+    object uses the container form below.
+    """
     if value is None:
         return ""
-    if isinstance(value, str):
-        return value
     if isinstance(value, bool):
         return "true" if value else "false"
-    if isinstance(value, int | float):
+    if isinstance(value, str):
+        return value
+    if isinstance(value, int):
         return str(value)
-    return json.dumps(value)
+    if isinstance(value, float):
+        return _format_float(value)
+    return _repr_value(value)
+
+
+def _repr_value(value: Any) -> str:
+    """Python-style ``repr`` for a list or object, which is how the server prints one."""
+    if value is None:
+        return "''"
+    if isinstance(value, bool):
+        return "True" if value else "False"
+    if isinstance(value, str):
+        return _repr_string(value)
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        return _format_float(value)
+    if isinstance(value, list):
+        return "[" + ", ".join(_repr_value(item) for item in value) + "]"
+    if isinstance(value, dict):
+        entries = ", ".join(
+            f"{_repr_string(str(key))}: {_repr_value(value[key])}" for key in sorted(value)
+        )
+        return "{" + entries + "}"
+    return str(value)
+
+
+def _repr_string(value: str) -> str:
+    escaped = (
+        value.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+    )
+    if "'" in escaped and '"' not in escaped:
+        return f'"{escaped}"'
+    return "'" + escaped.replace("'", "\\'") + "'"
+
+
+def _format_float(value: float) -> str:
+    """Rust's float display never uses exponent notation; a whole float keeps its ``.0``."""
+    return _expand_exponent(repr(value))
+
+
+_EXPONENT = re.compile(r"^(-?)(\d+)(?:\.(\d+))?[eE]([+-]?\d+)$")
+
+
+def _expand_exponent(raw: str) -> str:
+    match = _EXPONENT.match(raw)
+    if match is None:
+        return raw
+    sign = match.group(1) or ""
+    whole = match.group(2) or ""
+    fraction = match.group(3) or ""
+    exponent = int(match.group(4) or "0")
+    digits = whole + fraction
+    point = len(whole) + exponent
+    if point <= 0:
+        return f"{sign}0.{'0' * -point}{digits}"
+    if point >= len(digits):
+        return f"{sign}{digits}{'0' * (point - len(digits))}.0"
+    return f"{sign}{digits[:point]}.{digits[point:]}"
 
 
 def scan_variables(template: PromptTemplate) -> list[str]:
@@ -198,6 +352,7 @@ def _fallback_prompt(key: str, fallback: dict[str, Any]) -> Prompt:
         config=dict(fallback.get("config") or {}),
         variables=scan_variables(template),
         is_fallback=True,
+        is_renderable=scan_template(template).problem is None,
     )
 
 
@@ -435,6 +590,7 @@ __all__ = [
     "AsyncPrompts",
     "Prompt",
     "PromptError",
+    "PromptSyntaxError",
     "PromptTemplate",
     "Prompts",
     "render_template",

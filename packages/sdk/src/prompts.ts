@@ -40,6 +40,11 @@ export interface Prompt {
   config: Record<string, unknown>;
   variables: string[];
   isFallback: boolean;
+  /**
+   * False when the template uses syntax `render` does not support (a filter, a `{% %}` block, a
+   * comment, whitespace control, indexing or any other expression). `template` still holds it.
+   */
+  isRenderable: boolean;
   /** Renders the template with the given variables; keeps a chat template's roles. */
   render(vars?: Record<string, unknown>): string | ChatMessage[];
 }
@@ -52,6 +57,25 @@ export class PromptRenderError extends Error {
   }
 }
 
+/**
+ * A template that uses Jinja syntax the SDK does not render. The message names the construct and
+ * its position; render it on the server (the playground) or with a Jinja engine instead.
+ */
+export class PromptSyntaxError extends Error {
+  constructor(
+    readonly construct: string,
+    readonly position: number,
+    readonly messageIndex: number | null = null,
+  ) {
+    super(
+      `Unsupported prompt template syntax "${construct}" at position ${position}` +
+        (messageIndex === null ? "" : ` in message ${messageIndex}`) +
+        ". Render it on the server (the playground) or with a Jinja engine.",
+    );
+    this.name = "PromptSyntaxError";
+  }
+}
+
 const DEFAULT_TTL_MS = 60_000;
 
 interface CachedPrompt {
@@ -59,6 +83,7 @@ interface CachedPrompt {
   template: PromptTemplate;
   config: Record<string, unknown>;
   variables: string[];
+  isRenderable: boolean;
   etag: string | null;
   freshUntil: number;
 }
@@ -138,6 +163,7 @@ export class Prompts {
       template: resolved.template,
       config,
       variables: resolved.variables,
+      isRenderable: scanTemplate(resolved.template).problem === null,
       etag: result.etag,
       freshUntil: this.now() + ttl,
     };
@@ -184,6 +210,7 @@ function promptFrom(key: string, entry: CachedPrompt, isFallback: boolean): Prom
     config: entry.config,
     variables: entry.variables,
     isFallback,
+    isRenderable: entry.isRenderable,
     render: (vars = {}) => renderTemplate(entry.template, vars),
   };
 }
@@ -196,19 +223,28 @@ function fallbackPrompt(key: string, fallback: PromptFallback): Prompt {
     config: fallback.config ?? {},
     variables: scanVariables(fallback.template),
     isFallback: true,
+    isRenderable: scanTemplate(fallback.template).problem === null,
     render: (vars = {}) => renderTemplate(fallback.template, vars),
   };
 }
 
 /**
  * Renders a text template to a string and a chat template to messages, keeping each role.
- * Variable syntax is `{{ name }}` or `{{ a.b }}`, the subset the prompt editor scans. A variable
- * that is missing is an error that names it, as the server's own renderer does.
+ *
+ * The supported syntax is exactly `{{ name }}` and `{{ a.b }}`, with optional inner whitespace.
+ * Anything else (a `{% %}` block, a `|` filter, `{{-`/`-}}` whitespace control, indexing, a
+ * `{# #}` comment or any other expression) throws `PromptSyntaxError` instead of returning the
+ * text unchanged; check `isRenderable` before relying on `render`. A variable that is missing is a
+ * `PromptRenderError` that names it, as the server's own renderer does.
  */
 export function renderTemplate(
   template: PromptTemplate,
   vars: Record<string, unknown>,
 ): string | ChatMessage[] {
+  const { problem } = scanTemplate(template);
+  if (problem) {
+    throw new PromptSyntaxError(problem.construct, problem.position, problem.messageIndex);
+  }
   if (typeof template === "string") return renderText(template, vars);
   return template.map((message) => ({
     ...message,
@@ -216,16 +252,82 @@ export function renderTemplate(
   }));
 }
 
-const VARIABLE = /\{\{\s*([A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*)\s*\}\}/g;
+const SIMPLE_EXPRESSION = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/;
+
+interface TemplateProblem {
+  construct: string;
+  position: number;
+  messageIndex: number | null;
+}
+
+interface TemplateScan {
+  variables: string[];
+  problem: TemplateProblem | null;
+}
+
+function scanTemplate(template: PromptTemplate): TemplateScan {
+  const variables = new Set<string>();
+  const texts = typeof template === "string" ? [template] : template.map((m) => m.content);
+  for (const [index, text] of texts.entries()) {
+    const problem = scanText(text, typeof template === "string" ? null : index, variables);
+    if (problem) return { variables: [...variables], problem };
+  }
+  return { variables: [...variables], problem: null };
+}
+
+/** The first construct the SDK cannot render, in the order it appears. */
+function scanText(
+  text: string,
+  messageIndex: number | null,
+  variables: Set<string>,
+): TemplateProblem | null {
+  const problem = (construct: string, position: number) => ({
+    construct,
+    position,
+    messageIndex,
+  });
+  let cursor = 0;
+  while (cursor < text.length) {
+    const brace = text.indexOf("{", cursor);
+    if (brace === -1) return null;
+    const opener = text.slice(brace, brace + 2);
+    if (opener === "{%") return problem("{% block", brace);
+    if (opener === "{#") return problem("{# comment", brace);
+    if (opener !== "{{") {
+      cursor = brace + 1;
+      continue;
+    }
+    if (text.startsWith("{{-", brace)) return problem("{{- whitespace control", brace);
+    const close = text.indexOf("}}", brace + 2);
+    if (close === -1) return problem("unclosed {{", brace);
+    const raw = text.slice(brace + 2, close);
+    if (raw.endsWith("-")) return problem("-}} whitespace control", close - 1);
+    const expression = raw.trim();
+    if (expression.length === 0) return problem("empty expression", brace);
+    if (!SIMPLE_EXPRESSION.test(expression)) {
+      const pipe = raw.indexOf("|");
+      if (pipe !== -1) return problem("| filter", brace + 2 + pipe);
+      const bracket = raw.search(/[[\]]/);
+      if (bracket !== -1) return problem("[…] indexing", brace + 2 + bracket);
+      return problem("expression", brace);
+    }
+    variables.add(expression);
+    cursor = close + 2;
+  }
+  return null;
+}
 
 function renderText(template: string, vars: Record<string, unknown>): string {
-  return template.replace(VARIABLE, (_, expression: string) => {
-    const value = lookup(vars, expression);
-    if (value === undefined) {
-      throw new PromptRenderError(`The prompt variable "${expression}" is not set.`);
-    }
-    return formatValue(value);
-  });
+  return template.replace(
+    /\{\{\s*([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)\s*\}\}/g,
+    (_, expression: string) => {
+      const value = lookup(vars, expression);
+      if (value === undefined) {
+        throw new PromptRenderError(`The prompt variable "${expression}" is not set.`);
+      }
+      return formatValue(value);
+    },
+  );
 }
 
 /** Own properties only, so a template cannot reach a prototype such as `__proto__`. */
@@ -240,12 +342,75 @@ function lookup(vars: Record<string, unknown>, expression: string): unknown {
   return current;
 }
 
-/** A null renders as nothing, a boolean JSON-style, and an object or list as JSON. */
+/**
+ * A value interpolated into text, as `template.rs` prints it: a null is nothing, a boolean is
+ * `true`/`false`, a string is itself, and a number, list or object uses the container form below.
+ */
 function formatValue(value: unknown): string {
   if (value === null) return "";
+  if (typeof value === "boolean") return value ? "true" : "false";
   if (typeof value === "string") return value;
-  if (typeof value === "number" || typeof value === "boolean") return String(value);
-  return JSON.stringify(value);
+  if (typeof value === "number") return formatNumber(value);
+  return reprValue(value);
+}
+
+/**
+ * Python-style `repr` for a list or object, which is how the server prints one: single quotes
+ * unless the string holds a `'` and no `"`, sorted object keys, `True`/`False` and `''` for a
+ * nested null.
+ */
+function reprValue(value: unknown): string {
+  if (value === null || value === undefined) return "''";
+  switch (typeof value) {
+    case "boolean":
+      return value ? "True" : "False";
+    case "string":
+      return reprString(value);
+    case "number":
+      return formatNumber(value);
+    case "object": {
+      if (Array.isArray(value)) return `[${value.map(reprValue).join(", ")}]`;
+      const record = value as Record<string, unknown>;
+      const entries = Object.keys(record)
+        .sort()
+        .map((key) => `${reprString(key)}: ${reprValue(record[key])}`);
+      return `{${entries.join(", ")}}`;
+    }
+    default:
+      return String(value);
+  }
+}
+
+function reprString(value: string): string {
+  const escaped = value
+    .replace(/\\/g, "\\\\")
+    .replace(/\n/g, "\\n")
+    .replace(/\r/g, "\\r")
+    .replace(/\t/g, "\\t");
+  if (escaped.includes("'") && !escaped.includes('"')) return `"${escaped}"`;
+  return `'${escaped.replace(/'/g, "\\'")}'`;
+}
+
+/**
+ * A number as the server prints it. Rust's float display never uses exponent notation, so an
+ * exponent from `String(value)` is expanded; a whole float would print `3.0` here, but JavaScript
+ * cannot tell `3.0` from `3` once JSON has been parsed, so a whole number prints as an integer.
+ */
+function formatNumber(value: number): string {
+  if (Number.isInteger(value)) return String(value);
+  return expandExponent(String(value));
+}
+
+function expandExponent(raw: string): string {
+  const match = /^(-?)(\d+)(?:\.(\d+))?[eE]([+-]?\d+)$/.exec(raw);
+  if (!match) return raw;
+  const [, sign = "", whole = "", fraction = "", exponentText = ""] = match;
+  const exponent = Number(exponentText);
+  const digits = whole + fraction;
+  const point = whole.length + exponent;
+  if (point <= 0) return `${sign}0.${"0".repeat(-point)}${digits}`;
+  if (point >= digits.length) return `${sign}${digits}${"0".repeat(point - digits.length)}.0`;
+  return `${sign}${digits.slice(0, point)}.${digits.slice(point)}`;
 }
 
 /**
@@ -253,9 +418,10 @@ function formatValue(value: unknown): string {
  * them. Used only for a fallback template, which never came from the server.
  */
 export function scanVariables(template: PromptTemplate): string[] {
+  const pattern = /\{\{\s*([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)\s*\}\}/g;
   const names = new Set<string>();
   for (const text of textsOf(template)) {
-    for (const match of text.matchAll(VARIABLE)) {
+    for (const match of text.matchAll(pattern)) {
       const expression = match[1] ?? "";
       if (!expression.includes(".")) names.add(expression);
     }

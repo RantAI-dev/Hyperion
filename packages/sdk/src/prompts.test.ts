@@ -1,8 +1,22 @@
 import { describe, expect, test } from "bun:test";
 import { Hyperion } from "./client";
 import { HyperionAttributes } from "./otel";
-import { PromptRenderError } from "./prompts";
+import { PromptRenderError, PromptSyntaxError, renderTemplate } from "./prompts";
 import { fakeFetch } from "./testing";
+
+interface ParityCase {
+  template: string;
+  vars: Record<string, unknown>;
+  expected?: string;
+  error?: string;
+  name?: string;
+  tsSkip?: string;
+}
+
+const parity = async (): Promise<ParityCase[]> => {
+  const file = await Bun.file(new URL("../testdata/render-parity.json", import.meta.url)).json();
+  return file.cases as ParityCase[];
+};
 
 let clock = 0;
 const now = () => clock;
@@ -186,5 +200,110 @@ describe("prompts", () => {
   test("the prompt attributes join the Hyperion attributes", () => {
     expect(HyperionAttributes.promptKey).toBe("hyperion.prompt.key");
     expect(HyperionAttributes.promptVersion).toBe("hyperion.prompt.version");
+  });
+});
+
+describe("render parity with the server", () => {
+  test("every shared case renders as the real renderer does", async () => {
+    const cases = await parity();
+    expect(cases.length).toBeGreaterThan(20);
+    for (const item of cases) {
+      if (item.tsSkip) continue;
+      if (item.error === "missing") {
+        const error = (() => {
+          try {
+            renderTemplate(item.template, item.vars);
+          } catch (caught) {
+            return caught;
+          }
+        })();
+        expect(error).toBeInstanceOf(PromptRenderError);
+        expect(String((error as Error).message)).toContain(item.name ?? "");
+      } else {
+        const actual = renderTemplate(item.template, item.vars);
+        expect(actual).toBe(item.expected ?? "");
+      }
+    }
+  });
+
+  test("whole floats are the documented TypeScript limit", async () => {
+    const cases = await parity();
+    const skipped = cases.filter((item) => item.tsSkip);
+    expect(skipped.length).toBe(3);
+    // JavaScript parses 3.0 as 3; the server receives a float and prints 3.0.
+    expect(renderTemplate("{{ ratio }}", { ratio: 3.0 })).toBe("3");
+    expect(renderTemplate("{{ items }}", { items: [1.0, 2.5] })).toBe("[1, 2.5]");
+  });
+});
+
+describe("unsupported template syntax", () => {
+  test("a filter is rejected with its construct and position", () => {
+    const error = (() => {
+      try {
+        renderTemplate("Hello {{ name | upper }}", { name: "ada" });
+      } catch (caught) {
+        return caught;
+      }
+    })();
+    expect(error).toBeInstanceOf(PromptSyntaxError);
+    expect((error as PromptSyntaxError).construct).toBe("| filter");
+    expect((error as PromptSyntaxError).position).toBe(14);
+    expect((error as PromptSyntaxError).message).toContain('"| filter"');
+    expect((error as PromptSyntaxError).message).toContain("position 14");
+    expect((error as PromptSyntaxError).message).toContain("Jinja");
+  });
+
+  test("a block, a comment, whitespace control, indexing and an expression are rejected", () => {
+    const rejects = (template: string, construct: string, position: number) => {
+      const error = (() => {
+        try {
+          renderTemplate(template, { name: "ada", items: ["a"], flag: true });
+        } catch (caught) {
+          return caught;
+        }
+      })();
+      expect(error).toBeInstanceOf(PromptSyntaxError);
+      expect((error as PromptSyntaxError).construct).toBe(construct);
+      expect((error as PromptSyntaxError).position).toBe(position);
+    };
+    rejects("{% if flag %}yes{% endif %}", "{% block", 0);
+    rejects("{# a note #}hi", "{# comment", 0);
+    rejects("a {{- name -}} b", "{{- whitespace control", 2);
+    rejects("{{ items[0] }}", "[…] indexing", 8);
+    rejects("{{ 3.0 }}", "expression", 0);
+  });
+
+  test("a chat template names the message with the unsupported construct", () => {
+    const error = (() => {
+      try {
+        renderTemplate(
+          [
+            { role: "system", content: "You help {{ name }}." },
+            { role: "user", content: "{{ question | upper }}" },
+          ],
+          { name: "ada", question: "why" },
+        );
+      } catch (caught) {
+        return caught;
+      }
+    })();
+    expect(error).toBeInstanceOf(PromptSyntaxError);
+    expect((error as PromptSyntaxError).messageIndex).toBe(1);
+    expect((error as PromptSyntaxError).message).toContain("in message 1");
+  });
+
+  test("a fetched prompt says whether it is renderable", async () => {
+    clock = 0;
+    const { fetcher } = fakeFetch([
+      promptReply(1, '"v1"', "Hello {{ name | upper }}"),
+      promptReply(2, '"v2"', "Hello {{ name }}"),
+    ]);
+    const c = client(fetcher);
+    const filtered = await c.prompts.get("reply");
+    expect(filtered.isRenderable).toBe(false);
+    expect(() => filtered.render({ name: "ada" })).toThrow(PromptSyntaxError);
+    const plain = await c.prompts.get("reply", { version: 2 });
+    expect(plain.isRenderable).toBe(true);
+    expect(plain.render({ name: "ada" })).toBe("Hello ada");
   });
 });

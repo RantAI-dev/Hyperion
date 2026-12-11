@@ -17,7 +17,7 @@
 create table prompt_label_events (
   id uuid primary key,
   org_id uuid not null references orgs (id) on delete cascade,
-  prompt_id uuid not null references prompts (id) on delete cascade,
+  prompt_id uuid not null,
   label text not null,
   -- The version the label began pointing at; NULL when the label was deleted.
   version integer,
@@ -28,7 +28,11 @@ create table prompt_label_events (
   -- Snapshot: the user or key may be renamed or deleted after this row.
   actor_name text not null,
   created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now()
+  updated_at timestamptz not null default now(),
+  -- Like its neighbours, the parent is named by (org_id, id), so an event can never point at
+  -- another tenant's prompt even though RLS hides that prompt from the check.
+  constraint fk_prompt_label_events_org_prompt
+    foreign key (org_id, prompt_id) references prompts (org_id, id) on delete cascade
 );
 create index idx_prompt_label_events_prompt_id_label_created_at
   on prompt_label_events (prompt_id, label, created_at desc, id desc);

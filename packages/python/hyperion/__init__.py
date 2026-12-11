@@ -9,7 +9,13 @@ from hyperion.client import Hyperion
 from hyperion.embed import sign_embed_token
 from hyperion.error_codes import ERROR_CODES, ErrorCode
 from hyperion.http import AsyncHttp, Http, HyperionError, retry_delay_ms
-from hyperion.prompts import Prompt, PromptError, render_template, scan_variables
+from hyperion.prompts import (
+    Prompt,
+    PromptError,
+    PromptSyntaxError,
+    render_template,
+    scan_variables,
+)
 
 
 def _lazy_otel(name: str):  # type: ignore[no-untyped-def]
@@ -36,6 +42,7 @@ __all__ = [
     "ERROR_CODES",
     "Prompt",
     "PromptError",
+    "PromptSyntaxError",
     "render_template",
     "scan_variables",
     "http",

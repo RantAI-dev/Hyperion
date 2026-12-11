@@ -18,6 +18,7 @@ export {
   type PromptFallback,
   type PromptOptions,
   PromptRenderError,
+  PromptSyntaxError,
   Prompts,
   type PromptTemplate,
   renderTemplate,
