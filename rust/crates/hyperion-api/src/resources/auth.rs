@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::auth::{Caller, password, session};
 use crate::client_ip::ClientIp;
 use crate::error::{ApiResult, AppError};
+use crate::error_codes::ErrorCode;
 use crate::extract::JsonBody;
 use crate::resources::common::{self, Validation, slugify, unique_org_slug};
 use crate::state::AppState;
@@ -192,6 +193,7 @@ async fn login(
     }
     let user = user.ok_or_else(AppError::unauthenticated)?;
     state.logins().clear(&email);
+    require_password_login(&state, &user).await?;
 
     let (token, _) = crate::auth::start_session(&state, user.id, user_agent(&headers)).await?;
     let body = LoginResponse {
@@ -219,6 +221,29 @@ async fn logout(State(state): State<AppState>, caller: Caller) -> ApiResult<Resp
 fn with_cookie(mut response: Response, cookie: HeaderValue) -> Response {
     response.headers_mut().insert(SET_COOKIE, cookie);
     response
+}
+
+/// A member whose only org requires SSO cannot sign in with a password. An owner keeps it as the
+/// break glass for an identity provider that is down; existing sessions are not touched.
+async fn require_password_login(state: &AppState, user: &User) -> ApiResult<()> {
+    let rows = {
+        let mut tx = state.db().system().await?;
+        let rows = orgs::list_for_user(&mut tx, user.id).await?;
+        tx.commit().await?;
+        rows
+    };
+    let [only] = rows.as_slice() else {
+        return Ok(());
+    };
+    if only.role == memberships::OWNER {
+        return Ok(());
+    }
+    if crate::auth::sso::requires_sso(state, only.id).await? {
+        return Err(AppError::new(ErrorCode::SsoRequired).message(
+            "This organisation requires SSO sign-in. Continue with your identity provider; an owner can still use a password.",
+        ));
+    }
+    Ok(())
 }
 
 fn user_agent(headers: &HeaderMap) -> &str {

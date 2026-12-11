@@ -75,7 +75,21 @@ impl TestApp {
 
     /// A fresh database that may reach loopback and other private addresses, for a local target.
     pub async fn with_private_networks() -> Self {
-        Self::with_options(true, None, None, false, true).await
+        Self::with_all(true, None, None, false, true, None).await
+    }
+
+    /// A fresh database for OpenID Connect tests: loopback is reachable, as a wiremock identity
+    /// provider is on 127.0.0.1, and the public URL names the callback.
+    pub async fn with_sso() -> Self {
+        Self::with_all(
+            true,
+            None,
+            None,
+            false,
+            true,
+            Some("http://localhost:8080".to_owned()),
+        )
+        .await
     }
 
     /// A fresh database with optional directories for the web app and the embed script.
@@ -84,12 +98,12 @@ impl TestApp {
         web_dir: Option<std::path::PathBuf>,
         embed_dir: Option<std::path::PathBuf>,
     ) -> Self {
-        Self::with_options(open_signup, web_dir, embed_dir, false, false).await
+        Self::with_all(open_signup, web_dir, embed_dir, false, false, None).await
     }
 
     /// A fresh database that believes a proxy sets `X-Forwarded-For`.
     pub async fn with_trust_proxy() -> Self {
-        Self::with_options(true, None, None, true, false).await
+        Self::with_all(true, None, None, true, false, None).await
     }
 
     /// A fresh database and the router on top of it, with every option set.
@@ -100,11 +114,31 @@ impl TestApp {
         trust_proxy: bool,
         allow_private_networks: bool,
     ) -> Self {
+        Self::with_all(
+            open_signup,
+            web_dir,
+            embed_dir,
+            trust_proxy,
+            allow_private_networks,
+            None,
+        )
+        .await
+    }
+
+    /// A fresh database and the router on top of it, with every option set.
+    pub async fn with_all(
+        open_signup: bool,
+        web_dir: Option<std::path::PathBuf>,
+        embed_dir: Option<std::path::PathBuf>,
+        trust_proxy: bool,
+        allow_private_networks: bool,
+        public_url: Option<String>,
+    ) -> Self {
         let db = TestDb::new().await;
         let config = ApiConfig {
             database_url: String::new(),
             listen: "127.0.0.1:0".parse().unwrap(),
-            public_url: None,
+            public_url,
             encryption_key: vec![7_u8; 32],
             open_signup,
             trust_proxy,

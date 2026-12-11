@@ -19,6 +19,41 @@ export interface User {
 
 export type Role = "owner" | "admin" | "member" | "viewer";
 
+/** The role a person gets in an org when they sign in through its identity provider. */
+export type SsoDefaultRole = "member" | "viewer";
+
+/** One organisation's OpenID Connect connection. The client secret is never returned. */
+export interface SsoConnection {
+  issuer: string;
+  clientId: string;
+  defaultRole: SsoDefaultRole;
+  /** Members of the org must sign in through the provider; owners keep password login. */
+  isRequired: boolean;
+  isEnabled: boolean;
+  /** The callback to register at the provider; `null` without `HYPERION_PUBLIC_URL`. */
+  redirectUri: string | null;
+  /** The link to share with this org's people. */
+  signInUrl: string;
+  createdAt: Instant;
+  updatedAt: Instant;
+}
+
+/** The body of `PUT /v1/orgs/{orgId}/sso`; `clientSecret` is required on create. */
+export interface SsoConnectionInput {
+  issuer: string;
+  clientId: string;
+  clientSecret?: string;
+  defaultRole: SsoDefaultRole;
+  isRequired: boolean;
+  isEnabled: boolean;
+}
+
+/** What the sign-in page shows for an org slug. */
+export interface AuthMethods {
+  password: boolean;
+  sso: boolean;
+}
+
 export interface Org {
   id: Id;
   slug: string;

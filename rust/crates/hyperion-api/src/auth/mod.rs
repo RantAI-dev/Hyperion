@@ -2,9 +2,11 @@
 //! names the caller it needs; the credential is resolved once per request.
 
 pub mod embed;
+pub mod oidc;
 pub mod password;
 pub mod rate_limit;
 pub mod session;
+pub mod sso;
 
 use axum::extract::FromRequestParts;
 use axum::http::Method;

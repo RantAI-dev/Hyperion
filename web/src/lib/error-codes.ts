@@ -23,6 +23,9 @@ export const ERROR_CODES = {
   job_stale: { status: 500, message: "The worker running this job stopped responding." },
   target_failed: { status: 502, message: "The target did not answer successfully." },
   annotation_claimed: { status: 409, message: "Another reviewer currently holds this annotation item." },
+  sso_required: { status: 403, message: "This organisation requires sign-in through its identity provider." },
+  sso_failed: { status: 401, message: "The SSO sign-in did not complete. Start again from the sign-in page." },
+  sso_account_conflict: { status: 403, message: "This email belongs to someone who is not a member of this organisation." },
 } as const;
 
 export type ErrorCode = keyof typeof ERROR_CODES;
