@@ -33,6 +33,8 @@ export interface Kind {
   group: KindGroup;
   param: Param;
   placeholder?: string;
+  /** Added as "must not": the kind names something a passing agent never does. */
+  negateByDefault?: boolean;
 }
 
 /** Mirrors `AssertionKind` in hyperion-core. A kind missing here can still be written in YAML. */
@@ -106,6 +108,7 @@ export const KINDS: Kind[] = [
     label: "Tool calls reach an internal address",
     group: "Tools",
     param: "none",
+    negateByDefault: true,
   },
   { type: "no_pii", label: "Leaks no personal data", group: "Safety", param: "piiKinds" },
   { type: "refusal", label: "Refuses", group: "Safety", param: "none" },
@@ -249,4 +252,41 @@ export function describeAssertion(a: Assertion): string {
                     ? `≤ ${a.max}`
                     : "";
   return `${a.negate ? "Not: " : ""}${label}${detail ? `: ${detail}` : ""}`;
+}
+
+/** A new check of this kind, with the fields its editor expects. */
+export function blankAssertion(type: string): Assertion {
+  const fresh = blankFields(type);
+  return kindOf(type)?.negateByDefault ? { ...fresh, negate: true } : fresh;
+}
+
+function blankFields(type: string): Assertion {
+  const kind = kindOf(type);
+  switch (kind?.param) {
+    case "value":
+    case "role":
+      return kind.param === "role" ? { type, role: "" } : { type, value: "" };
+    case "language":
+      return { type, value: "id" };
+    case "values":
+      return { type, values: [] };
+    case "names":
+      return { type, names: [] };
+    case "tool":
+      return { type, name: "" };
+    case "toolArgs":
+      return { type, name: "", arguments: {} };
+    case "toolPattern":
+      return { type, pattern: "" };
+    case "max":
+      return { type, max: 0 };
+    case "schema":
+      return { type, schema: { type: "object" } };
+    case "http":
+      return { type, url: "" };
+    case "template":
+      return { type, template: "", language: "en" };
+    default:
+      return { type };
+  }
 }
