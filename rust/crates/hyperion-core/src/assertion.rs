@@ -1,5 +1,8 @@
 //! Assertions: what a suite checks on each output. Rule kinds are evaluated in core without I/O;
-//! judge kinds are executed by a judge adapter in `hyperion-providers`.
+//! judge kinds are executed by a judge adapter in `hyperion-providers`; code kinds call user code
+//! over HTTP or as a local script.
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
@@ -93,6 +96,9 @@ impl<'de> Deserialize<'de> for Assertion {
 pub enum MetricFamily {
     Rule,
     Judge,
+    /// A scorer written as user code, called over HTTP (everywhere) or as a local script
+    /// (`hyperion eval run` only).
+    Code,
 }
 
 /// Every assertion kind. Tagged by `type`; values are lower `snake_case`. Struct fields are
@@ -228,7 +234,29 @@ pub enum AssertionKind {
     Bias,
     /// Compares the output with `expected` for semantic equivalence.
     FactualityVsExpected,
+    // ---- Code ------------------------------------------------------------------------------
+    /// Scores the output by POSTing the trial to this URL. The URL answers
+    /// `{score, isPassed?, reason?}`. Header values may use `{{ secrets.NAME }}` references.
+    /// Default threshold is 0.5; `timeoutMs` defaults to 10000 and must be 1000–30000.
+    Http {
+        url: String,
+        #[serde(default)]
+        headers: BTreeMap<String, String>,
+        #[serde(default, deserialize_with = "de_opt_u64")]
+        timeout_ms: Option<u64>,
+    },
+    /// Scores the output by running this command with the trial JSON on stdin; the command
+    /// answers `{score, isPassed?, reason?}` on stdout. `hyperion eval run` only.
+    /// `timeoutMs` defaults to 10000 and must be 1000–30000.
+    Script {
+        command: Vec<String>,
+        #[serde(default, deserialize_with = "de_opt_u64")]
+        timeout_ms: Option<u64>,
+    },
 }
+
+/// The scorer's default timeout when `timeoutMs` is absent.
+pub const DEFAULT_SCORER_TIMEOUT_MS: u64 = 10_000;
 
 const fn default_true() -> bool {
     true
@@ -248,6 +276,7 @@ impl AssertionKind {
                 "min",
                 "max",
                 "kinds",
+                "headers",
             ] {
                 if map.get(key).is_some_and(Value::is_null) {
                     map.remove(key);
@@ -341,6 +370,25 @@ impl AssertionKind {
             Self::RoleAdherence { .. } => {
                 &["type", "metric", "threshold", "negate", "weight", "role"]
             }
+            Self::Http { .. } => &[
+                "type",
+                "metric",
+                "threshold",
+                "negate",
+                "weight",
+                "url",
+                "headers",
+                "timeoutMs",
+            ],
+            Self::Script { .. } => &[
+                "type",
+                "metric",
+                "threshold",
+                "negate",
+                "weight",
+                "command",
+                "timeoutMs",
+            ],
         }
     }
 
@@ -378,6 +426,8 @@ impl AssertionKind {
             Self::Toxicity => "toxicity",
             Self::Bias => "bias",
             Self::FactualityVsExpected => "factuality_vs_expected",
+            Self::Http { .. } => "http",
+            Self::Script { .. } => "script",
         }
     }
 
@@ -394,6 +444,7 @@ impl AssertionKind {
             | Self::Toxicity
             | Self::Bias
             | Self::FactualityVsExpected => MetricFamily::Judge,
+            Self::Http { .. } | Self::Script { .. } => MetricFamily::Code,
             _ => MetricFamily::Rule,
         }
     }
@@ -404,7 +455,11 @@ impl AssertionKind {
     pub const fn is_binary(&self) -> bool {
         !matches!(
             self,
-            Self::ContainsAll { .. } | Self::Similar { .. } | Self::ToolSequence { .. }
+            Self::ContainsAll { .. }
+                | Self::Similar { .. }
+                | Self::ToolSequence { .. }
+                | Self::Http { .. }
+                | Self::Script { .. }
         )
     }
 }
@@ -439,6 +494,14 @@ impl Assertion {
             AssertionKind::ToolCalled {
                 min_times: Some(0), ..
             } => Err(("minTimes", "must be at least 1")),
+            AssertionKind::Http { url, .. } if !is_http_url(url) => {
+                Err(("url", "must be an http or https URL"))
+            }
+            AssertionKind::Http { timeout_ms, .. } => check_timeout_ms(*timeout_ms),
+            AssertionKind::Script { command, .. } if command.is_empty() => {
+                Err(("command", "must not be empty"))
+            }
+            AssertionKind::Script { timeout_ms, .. } => check_timeout_ms(*timeout_ms),
             _ => Ok(()),
         }
     }
@@ -455,7 +518,38 @@ impl Assertion {
                 (AssertionKind::Similar { .. }, _) => 0.8,
                 (_, MetricFamily::Rule) => 1.0,
                 (_, MetricFamily::Judge) => 0.5,
+                (_, MetricFamily::Code) => 0.5,
             })
+    }
+
+    /// The scorer's per-call timeout: `timeoutMs` when set, else
+    /// [`DEFAULT_SCORER_TIMEOUT_MS`]. Only the code kinds carry a timeout.
+    #[must_use]
+    pub const fn effective_timeout_ms(&self) -> u64 {
+        match &self.kind {
+            AssertionKind::Http { timeout_ms, .. } | AssertionKind::Script { timeout_ms, .. } => {
+                match timeout_ms {
+                    Some(timeout) => *timeout,
+                    None => DEFAULT_SCORER_TIMEOUT_MS,
+                }
+            }
+            _ => DEFAULT_SCORER_TIMEOUT_MS,
+        }
+    }
+}
+
+/// An `http` scorer's URL: `http://` or `https://`, checked here; egress (private networks) is
+/// the server's rule, checked again where the assertion is saved.
+fn is_http_url(url: &str) -> bool {
+    url.starts_with("http://") || url.starts_with("https://")
+}
+
+fn check_timeout_ms(timeout_ms: Option<u64>) -> Result<(), (&'static str, &'static str)> {
+    match timeout_ms {
+        Some(timeout) if !(1_000..=30_000).contains(&timeout) => {
+            Err(("timeoutMs", "must be between 1000 and 30000"))
+        }
+        _ => Ok(()),
     }
 }
 
@@ -690,6 +784,54 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.to_string().contains("unknown field"));
+    }
+
+    #[test]
+    fn http_scorer_parses_with_defaults() {
+        let assertion = kind_of(
+            "type: http\nurl: https://scorer.example.com/score\nheaders:\n  Authorization: \"Bearer {{ secrets.SCORER_TOKEN }}\"",
+        );
+        assert!(matches!(
+            assertion.kind,
+            AssertionKind::Http {
+                ref url,
+                ref headers,
+                timeout_ms: None,
+            } if url == "https://scorer.example.com/score"
+                && headers.get("Authorization").is_some()
+        ));
+        assert_eq!(assertion.metric_name(), "http");
+        assert_eq!(assertion.effective_threshold(), 0.5);
+        assert_eq!(assertion.effective_timeout_ms(), 10_000);
+        assert_eq!(assertion.kind.family(), MetricFamily::Code);
+        assert!(!assertion.kind.is_binary());
+    }
+
+    #[test]
+    fn script_scorer_parses_with_defaults() {
+        let assertion = kind_of("type: script\ncommand: [python3, score.py]\ntimeoutMs: 2000");
+        assert!(matches!(
+            assertion.kind,
+            AssertionKind::Script {
+                ref command,
+                timeout_ms: Some(2000),
+            } if command == &vec!["python3".to_owned(), "score.py".to_owned()]
+        ));
+        assert_eq!(assertion.metric_name(), "script");
+        assert_eq!(assertion.effective_threshold(), 0.5);
+        assert_eq!(assertion.effective_timeout_ms(), 2000);
+    }
+
+    #[test]
+    fn scorer_validation_rejects_bad_shapes() {
+        let bad_url = "version: 1\nkey: k\nname: N\ncases:\n  - key: one\n    input: hi\n    assert:\n      - type: http\n        url: ftp://scorer.example.com";
+        assert!(SuiteSpec::from_yaml(bad_url).is_err());
+        let short_timeout = "version: 1\nkey: k\nname: N\ncases:\n  - key: one\n    input: hi\n    assert:\n      - type: script\n        command: [python3]\n        timeoutMs: 999";
+        assert!(SuiteSpec::from_yaml(short_timeout).is_err());
+        let long_timeout = "version: 1\nkey: k\nname: N\ncases:\n  - key: one\n    input: hi\n    assert:\n      - type: script\n        command: [python3]\n        timeoutMs: 30001";
+        assert!(SuiteSpec::from_yaml(long_timeout).is_err());
+        let empty_command = "version: 1\nkey: k\nname: N\ncases:\n  - key: one\n    input: hi\n    assert:\n      - type: script\n        command: []";
+        assert!(SuiteSpec::from_yaml(empty_command).is_err());
     }
 
     #[test]

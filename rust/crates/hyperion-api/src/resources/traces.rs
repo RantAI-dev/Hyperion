@@ -87,6 +87,13 @@ impl Assertions {
             Self::Many(assertions) => assertions,
         }
     }
+
+    fn as_slice(&self) -> &[Assertion] {
+        match self {
+            Self::One(assertion) => std::slice::from_ref(assertion),
+            Self::Many(assertions) => assertions,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -246,6 +253,14 @@ async fn case_from_trace(
     let mut check = Validation::new();
     if !hyperion_core::suite::is_kebab_key(&key) {
         check.push("/key", "Use lower-case letters, digits and single dashes.");
+    }
+    if let Some(assertions) = &request.assert {
+        common::check_assertions_for_server(
+            &mut check,
+            "/assert",
+            assertions.as_slice(),
+            state.config().allow_private_networks,
+        );
     }
     check.finish()?;
 

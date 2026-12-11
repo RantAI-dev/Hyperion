@@ -129,6 +129,12 @@ prove `email_verified: true`. The callback sets the same session cookie as passw
   isAutoAttached, source, revision, isArchived, caseCount, createdAt, updatedAt}`.
 - Case: `{id, suiteId, key, spec: CaseSpec, policy, position, sourceTraceId, isArchived, createdAt, updatedAt}`.
 - `SuiteSpec`, `CaseSpec`, `Assertion`, `GateSpec` are the `hyperion-core` types (JSON Schema at `GET /v1/schemas/suite`).
+- Assertions can be code scorers: `http` (POST trial to the URL) runs everywhere, `script` (a local command)
+  runs only in `hyperion eval run`. The server refuses a `script` assertion on every write (suite and case
+  create and patch, `PUT …/by-key/{key}/source`, import) with `400 invalid_request` at the assertion's pointer.
+  An `http` assertion's `url` must be http(s) inside the `HYPERION_ALLOW_PRIVATE_NETWORKS` egress rule, and its
+  `headers` values must be `{{ secrets.NAME }}` references and nothing secret otherwise — the same rule as target
+  credentials. The worker re-checks the URL at call time (DNS rebinding).
 
 ## Runs
 
@@ -190,6 +196,12 @@ prove `email_verified: true`. The callback sets the same session cookie as passw
 - `POST …/traces/{traceId}/cases` `{suiteId, key?, assert?}` → `201 Case` with `sourceTraceId`
 - `POST /v1/projects/{p}/feedback` `{traceId, value: 1|-1, comment?, externalUserId?}` → `201 Feedback`; a `-1`
   also queues an annotation item in the project's default queue.
+- `POST /v1/projects/{p}/scores` `{scores: [{traceId, spanId?, metric, value, isPassed?, reason?}]}` (1–100) →
+  `201 {data: [Score]}` from production code (source `code`; `isPassed` defaults to a `0.5` threshold; `reason`
+  at most 4 KiB). API key with `ingest` or `write`, or a member session. Any invalid item rejects the whole
+  batch with field errors at `/scores/<i>/<field>`. A `traceId` not ingested yet is stored anyway — the score
+  joins its trace when the trace arrives. Accepts `Idempotency-Key`. These scores appear in `GET …/traces/{traceId}`
+  and count toward the `online_metric:<metric>` and `online_pass_rate` SLO indicators beside the online evaluators'.
 - `GET/POST …/online-evaluators`, `PATCH/DELETE …/online-evaluators/{id}` `{name, assertion, sampleRate, filter, judgeId?, isEnabled}`;
   `filter` accepts exactly `targetKey` (string), `environment` (string) and `tags` (array of strings, all must match);
   any other key or type is `400 invalid_request`

@@ -20,7 +20,7 @@ pub mod stats;
 pub mod suite;
 
 pub use aggregate::{case_outcome, summarize, trial_passed};
-pub use assertion::{Assertion, AssertionKind, MetricFamily};
+pub use assertion::{Assertion, AssertionKind, DEFAULT_SCORER_TIMEOUT_MS, MetricFamily};
 pub use compare::{CaseChange, CaseComparison, ComparisonReport, compare};
 pub use gate::{GateReason, GateReasonCode, GateResult, GateSpec, evaluate_gate};
 pub use import::{ImportError, ImportReport, ImportWarning, from_deepeval, from_promptfoo};

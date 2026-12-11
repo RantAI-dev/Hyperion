@@ -231,6 +231,53 @@ pub fn check_no_secrets(config: &Value) -> ApiResult<()> {
     }
 }
 
+/// The same scan at a caller-chosen pointer root, merged into a `Validation` so one response
+/// names every bad field instead of stopping at the first scan's errors.
+fn check_no_secrets_at(check: &mut Validation, field: &str, value: &Value) {
+    let mut errors = Vec::new();
+    scan_keys(value, field, &mut errors);
+    scan_values(value, field, &mut errors);
+    for error in errors {
+        check.push(&error.field, &error.message);
+    }
+}
+
+/// What a server save allows in one assertion list: no `script` scorers (they run only in
+/// `hyperion eval run`), `http` scorer URLs inside the egress rule, and `http` scorer headers
+/// that name secrets by reference and nothing secret otherwise. Errors point at the assertion:
+/// `{field}/<i>` for a script scorer, `{field}/<i>/url` and `{field}/<i>/headers/…` for an
+/// `http` one. Append only: the caller still calls `finish` on its `check`.
+pub fn check_assertions_for_server(
+    check: &mut Validation,
+    field: &str,
+    assertions: &[hyperion_core::Assertion],
+    allow_private: bool,
+) {
+    let policy = hyperion_providers::EgressPolicy {
+        allow_private_networks: allow_private,
+        ..hyperion_providers::EgressPolicy::default()
+    };
+    for (index, assertion) in assertions.iter().enumerate() {
+        match &assertion.kind {
+            hyperion_core::AssertionKind::Script { .. } => check.push(
+                &format!("{field}/{index}"),
+                "Script scorers run only in `hyperion eval run`.",
+            ),
+            hyperion_core::AssertionKind::Http { url, headers, .. } => {
+                if policy.check_url(url).is_err() {
+                    check.push(
+                        &format!("{field}/{index}/url"),
+                        "Use an http:// or https:// URL without private or cloud metadata addresses.",
+                    );
+                }
+                let value = serde_json::json!({"headers": headers});
+                check_no_secrets_at(check, &format!("{field}/{index}"), &value);
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Every key that looks like a credential must be a secret reference.
 fn scan_keys(value: &Value, pointer: &str, errors: &mut Vec<FieldError>) {
     match value {

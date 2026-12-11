@@ -191,6 +191,27 @@ class AsyncFeedbacks:
         return self._client._http.request("POST", self._client._project("/feedback"), body=payload)
 
 
+class AsyncScores:
+    def __init__(self, client: AsyncHyperion) -> None:
+        self._client = client
+
+    async def create(
+        self,
+        entries: list[dict[str, Any]],
+        *,
+        idempotency_key: str | None = None,
+    ) -> Any:
+        """Post scores production code produced for traces (1–100 items, all or nothing)."""
+        key = idempotency_key or _random_key()
+        result = await self._client._http.request(
+            "POST",
+            self._client._project("/scores"),
+            body={"scores": entries},
+            idempotency_key=key,
+        )
+        return result["data"] if isinstance(result, dict) else result
+
+
 class AsyncProvisioning:
     def __init__(self, client: AsyncHyperion) -> None:
         self._client = client
@@ -304,6 +325,10 @@ class AsyncHyperion:
     @property
     def feedback(self) -> AsyncFeedbacks:
         return AsyncFeedbacks(self)
+
+    @property
+    def scores(self) -> AsyncScores:
+        return AsyncScores(self)
 
     @property
     def provisioning(self) -> AsyncProvisioning:

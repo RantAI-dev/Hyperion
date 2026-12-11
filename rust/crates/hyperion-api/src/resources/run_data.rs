@@ -101,6 +101,7 @@ fn score_of(score: &ScoreRecord) -> Score {
             "judge" => ScoreSource::Judge,
             "human" => ScoreSource::Human,
             "feedback" => ScoreSource::Feedback,
+            "code" => ScoreSource::Code,
             _ => ScoreSource::Rule,
         },
         reason: score.reason.clone(),

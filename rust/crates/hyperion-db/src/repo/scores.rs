@@ -145,6 +145,7 @@ fn source_str(source: ScoreSource) -> &'static str {
         ScoreSource::Judge => "judge",
         ScoreSource::Human => "human",
         ScoreSource::Feedback => "feedback",
+        ScoreSource::Code => "code",
     }
 }
 
@@ -159,5 +160,6 @@ mod tests {
         assert_eq!(source_str(ScoreSource::Judge), "judge");
         assert_eq!(source_str(ScoreSource::Human), "human");
         assert_eq!(source_str(ScoreSource::Feedback), "feedback");
+        assert_eq!(source_str(ScoreSource::Code), "code");
     }
 }

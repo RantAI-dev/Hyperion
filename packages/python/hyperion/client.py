@@ -17,6 +17,7 @@ from hyperion.types import (
     Page,
     Project,
     Run,
+    Score,
     Suite,
     Target,
     TraceDetail,
@@ -246,6 +247,27 @@ class Feedbacks:
         return self._client._http.request("POST", self._client._project("/feedback"), body=payload)
 
 
+class Scores:
+    def __init__(self, client: Hyperion) -> None:
+        self._client = client
+
+    def create(
+        self,
+        entries: list[dict[str, Any]],
+        *,
+        idempotency_key: str | None = None,
+    ) -> list[Score]:
+        """Post scores production code produced for traces (1–100 items, all or nothing)."""
+        key = idempotency_key or _random_key()
+        result = self._client._http.request(
+            "POST",
+            self._client._project("/scores"),
+            body={"scores": entries},
+            idempotency_key=key,
+        )
+        return result["data"] if isinstance(result, dict) else result
+
+
 class Provisioning:
     def __init__(self, client: Hyperion) -> None:
         self._client = client
@@ -372,6 +394,10 @@ class Hyperion:
     @property
     def feedback(self) -> Feedbacks:
         return Feedbacks(self)
+
+    @property
+    def scores(self) -> Scores:
+        return Scores(self)
 
     @property
     def provisioning(self) -> Provisioning:

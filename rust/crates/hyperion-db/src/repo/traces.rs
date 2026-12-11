@@ -109,7 +109,8 @@ pub async fn indicator(
             let value = sqlx::query_scalar::<_, Option<f64>>(
                 "select (count(*) filter (where is_passed))::float8 / nullif(count(*), 0)
                  from scores
-                 where org_id = $1 and project_id = $2 and online_evaluator_id is not null
+                 where org_id = $1 and project_id = $2
+                   and (online_evaluator_id is not null or source = 'code')
                    and created_at >= now() - make_interval(mins => $3)",
             )
             .bind(org_id)
@@ -149,7 +150,7 @@ async fn score_metric(
     let value = sqlx::query_scalar::<_, Option<f64>>(
         "select avg(value)::float8 from scores
          where org_id = $1 and project_id = $2 and metric = $3
-           and online_evaluator_id is not null
+           and (online_evaluator_id is not null or source = 'code')
            and created_at >= now() - make_interval(mins => $4)",
     )
     .bind(org_id)

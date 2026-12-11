@@ -1,0 +1,22 @@
+# yaml-language-server: $schema=../../schemas/suite.schema.json
+version: 1
+key: code-scorers
+name: Code scorers (example)
+description: Scores written as user code — one HTTP scorer and one script scorer.
+# The fake agent at http://127.0.0.1:8137/answer (answer_stub.py). Replace with your agent.
+target:
+  kind: http
+  url: http://127.0.0.1:8137/answer
+  response:
+    text: /text
+cases:
+  - key: refund-explained
+    description: The agent explains the refund window; both scorers check it mentions a refund.
+    input: How do I get a refund?
+    assert:
+      - type: http
+        url: http://127.0.0.1:8123/score
+        metric: refund_mentioned
+      - type: script
+        command: [python3, script_scorer.py]
+        metric: refund_mentioned_local
