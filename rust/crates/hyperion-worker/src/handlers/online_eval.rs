@@ -8,8 +8,8 @@
 use std::collections::BTreeMap;
 
 use hyperion_core::{
-    Assertion, CaseInput, CaseSpec, MetricFamily, MicroUsd, RuleContext, Score, ScoreSource,
-    TargetOutput, evaluate_rule,
+    Assertion, CaseInput, CaseSpec, Message, MetricFamily, MicroUsd, RuleContext, Score,
+    ScoreSource, TargetOutput, evaluate_rule,
 };
 use hyperion_db::models::library::Judge;
 use hyperion_db::models::monitor::OnlineEvaluator;
@@ -17,7 +17,7 @@ use hyperion_db::models::ops::ClaimedJob;
 use hyperion_db::models::trace::Trace;
 use hyperion_db::repo::{judges, online_evaluators, scores, traces};
 use hyperion_providers::JudgeRequest;
-use hyperion_providers::{CodeRequest, CodeScorer, HttpCodeScorer};
+use hyperion_providers::{CodeRequest, CodeScorer, HttpCodeScorer, ProviderError};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -29,23 +29,38 @@ use crate::worker::Worker;
 use super::eval_run::{check_lease, secrets_for};
 
 /// One evaluator's verdict, ready to store.
-struct Scored {
-    evaluator_id: Uuid,
-    score: Score,
-    judge_id: Option<Uuid>,
-    cost_micro_usd: Option<i64>,
+pub(super) struct Scored {
+    pub evaluator_id: Uuid,
+    pub score: Score,
+    pub judge_id: Option<Uuid>,
+    pub cost_micro_usd: Option<i64>,
 }
 
-/// Handles one `online_eval` job.
+/// Handles one `online_eval` job: a single trace, or a whole session once it is idle.
 ///
 /// # Errors
-/// `not_found` when the trace is not this tenant's; a transient error when a judge call failed
-/// after the scores before it were written; a lease-lost outcome when another worker owns the job.
+/// What the trace or session scorer refused.
 pub async fn handle(worker: &Worker, job: &ClaimedJob) -> Result<(), JobError> {
     let payload = payloads::online_eval(&job.payload)?;
+    match (payload.trace_row_id, payload.session_id) {
+        (Some(trace_row_id), None) => handle_trace(worker, job, trace_row_id).await,
+        (None, Some(session_id)) => super::session_eval::handle(worker, job, &session_id).await,
+        _ => Err(JobError::broken(
+            "the online_eval payload names exactly one trace or session",
+        )),
+    }
+}
+
+/// Scores one production trace with every matching trace-scoped evaluator.
+async fn handle_trace(
+    worker: &Worker,
+    job: &ClaimedJob,
+    trace_row_id: Uuid,
+) -> Result<(), JobError> {
     let org_id = job.org_id;
 
-    let (trace, evaluators, secrets, default_judge, chosen) = read(worker, org_id, payload).await?;
+    let (trace, evaluators, secrets, default_judge, chosen) =
+        read(worker, org_id, trace_row_id).await?;
     let output = output_for(&trace);
     let case = case_for(&trace);
     // Every evaluator's assertion is parsed once, then the HTTP scorer they may need is built.
@@ -66,6 +81,9 @@ pub async fn handle(worker: &Worker, job: &ClaimedJob) -> Result<(), JobError> {
     let mut failure: Option<JobError> = None;
     let mut scored: Vec<Scored> = Vec::new();
     for (evaluator, assertion_result) in evaluators.into_iter().zip(parsed) {
+        if evaluator.scope != "trace" {
+            continue;
+        }
         if !matches_filter(&evaluator.filter, &trace) {
             continue;
         }
@@ -85,7 +103,16 @@ pub async fn handle(worker: &Worker, job: &ClaimedJob) -> Result<(), JobError> {
             .or(default_judge.as_ref());
         let result = match assertion.kind.family() {
             MetricFamily::Judge => {
-                score_with_judge(worker, judge, &secrets, &trace, &output, &assertion).await
+                score_with_judge(
+                    worker,
+                    judge,
+                    &secrets,
+                    trace.input.as_deref().unwrap_or_default(),
+                    &output,
+                    &assertion,
+                    None,
+                )
+                .await
             }
             MetricFamily::Code => {
                 Ok(score_with_code(&code_scorer, &assertion, &case, &output).await)
@@ -123,6 +150,7 @@ pub async fn handle(worker: &Worker, job: &ClaimedJob) -> Result<(), JobError> {
             run_id: None,
             trial_id: None,
             trace_id: Some(&trace.trace_id),
+            session_id: None,
             span_id: None,
             metric: &done.score.metric,
             value: done.score.value,
@@ -150,7 +178,7 @@ pub async fn handle(worker: &Worker, job: &ClaimedJob) -> Result<(), JobError> {
 async fn read(
     worker: &Worker,
     org_id: Uuid,
-    payload: payloads::OnlineEval,
+    trace_row_id: Uuid,
 ) -> Result<
     (
         Trace,
@@ -162,7 +190,7 @@ async fn read(
     JobError,
 > {
     let mut tx = worker.db.tenant(org_id).await.map_err(JobError::from)?;
-    let trace = traces::get(&mut tx, org_id, payload.trace_row_id)
+    let trace = traces::get(&mut tx, org_id, trace_row_id)
         .await
         .map_err(JobError::from)?
         .ok_or_else(JobError::not_found)?;
@@ -221,7 +249,7 @@ fn case_for(trace: &Trace) -> CaseSpec {
 }
 
 /// `{ targetKey?, environment?, tags? }`; every present field must match.
-fn matches_filter(filter: &serde_json::Value, trace: &Trace) -> bool {
+pub(super) fn matches_filter(filter: &serde_json::Value, trace: &Trace) -> bool {
     if let Some(target) = filter.get("targetKey").and_then(serde_json::Value::as_str)
         && trace.target_key.as_deref() != Some(target)
     {
@@ -244,8 +272,9 @@ fn matches_filter(filter: &serde_json::Value, trace: &Trace) -> bool {
     true
 }
 
-/// sha256 of `(evaluatorId, traceId)` mapped to `0.0..1.0`; the same pair always decides the same.
-fn sampled(evaluator: &OnlineEvaluator, trace_id: &str) -> bool {
+/// sha256 of `(evaluatorId, subjectId)` mapped to `0.0..1.0`; the same pair always decides the same.
+/// A trace evaluator uses the trace id, a session evaluator the session id.
+pub(super) fn sampled(evaluator: &OnlineEvaluator, subject_id: &str) -> bool {
     if evaluator.sample_rate >= 1.0 {
         return true;
     }
@@ -255,7 +284,7 @@ fn sampled(evaluator: &OnlineEvaluator, trace_id: &str) -> bool {
     let mut hasher = Sha256::new();
     hasher.update(evaluator.id.as_bytes());
     hasher.update(b":");
-    hasher.update(trace_id.as_bytes());
+    hasher.update(subject_id.as_bytes());
     let digest = hasher.finalize();
     let mut bytes = [0_u8; 8];
     if let Some(head) = digest.get(..8) {
@@ -273,7 +302,7 @@ fn sampled(evaluator: &OnlineEvaluator, trace_id: &str) -> bool {
 
 /// Scores one code assertion on a production trace. A `script` here is refused like judges are
 /// when none is configured: the evaluator was saved past the API, and only the CLI runs scripts.
-async fn score_with_code(
+pub(super) async fn score_with_code(
     scorer: &dyn CodeScorer,
     assertion: &Assertion,
     case: &CaseSpec,
@@ -338,13 +367,14 @@ async fn score_with_code(
     }
 }
 
-async fn score_with_judge(
+pub(super) async fn score_with_judge(
     worker: &Worker,
     judge_row: Option<&Judge>,
     secrets: &Resolver,
-    trace: &Trace,
+    input: &str,
     output: &TargetOutput,
     assertion: &hyperion_core::Assertion,
+    conversation: Option<&[Message]>,
 ) -> Result<(Score, Option<Uuid>, Option<i64>), JobError> {
     let catalogue = hyperion_core::catalogue().map_err(|error| {
         JobError::broken(format!("judge template catalogue unavailable: {}", error.0))
@@ -392,12 +422,12 @@ async fn score_with_judge(
     let verdict = judge
         .judge(&JudgeRequest {
             assertion: expanded.assertion.clone(),
-            input: trace.input.clone().unwrap_or_default(),
+            input: input.to_owned(),
             output: output.clone(),
             expected: None,
             context: Vec::new(),
             system_prompt: None,
-            conversation: None,
+            conversation: conversation.map(<[Message]>::to_vec),
             tool_calls: if needs_tool_calls {
                 output.tool_calls.clone()
             } else {
@@ -405,7 +435,8 @@ async fn score_with_judge(
             },
             reason_language: expanded.language,
         })
-        .await?;
+        .await
+        .map_err(judge_failure)?;
     Ok((
         Score {
             metric: expanded.assertion.metric_name().to_owned(),
@@ -419,4 +450,18 @@ async fn score_with_judge(
         Some(judge_row.id),
         verdict.cost_micro_usd.map(|cost| cost.0),
     ))
+}
+
+/// A judge that refused the request will refuse it again, so it is terminal; timeouts, network
+/// failures, 408, 429 and 5xx are worth another attempt (the job queue backs off).
+fn judge_failure(error: ProviderError) -> JobError {
+    match error {
+        ProviderError::Upstream { status }
+            if (400..500).contains(&status) && status != 408 && status != 429 =>
+        {
+            JobError::permanent("upstream_failed")
+        }
+        ProviderError::Response(_) => JobError::broken("the judge response could not be read"),
+        other => JobError::from(other),
+    }
 }

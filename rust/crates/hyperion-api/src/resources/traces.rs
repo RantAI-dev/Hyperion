@@ -21,7 +21,9 @@ use crate::resources::suites::own_suite;
 use crate::state::AppState;
 use crate::views::run::ScoreView;
 use crate::views::suite::CaseView;
-use crate::views::trace::{FeedbackView, SessionView, SpanView, TraceDetailView, TraceView};
+use crate::views::trace::{
+    FeedbackView, SessionDetailView, SessionView, SpanView, TraceDetailView, TraceView,
+};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -222,7 +224,7 @@ async fn get_session(
     State(state): State<AppState>,
     access: ProjectAccess,
     PathParams(path): PathParams<SessionPath>,
-) -> ApiResult<Json<List<TraceView>>> {
+) -> ApiResult<Json<SessionDetailView>> {
     access.require(Need::Read)?;
     let mut tx = state.db().tenant(access.org_id).await?;
     let mut rows =
@@ -234,10 +236,14 @@ async fn get_session(
     if rows.is_empty() {
         return Err(AppError::not_found());
     }
+    let scores =
+        scores::list_for_session(&mut tx, access.org_id, access.project_id, &path.session_id)
+            .await?;
     tx.commit().await?;
-    Ok(Json(List {
+    Ok(Json(SessionDetailView {
         data: rows.into_iter().map(TraceView::from).collect(),
         next_cursor: None,
+        scores: scores.into_iter().map(ScoreView::from).collect(),
     }))
 }
 

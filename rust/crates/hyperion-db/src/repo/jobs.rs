@@ -26,6 +26,17 @@ pub struct NewJob<'a> {
 /// # Errors
 /// `DbError::Conflict` when the insert was suppressed without an existing row to return.
 pub async fn enqueue(conn: &mut PgConnection, new: &NewJob<'_>) -> Result<Uuid, DbError> {
+    enqueue_counted(conn, new).await.map(|(id, _)| id)
+}
+
+/// Queues a job and says whether it inserted a new row (false for a deduplicated active job).
+///
+/// # Errors
+/// `DbError::Conflict` when the insert was suppressed without an existing row to return.
+pub async fn enqueue_counted(
+    conn: &mut PgConnection,
+    new: &NewJob<'_>,
+) -> Result<(Uuid, bool), DbError> {
     let inserted = sqlx::query_scalar::<_, Uuid>(
         "insert into jobs (id, org_id, project_id, kind, payload, dedupe_key, run_after)
          values ($1, $2, $3, $4, $5, $6, coalesce($7::timestamptz, now()))
@@ -43,10 +54,10 @@ pub async fn enqueue(conn: &mut PgConnection, new: &NewJob<'_>) -> Result<Uuid, 
     .fetch_optional(&mut *conn)
     .await?;
     if let Some(id) = inserted {
-        return Ok(id);
+        return Ok((id, true));
     }
     let dedupe_key = new.dedupe_key.ok_or(DbError::NotFound)?;
-    sqlx::query_scalar::<_, Uuid>(
+    let existing = sqlx::query_scalar::<_, Uuid>(
         "select id from jobs
          where org_id = $1 and dedupe_key = $2 and status in ('queued', 'running')",
     )
@@ -54,7 +65,8 @@ pub async fn enqueue(conn: &mut PgConnection, new: &NewJob<'_>) -> Result<Uuid, 
     .bind(dedupe_key)
     .fetch_optional(&mut *conn)
     .await?
-    .ok_or(DbError::NotFound)
+    .ok_or(DbError::NotFound)?;
+    Ok((existing, false))
 }
 
 /// Claims the next due job of any tenant and commits before returning it, so the worker can run

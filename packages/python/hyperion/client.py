@@ -12,6 +12,8 @@ from urllib.parse import quote
 from hyperion.http import Http, HyperionError
 from hyperion.prompts import Prompts
 from hyperion.types import (
+    EndUser,
+    EndUserDetail,
     Feedback,
     GuardDecision,
     Org,
@@ -221,6 +223,40 @@ class Traces:
         return self._client._http.request("GET", self._client._project(f"/traces/{_seg(trace_id)}"))
 
 
+class Users:
+    def __init__(self, client: Hyperion) -> None:
+        self._client = client
+
+    def list(
+        self,
+        from_: str | None = None,
+        to: str | None = None,
+        q: str | None = None,
+        sort: str | None = None,
+        limit: int | None = None,
+    ) -> Iterator[EndUser]:
+        query = {
+            "from": from_,
+            "to": to,
+            "q": q,
+            "sort": sort,
+            "limit": limit,
+        }
+        yield from self._client.paginate(
+            "/users", {key: value for key, value in query.items() if value is not None}
+        )
+
+    def get(
+        self, external_user_id: str, from_: str | None = None, to: str | None = None
+    ) -> EndUserDetail:
+        query = {"from": from_, "to": to}
+        return self._client._http.request(
+            "GET",
+            self._client._project(f"/users/{_seg(external_user_id)}"),
+            query={key: value for key, value in query.items() if value is not None},
+        )
+
+
 class Feedbacks:
     def __init__(self, client: Hyperion) -> None:
         self._client = client
@@ -393,6 +429,10 @@ class Hyperion:
     @property
     def traces(self) -> Traces:
         return Traces(self)
+
+    @property
+    def users(self) -> Users:
+        return Users(self)
 
     @property
     def feedback(self) -> Feedbacks:

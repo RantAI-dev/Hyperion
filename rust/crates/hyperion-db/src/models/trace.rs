@@ -107,4 +107,7 @@ pub struct TraceSession {
     #[serde(serialize_with = "crate::time::serialize")]
     pub last_at: DateTime<Utc>,
     pub external_user_id: Option<String>,
+    /// Session-level online scores; both are `None` when the session has none.
+    pub score_count: Option<i64>,
+    pub score_passed: Option<i64>,
 }

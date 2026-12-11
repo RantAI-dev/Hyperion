@@ -130,6 +130,7 @@ class Score(TypedDict):
     isPassed: bool
     source: Literal["rule", "judge", "human", "feedback", "code"]
     reason: str | None
+    sessionId: str | None
     judgeId: Id | None
     createdAt: Instant
 

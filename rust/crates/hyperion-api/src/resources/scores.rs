@@ -127,6 +127,7 @@ async fn create_scores(
                 run_id: None,
                 trial_id: None,
                 trace_id: Some(&score.trace_id),
+                session_id: None,
                 span_id: score.span_id.as_deref(),
                 metric: &score.metric,
                 value: score.value,

@@ -20,10 +20,14 @@ pub struct RedteamScan {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OnlineEval {
     /// The `traces.id` row id, not the W3C trace id.
-    pub trace_row_id: Uuid,
+    #[serde(default)]
+    pub trace_row_id: Option<Uuid>,
+    /// A conversation to score as a whole; set instead of `traceRowId`.
+    #[serde(default)]
+    pub session_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

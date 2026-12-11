@@ -36,6 +36,8 @@ pub struct NewOnlineEvaluator<'a> {
     pub sample_rate: f64,
     pub filter: &'a Value,
     pub judge_id: Option<Uuid>,
+    pub scope: &'a str,
+    pub session_idle_minutes: i32,
     pub is_enabled: bool,
 }
 
@@ -47,6 +49,8 @@ pub struct OnlineEvaluatorUpdate<'a> {
     pub filter: Option<&'a Value>,
     /// Set to `Some(None)` to clear the judge, `Some(Some(id))` to point at one.
     pub judge_id: Option<Option<Uuid>>,
+    pub scope: Option<&'a str>,
+    pub session_idle_minutes: Option<i32>,
     pub is_enabled: Option<bool>,
 }
 
@@ -100,8 +104,9 @@ pub async fn create(
 ) -> Result<OnlineEvaluator, DbError> {
     let row = sqlx::query_as::<_, OnlineEvaluator>(
         "insert into online_evaluators
-           (id, org_id, project_id, name, assertion, sample_rate, filter, judge_id, is_enabled)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9) returning *",
+           (id, org_id, project_id, name, assertion, sample_rate, filter, judge_id, scope,
+            session_idle_minutes, is_enabled)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) returning *",
     )
     .bind(Uuid::now_v7())
     .bind(new.org_id)
@@ -111,6 +116,8 @@ pub async fn create(
     .bind(new.sample_rate)
     .bind(new.filter)
     .bind(new.judge_id)
+    .bind(new.scope)
+    .bind(new.session_idle_minutes)
     .bind(new.is_enabled)
     .fetch_one(&mut *conn)
     .await?;
@@ -134,7 +141,9 @@ pub async fn update(
            sample_rate = coalesce($5::float8, sample_rate),
            filter = coalesce($6::jsonb, filter),
            judge_id = case when $7 then $8::uuid else judge_id end,
-           is_enabled = coalesce($9::bool, is_enabled),
+           scope = coalesce($9::text, scope),
+           session_idle_minutes = coalesce($10::integer, session_idle_minutes),
+           is_enabled = coalesce($11::bool, is_enabled),
            updated_at = now()
          where org_id = $1 and id = $2 returning *",
     )
@@ -146,6 +155,8 @@ pub async fn update(
     .bind(update.filter)
     .bind(update.judge_id.is_some())
     .bind(update.judge_id.flatten())
+    .bind(update.scope)
+    .bind(update.session_idle_minutes)
     .bind(update.is_enabled)
     .fetch_optional(&mut *conn)
     .await?
@@ -167,4 +178,20 @@ pub async fn delete(conn: &mut PgConnection, org_id: Uuid, id: Uuid) -> Result<(
         return Err(DbError::NotFound);
     }
     Ok(())
+}
+
+/// The orgs and projects with at least one enabled session evaluator, across tenants, for the
+/// scheduler.
+///
+/// # Errors
+/// A driver error.
+pub async fn projects_with_session_evaluators(
+    conn: &mut PgConnection,
+) -> Result<Vec<(Uuid, Uuid)>, DbError> {
+    let rows = sqlx::query_as::<_, (Uuid, Uuid)>(
+        "select org_id, project_id from hyperion_projects_with_session_evaluators()",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(rows)
 }

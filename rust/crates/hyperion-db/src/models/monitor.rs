@@ -112,6 +112,10 @@ pub struct OnlineEvaluator {
     pub sample_rate: f64,
     /// `{ targetKey?, environment?, tags? }`.
     pub filter: Value,
+    /// `trace` scores each sampled trace; `session` scores the conversation once it is idle.
+    pub scope: String,
+    /// Minutes without a new trace before a session evaluator runs; ignored for `trace`.
+    pub session_idle_minutes: i32,
     pub judge_id: Option<Uuid>,
     pub is_enabled: bool,
     pub created_at: DateTime<Utc>,

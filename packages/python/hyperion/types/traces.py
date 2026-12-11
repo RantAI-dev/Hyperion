@@ -74,9 +74,50 @@ class TraceDetail(Trace):
     feedback: list[Feedback]
 
 
+class ScoreSummary(TypedDict):
+    count: int
+    passed: int
+
+
 class SessionRow(TypedDict):
     sessionId: str
     traceCount: int
     firstAt: Instant
     lastAt: Instant
     externalUserId: str | None
+    scoreSummary: ScoreSummary | None
+
+
+class SessionDetail(TypedDict):
+    data: list[Trace]
+    nextCursor: str | None
+    scores: list[Score]
+
+
+class FeedbackTally(TypedDict):
+    positive: int
+    negative: int
+
+
+class UserScores(TypedDict):
+    count: int
+    passed: int
+
+
+class EndUser(TypedDict):
+    externalUserId: str
+    traceCount: int
+    sessionCount: int
+    errorCount: int
+    firstSeenAt: Instant | None
+    lastSeenAt: Instant | None
+    costMicroUsd: int | None
+    isCostPartial: bool
+    tokensInput: int
+    tokensOutput: int
+    feedback: FeedbackTally
+    scores: UserScores
+
+
+class EndUserDetail(EndUser):
+    recentSessions: list[SessionRow]

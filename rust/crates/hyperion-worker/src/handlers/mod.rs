@@ -3,6 +3,7 @@ pub mod eval_run;
 pub mod judge_calibrate;
 pub mod online_eval;
 pub mod redteam_scan;
+pub mod session_eval;
 pub mod webhook;
 
 use hyperion_db::models::ops::ClaimedJob;

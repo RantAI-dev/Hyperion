@@ -175,6 +175,24 @@ pub struct SessionView {
     #[serde(serialize_with = "hyperion_db::time::serialize")]
     pub last_at: DateTime<Utc>,
     pub external_user_id: Option<String>,
+    /// Session-level online scores; `null` when the session has none.
+    pub score_summary: Option<ScoreSummaryView>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScoreSummaryView {
+    pub count: i64,
+    pub passed: i64,
+}
+
+/// A session's traces in order, plus the scores the conversation earned.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionDetailView {
+    pub data: Vec<TraceView>,
+    pub next_cursor: Option<String>,
+    pub scores: Vec<ScoreView>,
 }
 
 impl From<TraceSession> for SessionView {
@@ -185,6 +203,10 @@ impl From<TraceSession> for SessionView {
             first_at: session.first_at,
             last_at: session.last_at,
             external_user_id: session.external_user_id,
+            score_summary: session.score_count.map(|count| ScoreSummaryView {
+                count,
+                passed: session.score_passed.unwrap_or(0),
+            }),
         }
     }
 }

@@ -160,9 +160,10 @@ prove `email_verified: true`. The callback sets the same session cookie as passw
   createdAt, suite: {key, name}, target: {key, name}, targetVersion: {version, label}|null}`.
 - Trial: `{id, runId, caseKey, index, output: TargetOutput|null, isPassed, error, latencyMs, costMicroUsd: integer|null,
   judgeCostMicroUsd: integer|null, isCostPartial, traceId, scores: Score[]}`; Score: `{id, metric, value, isPassed, source,
-  reason, judgeId, costMicroUsd: integer|null, assertion, createdAt}` (`assertion` is the assertion the
-  score came from; for a template it carries the resolved `version` and `language`; scores written
-  before migration 0018 have no snapshot, so `assertion` is `null` there).
+  reason, sessionId: string|null, judgeId, costMicroUsd: integer|null, assertion, createdAt}`. A session score sets
+  `sessionId` and has no trace; a trace score leaves it `null`. `assertion` is the assertion the score came from; for a
+  template it carries the resolved `version` and `language`; scores written before migration 0018 have no snapshot, so
+  `assertion` is `null` there.
   `TargetOutput` on a simulated case also carries `conversation: [{role, text, toolCalls: [{name, arguments}]}]` —
   the whole transcript — and `conversationEnd: "goal_met"|"gave_up"|"max_turns"`; both are absent on ordinary trials and
   on rows written before they existed.
@@ -208,7 +209,9 @@ prove `email_verified: true`. The callback sets the same session cookie as passw
   `promptKey`, `promptVersion`) paged. `promptKey` keeps the traces with at least one span that used that prompt;
   `promptVersion` narrows that to one version and needs `promptKey` (`400 invalid_request` at `promptVersion`).
 - `GET …/traces/{traceId}` → Trace with `spans: Span[]` (flat, with `parentSpanId`), `scores`, `feedback`
-- `GET …/sessions` paged `{sessionId, traceCount, firstAt, lastAt, externalUserId}` · `GET …/sessions/{sessionId}` → traces in order
+- `GET …/sessions` paged `{sessionId, traceCount, firstAt, lastAt, externalUserId, scoreSummary: {count, passed}|null}`;
+  `GET …/sessions/{sessionId}` → `{data: Trace[], nextCursor: null, scores: Score[]}`, traces in order and the
+  conversation's scores. `scoreSummary` is `null` when the session has none.
 - `POST …/traces/{traceId}/cases` `{suiteId, key?, assert?}` → `201 Case` with `sourceTraceId`
 - `POST /v1/projects/{p}/feedback` `{traceId, value: 1|-1, comment?, externalUserId?}` → `201 Feedback`; a `-1`
   also queues an annotation item in the project's default queue.
@@ -218,9 +221,33 @@ prove `email_verified: true`. The callback sets the same session cookie as passw
   batch with field errors at `/scores/<i>/<field>`. A `traceId` not ingested yet is stored anyway — the score
   joins its trace when the trace arrives. Accepts `Idempotency-Key`. These scores appear in `GET …/traces/{traceId}`
   and count toward the `online_metric:<metric>` and `online_pass_rate` SLO indicators beside the online evaluators'.
-- `GET/POST …/online-evaluators`, `PATCH/DELETE …/online-evaluators/{id}` `{name, assertion, sampleRate, filter, judgeId?, isEnabled}`;
-  `filter` accepts exactly `targetKey` (string), `environment` (string) and `tags` (array of strings, all must match);
-  any other key or type is `400 invalid_request`
+- `GET/POST …/online-evaluators`, `PATCH/DELETE …/online-evaluators/{id}`
+  `{name, assertion, sampleRate, filter, judgeId?, scope?, sessionIdleMinutes?, isEnabled}`. `scope` is `trace`
+  (default; score each sampled trace) or `session` (score the whole conversation once it has been idle). `sessionIdleMinutes`
+  is 5–1440, defaults to 30, and is `400` at `/sessionIdleMinutes` when it is out of range or sent with `scope: "trace"`;
+  an unknown `scope` is `400` at `/scope`. `knowledge_retention`, `conversation_completeness` and `turn_relevancy` are
+  conversation metrics: `400` at `/assertion` for `scope: "trace"`, allowed for `scope: "session"`, including a PATCH that
+  changes the scope. `filter` accepts exactly `targetKey` (string), `environment` (string) and `tags` (array of strings, all
+  must match); any other key or type is `400 invalid_request`.
+  A trace evaluator is sampled once per trace. A session evaluator is sampled once per session, deterministically from the
+  session id, so a session is either always or never scored by it. Session scheduling measures the trace *arrival*
+  (`traces.createdAt`), not the client's `startedAt`: a late trace with an old start time still makes the session due, and
+  a future start time cannot retrigger it. The scheduler applies the filter and sample before queueing, at most 500
+  sessions per project per tick, oldest arrival first. Only conversations with a trace arrival inside the idle window
+  plus one day are considered: a new session evaluator does not backfill older conversations, and an outage longer than
+  a day leaves older ones unscored. Retention deletes traces by `startedAt`, so a late-ingested old trace can be removed
+  before it is scored. The worker builds the conversation from the session's traces in
+  start order (each trace's `input` as a user message, `output` as an assistant message) and scores it: rule assertions
+  read the last assistant message; judge and code assertions receive the conversation as structured messages
+  (`CaseInput::Messages`), not a flattened transcript. `script` assertions are refused at scoring time exactly as on a
+  trace; only `http` code assertions run.
+  The worker records the newest trace arrival it read per (evaluator, session), with outcome `scored`, `skipped` or
+  `failed`. One score is kept per (evaluator, session); a newer arrival makes it due again and the score is replaced with a
+  new `createdAt` (a rescore is a new verdict in the SLO window). A trace that arrives while the judge is running is
+  newer than the watermark, so it is scored on the next tick. A terminal judge failure (400/422 or an unreadable answer)
+  waits until the evaluator, its judge or a project secret changes; 408, 429 and 5xx retry through the job queue. A session longer than the most recent 200 traces is scored
+  on that part and the score's `reason` says it was truncated. Session scores count for `online_pass_rate` and
+  `online_metric:<metric>` in the window of their `createdAt`.
 - Trace: `{id, traceId, sessionId, externalUserId, name, targetKey, targetVersion, environment, status, input, output,
   model, tokensInput, tokensOutput, costMicroUsd: integer|null, isCostPartial, spanCount, tags, metadata, runId, startedAt,
   endedAt, durationMs}`. `model` is the model of the span that carried the most tokens, so an agent root span with no
@@ -229,6 +256,28 @@ prove `email_verified: true`. The callback sets the same session cookie as passw
   input, output, tokensInput, tokensOutput, costMicroUsd: integer|null, attributes, events, startedAt, endedAt,
   durationMs}`. `promptKey` and `promptVersion` come from the span's `hyperion.prompt.key` and
   `hyperion.prompt.version` attributes and are `null` when it sent none.
+
+## End users
+
+The people behind a project's traces, grouped by the `externalUserId` the app sent. A trace without that id is not a user.
+
+- `GET /v1/projects/{p}/users` (`from`, `to`, `q`, `sort`, `limit`, `cursor`) paged. The window defaults to the last
+  30 days and may span at most 90; a wider or backwards window is `400 invalid_request` at `from`. `q` is a prefix of
+  the external id (not a pattern, at most 200 characters). `sort` is `last_seen` (default), `cost`, `traces` or
+  `negative_feedback`, each breaking ties on the external id. The cursor is opaque and bound to the whole query — window,
+  `q`, sort and pinned target — so reusing it for another query is `400` at `cursor`.
+- Each item is `{externalUserId, traceCount, sessionCount, errorCount, firstSeenAt, lastSeenAt, costMicroUsd,
+  isCostPartial, tokensInput, tokensOutput, feedback: {positive, negative}, scores: {count, passed}}`, all over the
+  window. Traces with no price make `costMicroUsd` a lower bound (`isCostPartial: true`); `costMicroUsd` is `null` when
+  none could be priced. `scores` counts the scores written on the user's traces and on their sessions, and `feedback` the
+  thumbs up and down. A session shared by two users counts its session score for both; a session score has no trace and
+  therefore belongs to every user whose traces are in that session.
+- `GET /v1/projects/{p}/users/{externalUserId}` → the same aggregate over an optional `from`/`to`, plus
+  `recentSessions`: the 20 newest sessions the user took part in, in the sessions-list shape at most the window. The id
+  is URL-encoded in the path. A project that has never seen the id is `404 not_found`; a known user with no activity in
+  the window returns zeros with `null` timestamps and cost.
+- Both need project read. An embed token may read them with the `trace` view; when it names a `target`, only that
+  target's traces are aggregated and a user with no traces there is `404`.
 
 ## Guard
 
@@ -335,10 +384,11 @@ policy here, then call it; a product team changes the checks without a deploy.
   `POST …/webhooks/{id}/test`.
   SLO body `{name, targetId?, indicator, comparator: "gte"|"lte", objective, windowMinutes, isEnabled}`. Indicators, computed
   over production traces of the window: `error_rate`, `negative_feedback_rate`, `latency_p95_ms`, `cost_per_trace_micro_usd`,
-  `online_pass_rate` / `online_metric:<metric>`: production (on-trace) scores only — every
-  `online_evaluator_id` score plus every `source = 'code'` score with a `trace_id` (production code posts scores through
-  `POST …/scores`, source `code`). Offline eval-run trial scores are never counted, nor are human, rule or feedback
-  scores and unjudged/run-anchored `code` scores. `online_pass_rate` is the share of those scores that passed;
+  `online_pass_rate` / `online_metric:<metric>`: production scores only — every `online_evaluator_id` score, both
+  trace-level and session-level, plus every `source = 'code'` score with a `trace_id` (production code posts scores
+  through `POST …/scores`, source `code`). `online_pass_rate` therefore mixes trace and session rows. Offline eval-run
+  trial scores are never counted, nor are human, rule or feedback scores and unjudged/run-anchored `code` scores.
+  `online_pass_rate` is the share of those scores that passed;
   `online_metric:<metric>` is the mean of one production score named `<metric>` where `<metric>` matches
   `^[a-z0-9][a-z0-9_.:-]{0,63}$`. `PATCH …/slos/{id}` keeps the target when `targetId` is absent and
   clears it with `"targetId": null`. `cost_per_trace_micro_usd` is the mean over the priced traces only; when the window
@@ -385,6 +435,9 @@ Host pages load `GET /embed/hyperion.js` (one ES module, served by the server wi
 | `<hyperion-run-diff>` | `run` | `run_diff` | `GET …/runs/{runId}` |
 | `<hyperion-trace>` | `trace` (trace id) | `trace` | `GET …/traces/{traceId}` |
 | `<hyperion-feedback>` | `trace` | `feedback` permission | `POST …/feedback` |
+
+The end-user routes `GET …/users` and `…/users/{externalUserId}` also serve the `trace` view, filtered to the token's
+`target`.
 
 Every element also takes `token`, `base-url` (defaults to the script's origin) and `locale` (`en` or `id`;
 defaults to the nearest `lang` attribute, then the browser). The project comes from the token. Set the
