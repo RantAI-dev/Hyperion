@@ -115,6 +115,7 @@ async fn seed_org_b(test: &TestDb) -> OrgB {
             cost_micro_usd: Some(0),
             judge_cost_micro_usd: Some(0),
             trace_id: None,
+            judge_id: None,
             scores: &[],
         },
     )

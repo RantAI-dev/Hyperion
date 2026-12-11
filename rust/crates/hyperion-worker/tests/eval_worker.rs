@@ -11,10 +11,11 @@ mod support;
 
 use std::time::Duration;
 
+use hyperion_db::models::run::ScoreRecord;
 use hyperion_db::repo::{model_prices, runs, trials};
 use hyperion_worker::JobError;
 use hyperion_worker::config::WorkerConfig;
-use support::{Fixture, case, contains, http_target, suite};
+use support::{Fixture, case, contains, http_target, rubric, suite};
 use uuid::Uuid;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -590,6 +591,135 @@ async fn suite_for_org(tx: &mut hyperion_db::Tx, org: Uuid, project: Uuid) -> Uu
     .await
     .unwrap();
     id
+}
+
+async fn judge_server(model: &str) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "model": model,
+            "choices": [{"message": {"content": "{\"reason\": \"clear\", \"score\": 5}"}}],
+            "usage": {"prompt_tokens": 800, "completion_tokens": 300}
+        })))
+        .mount(&server)
+        .await;
+    server
+}
+
+/// Runs one judged case and returns the run and the judge that scored it.
+async fn run_with_judge(fixture: &Fixture, judge_model: &str) -> (Uuid, Uuid) {
+    let target = target_server("a refund is on the way").await;
+    let (target_id, version_id) = fixture
+        .target("http", http_target(&format!("{}/t", target.uri())), None)
+        .await;
+    let judge = judge_server(judge_model).await;
+    fixture.put_secret("JUDGE_KEY", "sk-test").await;
+    let judge_id = fixture
+        .judge(&format!("{}/v1", judge.uri()), judge_model, "JUDGE_KEY")
+        .await;
+    let spec = suite(
+        "judged-suite",
+        vec![case(
+            "refund",
+            "where is my refund?",
+            vec![rubric("Explains the refund.")],
+        )],
+    );
+    let suite_id = fixture.suite("judged-suite", serde_json::json!({})).await;
+    let run_id = fixture
+        .run(suite_id, target_id, version_id, &spec, "queued", None, None)
+        .await;
+    fixture
+        .enqueue("eval_run", serde_json::json!({"runId": run_id}), None)
+        .await;
+    let job = fixture.claim_kind("eval_run").await;
+    fixture.process(&job).await.unwrap();
+    (run_id, judge_id)
+}
+
+async fn scores_of(fixture: &Fixture, run_id: Uuid) -> Vec<ScoreRecord> {
+    let mut tx = fixture.db().tenant(fixture.org).await.unwrap();
+    let scores = sqlx::query_as::<_, ScoreRecord>(
+        "select * from scores where run_id = $1 order by created_at, id",
+    )
+    .bind(run_id)
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    scores
+}
+
+#[tokio::test]
+async fn a_judged_eval_score_records_the_judge_and_its_cost() {
+    let fixture = Fixture::new().await;
+    let (run_id, judge_id) = run_with_judge(&fixture, "gpt-4o-mini").await;
+
+    let scores = scores_of(&fixture, run_id).await;
+    assert_eq!(scores.len(), 1);
+    assert_eq!(scores[0].source, "judge");
+    assert_eq!(scores[0].judge_id, Some(judge_id));
+    assert!(
+        scores[0].cost_micro_usd.is_some_and(|cost| cost > 0),
+        "the judge call's cost lands on its score"
+    );
+
+    let mut tx = fixture.db().tenant(fixture.org).await.unwrap();
+    let rows = trials::list(&mut tx, fixture.org, run_id).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(rows[0].judge_cost_micro_usd, scores[0].cost_micro_usd);
+    fixture.drop().await;
+}
+
+#[tokio::test]
+async fn an_unpriced_judge_eval_score_records_an_unknown_cost() {
+    let fixture = Fixture::new().await;
+    let (run_id, judge_id) = run_with_judge(&fixture, "unpriced-model").await;
+
+    let scores = scores_of(&fixture, run_id).await;
+    assert_eq!(scores.len(), 1);
+    assert_eq!(scores[0].source, "judge");
+    assert_eq!(scores[0].judge_id, Some(judge_id));
+    assert_eq!(
+        scores[0].cost_micro_usd, None,
+        "a model with no price row costs an unknown amount, not nothing"
+    );
+
+    let mut tx = fixture.db().tenant(fixture.org).await.unwrap();
+    let rows = trials::list(&mut tx, fixture.org, run_id).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(rows[0].judge_cost_micro_usd, None);
+    fixture.drop().await;
+}
+
+#[tokio::test]
+async fn a_rule_score_costs_nothing_and_names_no_judge() {
+    let fixture = Fixture::new().await;
+    let target = target_server("a refund is on the way").await;
+    let (target_id, version_id) = fixture
+        .target("http", http_target(&format!("{}/t", target.uri())), None)
+        .await;
+    let spec = suite(
+        "rule-suite",
+        vec![case("refund", "where?", vec![contains("refund")])],
+    );
+    let suite_id = fixture.suite("rule-suite", serde_json::json!({})).await;
+    let run_id = fixture
+        .run(suite_id, target_id, version_id, &spec, "queued", None, None)
+        .await;
+    fixture
+        .enqueue("eval_run", serde_json::json!({"runId": run_id}), None)
+        .await;
+    let job = fixture.claim_kind("eval_run").await;
+    fixture.process(&job).await.unwrap();
+
+    let scores = scores_of(&fixture, run_id).await;
+    assert_eq!(scores.len(), 1);
+    assert_eq!(scores[0].source, "rule");
+    assert_eq!(scores[0].cost_micro_usd, Some(0));
+    assert_eq!(scores[0].judge_id, None);
+    fixture.drop().await;
 }
 
 #[tokio::test]

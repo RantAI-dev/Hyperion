@@ -248,13 +248,14 @@ async fn run_trial(
     if !(rules_failed && defaults.skip_judges_on_rule_failure) {
         for assertion in judge_assertions {
             match score_with_judge(judge, assertion, case, &output).await {
-                Ok((score, cost)) => {
-                    scores.push(score);
-                    // One unpriced judge call makes the trial's judge cost unknown, not zero.
-                    judge_cost = match (judge_cost, cost) {
+                Ok(score) => {
+                    // One unpriced judge call makes the trial's judge cost unknown, not zero; the
+                    // score itself already carries what its own call cost.
+                    judge_cost = match (judge_cost, score.cost_micro_usd) {
                         (Some(total), Some(cost)) => Some(total.saturating_add(cost)),
                         _ => None,
                     };
+                    scores.push(score);
                 }
                 Err(message) => {
                     // `TrialResult.error` covers a failed judge as well as a failed target.
@@ -283,19 +284,17 @@ async fn score_with_judge(
     assertion: &Assertion,
     case: &CaseSpec,
     output: &TargetOutput,
-) -> Result<(Score, Option<MicroUsd>), String> {
+) -> Result<Score, String> {
     let metric = assertion.metric_name().to_owned();
     let Some(judge) = judge else {
-        return Ok((
-            Score {
-                metric,
-                value: 0.0,
-                is_passed: false,
-                source: ScoreSource::Judge,
-                reason: Some("judge_not_configured".to_owned()),
-            },
-            Some(MicroUsd(0)),
-        ));
+        return Ok(Score {
+            metric,
+            value: 0.0,
+            is_passed: false,
+            source: ScoreSource::Judge,
+            reason: Some("judge_not_configured".to_owned()),
+            cost_micro_usd: Some(MicroUsd(0)),
+        });
     };
     let request = JudgeRequest {
         assertion: assertion.clone(),
@@ -314,16 +313,14 @@ async fn score_with_judge(
     match judge.judge(&request).await {
         Ok(verdict) => {
             let value = verdict.value.clamp(0.0, 1.0);
-            Ok((
-                Score {
-                    metric,
-                    value,
-                    is_passed: value >= assertion.effective_threshold(),
-                    source: ScoreSource::Judge,
-                    reason: Some(verdict.reason),
-                },
-                verdict.cost_micro_usd,
-            ))
+            Ok(Score {
+                metric,
+                value,
+                is_passed: value >= assertion.effective_threshold(),
+                source: ScoreSource::Judge,
+                reason: Some(verdict.reason),
+                cost_micro_usd: verdict.cost_micro_usd,
+            })
         }
         Err(error) => Err(describe(&error)),
     }

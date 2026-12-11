@@ -517,6 +517,7 @@ impl TestApp {
             // The report renders a failed score's reason; using the output text here proves the
             // renderer escapes trial text even when it contains markup.
             reason: (!is_passed).then(|| output_text.to_owned()),
+            cost_micro_usd: Some(hyperion_core::MicroUsd(0)),
         };
         let mut tx = self.db.db.tenant(org_id).await.unwrap();
         let trial = hyperion_db::repo::trials::insert(
@@ -534,6 +535,7 @@ impl TestApp {
                 cost_micro_usd: Some(10),
                 judge_cost_micro_usd: Some(0),
                 trace_id: None,
+                judge_id: None,
                 scores: std::slice::from_ref(&score),
             },
         )

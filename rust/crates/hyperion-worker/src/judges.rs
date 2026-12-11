@@ -1,11 +1,11 @@
 //! Building the judge a handler needs from its stored row.
 use std::sync::Arc;
 
+use hyperion_core::JudgeConfig;
 use hyperion_db::models::library::Judge;
 use hyperion_providers::{
     ChatModel, ChatModelConfig, EgressPolicy, LlmJudge, PriceTable, build_client,
 };
-use serde_json::Value;
 
 use crate::error::JobError;
 use crate::secrets::Resolver;
@@ -36,21 +36,12 @@ pub fn build_with_client(
     policy: EgressPolicy,
     prices: Arc<PriceTable>,
 ) -> Result<Arc<dyn hyperion_providers::Judge>, JobError> {
-    let base_url = row
-        .config
-        .get("baseUrl")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    let api_key = row
-        .config
-        .get("apiKeySecret")
-        .and_then(Value::as_str)
+    let config = JudgeConfig::from_stored(&row.config);
+    let base_url = config.base_url;
+    let api_key = config
+        .api_key_secret
         .map(|name| format!("{{{{ secrets.{name} }}}}"));
-    let temperature = row
-        .config
-        .get("temperature")
-        .and_then(Value::as_f64)
-        .unwrap_or(0.0);
+    let temperature = config.temperature.unwrap_or(0.0);
     let model = ChatModel::new(
         ChatModelConfig {
             provider: row.provider.clone(),

@@ -257,6 +257,7 @@ async fn a_retried_trial_and_online_score_are_written_once() {
         is_passed: true,
         source: ScoreSource::Rule,
         reason: None,
+        cost_micro_usd: Some(hyperion_core::MicroUsd(0)),
     }];
     let new = || trials::NewTrial {
         org_id: org,
@@ -271,6 +272,7 @@ async fn a_retried_trial_and_online_score_are_written_once() {
         cost_micro_usd: Some(0),
         judge_cost_micro_usd: Some(0),
         trace_id: None,
+        judge_id: None,
         scores: &scores,
     };
     assert!(

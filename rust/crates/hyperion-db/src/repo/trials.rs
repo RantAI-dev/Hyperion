@@ -1,5 +1,5 @@
 //! Trials: one target call per case and repetition, with the scores it earned.
-use hyperion_core::{Score, TargetOutput};
+use hyperion_core::{Score, ScoreSource, TargetOutput};
 use sqlx::PgConnection;
 use sqlx::types::Json;
 use uuid::Uuid;
@@ -22,6 +22,8 @@ pub struct NewTrial<'a> {
     pub cost_micro_usd: Option<i64>,
     pub judge_cost_micro_usd: Option<i64>,
     pub trace_id: Option<&'a str>,
+    /// The judge that scored this trial, when one ran; a rule score never names a judge.
+    pub judge_id: Option<Uuid>,
     pub scores: &'a [Score],
 }
 
@@ -67,10 +69,14 @@ pub async fn insert(conn: &mut PgConnection, trial: NewTrial<'_>) -> Result<Tria
                 is_passed: score.is_passed,
                 source: score.source,
                 reason: score.reason.as_deref(),
-                judge_id: None,
+                judge_id: if score.source == ScoreSource::Judge {
+                    trial.judge_id
+                } else {
+                    None
+                },
                 user_id: None,
                 online_evaluator_id: None,
-                cost_micro_usd: Some(0),
+                cost_micro_usd: score.cost_micro_usd.map(|cost| cost.0),
             },
         )
         .await?;
@@ -127,10 +133,14 @@ pub async fn insert_or_ignore(
                 is_passed: score.is_passed,
                 source: score.source,
                 reason: score.reason.as_deref(),
-                judge_id: None,
+                judge_id: if score.source == ScoreSource::Judge {
+                    trial.judge_id
+                } else {
+                    None
+                },
                 user_id: None,
                 online_evaluator_id: None,
-                cost_micro_usd: Some(0),
+                cost_micro_usd: score.cost_micro_usd.map(|cost| cost.0),
             },
         )
         .await?;

@@ -87,13 +87,20 @@ export interface Webhook {
   createdAt: Instant;
 }
 
+/** A judge's settings: a secret is named, never carried. */
+export interface JudgeConfig {
+  baseUrl?: string;
+  apiKeySecret?: string;
+  temperature?: number;
+}
+
 export interface Judge {
   id: Id;
   key: string;
   name: string;
   provider: "openai" | "anthropic";
   model: string;
-  config: Record<string, unknown>;
+  config: JudgeConfig;
   isDefault: boolean;
   agreement: {
     n: number;

@@ -258,13 +258,20 @@ policy here, then call it; a product team changes the checks without a deploy.
   required; an absent or empty `context` cell is `[]`, an absent or empty `metadata` cell is `{}`, and a present
   cell must have its JSON shape (`context` also accepts a `|`-separated list). Unknown JSONL keys are ignored, so an
   exported line imports back; a leading U+FEFF is ignored in both formats. A bad body inserts nothing and is
-  `400 invalid_request`: `error.errors[]` has one entry per bad row with `field: "line N"`, and
-  `error.details.errors` is `[{line, message}]`.
+  `400 invalid_request`: treat the body as the array of its lines, so a whole-body problem (not UTF-8, no rows, no
+  CSV header, no `input` column, an unclosed quoted field) is at field `""`, a bad row at `/<n>` with `n` the
+  zero-based line it starts on (the CSV header is line 0), and one bad value at `/<n>/<field>` with the item's
+  `input`, `expected`, `context`, `metadata` or `sourceTraceId` name. `error.errors[]` names every problem;
+  `error.details.errors` is `[{line, message}]` with the 1-based line a person sees in an editor.
 - Prompts: `GET/POST …/prompts`, `GET …/prompts/{key}` (`label` or `version`), `POST …/prompts/{id}/versions`,
   `PUT …/prompts/{id}/labels/{label}` `{version}`, `GET …/prompts/{id}/diff?from=&to=`. A label or version that does
   not exist is `404 not_found`, as is a `from` or `to` the prompt has no version for.
 - Judges: `GET/POST …/judges`, `PATCH …/judges/{id}`, `GET/POST …/judges/{id}/calibration-items`,
-  `POST …/judges/{id}/calibrate` → `202` (re-scores items, updates `agreement`).
+  `POST …/judges/{id}/calibrate` → `202` (re-scores items, updates `agreement`). A judge's settings are
+  `config: {baseUrl?, apiKeySecret?, temperature?}`: `baseUrl` an http(s) endpoint, `apiKeySecret` the name of a
+  project secret (never the value or a template), `temperature` 0–2. Create and update reject an unknown setting at
+  `/config/<key>`, and report it together with every other bad setting or missing secret. A judge read back ignores
+  a setting an older version stored and no longer knows.
 - Annotation: `GET/POST …/annotation-queues`, `GET …/annotation-queues/{id}/next` (claims the next pending item),
   `POST …/annotation-items/{id}/labels` `{values, comment}`, `POST …/annotation-items/{id}/skip`. A label is checked
   against the queue's rubric: every rubric key is required, `binary` takes `true`/`false`, `scale` a number in the

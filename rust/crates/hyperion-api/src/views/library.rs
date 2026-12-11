@@ -2,6 +2,7 @@
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
+use hyperion_core::JudgeConfig;
 use hyperion_db::models::library::{
     AnnotationItemDetail, AnnotationLabel, AnnotationQueue, CalibrationItem, Dataset, DatasetItem,
     Judge, Prompt, PromptVersion,
@@ -166,7 +167,7 @@ pub struct JudgeView {
     pub name: String,
     pub provider: String,
     pub model: String,
-    pub config: Value,
+    pub config: JudgeConfig,
     pub is_default: bool,
     pub agreement: Option<Value>,
     #[serde(serialize_with = "hyperion_db::time::serialize")]
@@ -181,7 +182,7 @@ impl From<Judge> for JudgeView {
             name: judge.name,
             provider: judge.provider,
             model: judge.model,
-            config: judge.config,
+            config: JudgeConfig::from_stored(&judge.config),
             is_default: judge.is_default,
             agreement: judge.agreement,
             created_at: judge.created_at,

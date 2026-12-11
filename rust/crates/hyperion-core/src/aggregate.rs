@@ -155,6 +155,7 @@ mod tests {
             is_passed,
             source: ScoreSource::Rule,
             reason: None,
+            cost_micro_usd: Some(crate::money::MicroUsd(0)),
         }
     }
 

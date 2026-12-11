@@ -95,34 +95,6 @@ struct ItemInput {
     source_trace_id: Option<String>,
 }
 
-/// A JSONL row. Unknown fields are ignored so an exported item imports back unchanged; the body
-/// request above still rejects them.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ImportItem {
-    input: Value,
-    #[serde(default)]
-    expected: Option<String>,
-    #[serde(default)]
-    context: Option<Value>,
-    #[serde(default)]
-    metadata: Option<Value>,
-    #[serde(default)]
-    source_trace_id: Option<String>,
-}
-
-impl From<ImportItem> for ItemInput {
-    fn from(item: ImportItem) -> Self {
-        Self {
-            input: item.input,
-            expected: item.expected,
-            context: item.context,
-            metadata: item.metadata,
-            source_trace_id: item.source_trace_id,
-        }
-    }
-}
-
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ToSuiteRequest {
@@ -158,6 +130,20 @@ struct StoredItem {
     context: Value,
     metadata: Value,
     source_trace_id: Option<String>,
+}
+
+/// What one value of an import item got wrong: its API field name and a sentence for the caller.
+struct ItemError {
+    field: &'static str,
+    message: String,
+}
+
+/// One bad row or value of an import. `index` is the zero-based line the row starts on (the CSV
+/// header is line 0); `field` is the item's API field name when only one value is wrong.
+struct ImportProblem {
+    index: usize,
+    field: Option<&'static str>,
+    message: String,
 }
 
 async fn list_datasets(
@@ -269,10 +255,10 @@ async fn add_items(
     for (index, item) in request.items.into_iter().enumerate() {
         match store(item) {
             Ok(item) => stored.push(item),
-            Err(message) => errors.push(crate::api_error::FieldError {
-                field: format!("/items/{index}"),
+            Err(error) => errors.push(crate::api_error::FieldError {
+                field: format!("/items/{index}/{}", error.field),
                 code: "invalid_request",
-                message,
+                message: error.message,
             }),
         }
     }
@@ -324,7 +310,7 @@ async fn import(
 ) -> ApiResult<Json<List<DatasetItemView>>> {
     access.require(Need::Write)?;
     let text = std::str::from_utf8(&body)
-        .map_err(|_| AppError::field("body", "Send the import as UTF-8 text."))?;
+        .map_err(|_| AppError::field("", "Send the import as UTF-8 text."))?;
     // A spreadsheet exports UTF-8 with a byte-order mark; it is not part of the first header.
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let format = import_format(&headers, text);
@@ -333,7 +319,7 @@ async fn import(
         ImportFormat::Csv => parse_csv(text),
     }?;
     if stored.is_empty() {
-        return Err(AppError::field("body", "The import has no rows."));
+        return Err(AppError::field("", "The import has no rows."));
     }
 
     let mut tx = state.db().tenant(access.org_id).await?;
@@ -534,35 +520,59 @@ fn check_key(check: &mut Validation, key: &str) {
     }
 }
 
-fn store(item: ItemInput) -> Result<StoredItem, String> {
+fn store(item: ItemInput) -> Result<StoredItem, ItemError> {
     if let Value::String(text) = &item.input {
         if text.trim().is_empty() {
-            return Err("An item input must not be empty.".to_owned());
+            return Err(ItemError {
+                field: "input",
+                message: "An item input must not be empty.".to_owned(),
+            });
         }
     } else if let Value::Array(messages) = &item.input {
         if messages.is_empty() {
-            return Err("An item input needs at least one message.".to_owned());
+            return Err(ItemError {
+                field: "input",
+                message: "An item input needs at least one message.".to_owned(),
+            });
         }
-        serde_json::from_value::<Vec<Message>>(item.input.clone())
-            .map_err(|_| "An item input is a string or a list of messages.".to_owned())?;
+        serde_json::from_value::<Vec<Message>>(item.input.clone()).map_err(|_| ItemError {
+            field: "input",
+            message: "An item input is a string or a list of messages.".to_owned(),
+        })?;
     } else {
-        return Err("An item input is a string or a list of messages.".to_owned());
+        return Err(ItemError {
+            field: "input",
+            message: "An item input is a string or a list of messages.".to_owned(),
+        });
     }
     let context = match item.context.unwrap_or(Value::Array(Vec::new())) {
         Value::Array(values) => {
             if values.iter().any(|value| !value.is_string()) {
-                return Err("Context is a list of strings.".to_owned());
+                return Err(ItemError {
+                    field: "context",
+                    message: "Context is a list of strings.".to_owned(),
+                });
             }
             Value::Array(values)
         }
-        _ => return Err("Context is a list of strings.".to_owned()),
+        _ => {
+            return Err(ItemError {
+                field: "context",
+                message: "Context is a list of strings.".to_owned(),
+            });
+        }
     };
     let metadata = match item
         .metadata
         .unwrap_or_else(|| Value::Object(Default::default()))
     {
         Value::Object(map) => Value::Object(map),
-        _ => return Err("Metadata is a JSON object.".to_owned()),
+        _ => {
+            return Err(ItemError {
+                field: "metadata",
+                message: "Metadata is a JSON object.".to_owned(),
+            });
+        }
     };
     Ok(StoredItem {
         input: item.input,
@@ -621,24 +631,74 @@ fn import_format(headers: &HeaderMap, text: &str) -> ImportFormat {
 /// `metadata` to `{}` when absent.
 fn parse_jsonl(text: &str) -> ApiResult<Vec<StoredItem>> {
     let mut stored = Vec::new();
-    let mut errors = Vec::new();
+    let mut problems = Vec::new();
     for (index, line) in text.lines().enumerate() {
-        let line_number = index + 1;
         if line.trim().is_empty() {
             continue;
         }
-        match serde_json::from_str::<ImportItem>(line) {
-            Ok(item) => match store(item.into()) {
-                Ok(item) => stored.push(item),
-                Err(message) => errors.push(line_error(line_number, message)),
-            },
-            Err(_) => errors.push(line_error(
-                line_number,
-                "This line is not a JSON object with an input.".to_owned(),
-            )),
+        let value: Value = match serde_json::from_str(line) {
+            Ok(value) => value,
+            Err(_) => {
+                problems.push(row_problem(index));
+                continue;
+            }
+        };
+        let Some(object) = value.as_object() else {
+            problems.push(row_problem(index));
+            continue;
+        };
+        match item_from_object(object) {
+            Ok(item) => stored.push(item),
+            Err(error) => problems.push(value_problem(index, error)),
         }
     }
-    import_result(stored, errors)
+    import_result(stored, problems)
+}
+
+/// One JSONL row as the API names its fields. Unknown keys are ignored so an exported line, which
+/// also carries `id` and `createdAt`, imports back unchanged.
+fn item_from_object(object: &serde_json::Map<String, Value>) -> Result<StoredItem, ItemError> {
+    let Some(input) = object.get("input") else {
+        return Err(ItemError {
+            field: "input",
+            message: "An item input is required.".to_owned(),
+        });
+    };
+    let expected = match object.get("expected") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) => Some(text.clone()),
+        Some(_) => {
+            return Err(ItemError {
+                field: "expected",
+                message: "An expected value is a string.".to_owned(),
+            });
+        }
+    };
+    let context = match object.get("context") {
+        None | Some(Value::Null) => Value::Array(Vec::new()),
+        Some(value) => value.clone(),
+    };
+    let metadata = match object.get("metadata") {
+        None | Some(Value::Null) => Value::Object(Default::default()),
+        Some(value) => value.clone(),
+    };
+    let source_trace_id = match object.get("sourceTraceId") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) => Some(text.clone()),
+        Some(_) => {
+            return Err(ItemError {
+                field: "sourceTraceId",
+                message: "A source trace id is a string.".to_owned(),
+            });
+        }
+    };
+    store(ItemInput {
+        input: input.clone(),
+        expected,
+        context: Some(context),
+        metadata: Some(metadata),
+        source_trace_id,
+    })
 }
 
 /// CSV import: `input` is required and `expected`, `context`, `metadata`, `sourceTraceId` are
@@ -649,18 +709,19 @@ fn parse_jsonl(text: &str) -> ApiResult<Vec<StoredItem>> {
 fn parse_csv(text: &str) -> ApiResult<Vec<StoredItem>> {
     let mut records = csv_records(text)?.into_iter();
     let Some((_, headers)) = records.next() else {
-        return Err(AppError::field("body", "The CSV has no header row."));
+        return Err(AppError::field("", "The CSV has no header row."));
     };
     let mut columns: BTreeMap<String, usize> = BTreeMap::new();
     for (index, name) in headers.iter().enumerate() {
         columns.insert(normalize_header(name), index);
     }
     if !columns.contains_key("input") {
-        return Err(AppError::field("body", "The CSV needs an input column."));
+        return Err(AppError::field("", "The CSV needs an input column."));
     }
     let mut stored = Vec::new();
-    let mut errors = Vec::new();
+    let mut problems = Vec::new();
     for (line_number, fields) in records {
+        let index = line_number.saturating_sub(1);
         let value = |name: &str| -> Option<&str> {
             columns
                 .get(name)
@@ -669,10 +730,11 @@ fn parse_csv(text: &str) -> ApiResult<Vec<StoredItem>> {
                 .filter(|text| !text.is_empty())
         };
         let Some(input) = value("input") else {
-            errors.push(line_error(
-                line_number,
-                "This row needs an input.".to_owned(),
-            ));
+            problems.push(ImportProblem {
+                index,
+                field: Some("input"),
+                message: "This row needs an input.".to_owned(),
+            });
             continue;
         };
         let context = match value("context") {
@@ -684,17 +746,19 @@ fn parse_csv(text: &str) -> ApiResult<Vec<StoredItem>> {
             Some(text) => metadata_from_csv(text),
         };
         if context.is_null() {
-            errors.push(line_error(
-                line_number,
-                "Context is not valid JSON.".to_owned(),
-            ));
+            problems.push(ImportProblem {
+                index,
+                field: Some("context"),
+                message: "Context is not valid JSON.".to_owned(),
+            });
             continue;
         }
         if metadata.is_null() {
-            errors.push(line_error(
-                line_number,
-                "Metadata is not a JSON object.".to_owned(),
-            ));
+            problems.push(ImportProblem {
+                index,
+                field: Some("metadata"),
+                message: "Metadata is not a JSON object.".to_owned(),
+            });
             continue;
         }
         let item = ItemInput {
@@ -706,10 +770,10 @@ fn parse_csv(text: &str) -> ApiResult<Vec<StoredItem>> {
         };
         match store(item) {
             Ok(item) => stored.push(item),
-            Err(message) => errors.push(line_error(line_number, message)),
+            Err(error) => problems.push(value_problem(index, error)),
         }
     }
-    import_result(stored, errors)
+    import_result(stored, problems)
 }
 
 /// Splits CSV records with quoted fields, escaped quotes (`""`), commas inside quotes and quoted
@@ -754,7 +818,7 @@ fn csv_records(text: &str) -> ApiResult<Vec<(usize, Vec<String>)>> {
         }
     }
     if in_quotes {
-        return Err(AppError::field("body", "A quoted CSV field is not closed."));
+        return Err(AppError::field("", "A quoted CSV field is not closed."));
     }
     if !field.is_empty() || !fields.is_empty() {
         fields.push(field);
@@ -787,30 +851,44 @@ fn normalize_header(name: &str) -> String {
         .collect()
 }
 
-fn line_error(line: usize, message: String) -> crate::api_error::FieldError {
-    crate::api_error::FieldError {
-        field: format!("line {line}"),
-        code: "invalid_request",
-        message,
+fn row_problem(index: usize) -> ImportProblem {
+    ImportProblem {
+        index,
+        field: None,
+        message: "This line is not a JSON object with an input.".to_owned(),
+    }
+}
+
+fn value_problem(index: usize, error: ItemError) -> ImportProblem {
+    ImportProblem {
+        index,
+        field: Some(error.field),
+        message: error.message,
     }
 }
 
 fn import_result(
     stored: Vec<StoredItem>,
-    errors: Vec<crate::api_error::FieldError>,
+    problems: Vec<ImportProblem>,
 ) -> ApiResult<Vec<StoredItem>> {
-    if errors.is_empty() {
+    if problems.is_empty() {
         return Ok(stored);
     }
-    let lines: Vec<Value> = errors
+    let errors: Vec<crate::api_error::FieldError> = problems
         .iter()
-        .map(|error| {
-            let line = error
-                .field
-                .strip_prefix("line ")
-                .and_then(|text| text.parse::<u64>().ok())
-                .unwrap_or_default();
-            serde_json::json!({"line": line, "message": error.message})
+        .map(|problem| crate::api_error::FieldError {
+            field: match problem.field {
+                Some(field) => format!("/{}/{}", problem.index, field),
+                None => format!("/{}", problem.index),
+            },
+            code: "invalid_request",
+            message: problem.message.clone(),
+        })
+        .collect();
+    let lines: Vec<Value> = problems
+        .iter()
+        .map(|problem| {
+            serde_json::json!({"line": problem.index.saturating_add(1), "message": problem.message})
         })
         .collect();
     Err(AppError::fields(errors).details(serde_json::json!({"errors": lines})))
