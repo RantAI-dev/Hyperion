@@ -111,3 +111,46 @@
   gap: var(--s-2);
   flex-wrap: wrap;
 }
+
+/* SCIM provisioning sits under the sign-in form: the base URL, its tokens, then group roles. */
+
+.scim-block {
+  display: grid;
+  gap: var(--s-3);
+}
+
+.scim-rule {
+  max-width: 60ch;
+}
+
+.scim-new-token {
+  display: grid;
+  gap: var(--s-1);
+}
+
+.scim-new-token-row {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--s-3);
+  flex-wrap: wrap;
+}
+
+.scim-new-token-row .field {
+  flex: 1 1 16rem;
+}
+
+/* A member the identity provider suspended or whose role its groups set: the reason sits under
+   the value, so the row reads without a legend. */
+.member-state {
+  display: block;
+  margin-top: var(--s-1);
+}
+
+.member-role {
+  display: grid;
+  gap: 2px;
+}
+
+.member-role .field-hint {
+  margin: 0;
+}

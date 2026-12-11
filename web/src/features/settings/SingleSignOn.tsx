@@ -197,7 +197,7 @@ function ConnectionForm({ orgId, current }: { orgId: string; current: SsoConnect
       </div>
       <Field
         label="Role on first sign-in"
-        hint="Owners can change anyone's role later under Members."
+        hint="It also applies to people your identity provider adds. You can change a role later under Members, unless a provisioning group sets it."
         error={err?.fieldError("defaultRole")}
       >
         {(p) => (
