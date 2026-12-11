@@ -45,6 +45,18 @@ pub struct WebhookDelivery {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AlertDelivery {
+    pub channel_id: Uuid,
+    pub event_id: Uuid,
+    pub event_type: String,
+    /// When the event happened, fixed by [`crate::events::emit`].
+    #[serde(default)]
+    pub occurred_at: Option<String>,
+    pub data: Value,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct JudgeCalibrate {
     pub judge_id: Uuid,
 }
@@ -68,6 +80,10 @@ pub fn online_eval(payload: &Value) -> Result<OnlineEval, JobError> {
 
 pub fn webhook_delivery(payload: &Value) -> Result<WebhookDelivery, JobError> {
     parse(payload, "webhook")
+}
+
+pub fn alert_delivery(payload: &Value) -> Result<AlertDelivery, JobError> {
+    parse(payload, "alert_delivery")
 }
 
 pub fn judge_calibrate(payload: &Value) -> Result<JudgeCalibrate, JobError> {

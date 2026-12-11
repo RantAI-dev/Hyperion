@@ -2,6 +2,7 @@
 //! scheduled monitor and retention work. It never serves HTTP and never imports `hyperion-api`.
 //!
 //! See `docs/architecture.md` and `docs/configuration.md`.
+pub mod alerts;
 pub mod config;
 pub mod error;
 pub mod events;

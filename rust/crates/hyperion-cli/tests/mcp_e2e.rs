@@ -58,6 +58,7 @@ fn api_config() -> ApiConfig {
         max_guard_text_bytes: 65_536,
         allow_insecure_webhooks: false,
         allow_private_networks: false,
+        alerts: hyperion_providers::AlertEndpoints::default(),
     }
 }
 

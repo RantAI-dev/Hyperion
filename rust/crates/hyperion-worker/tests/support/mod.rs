@@ -296,6 +296,39 @@ impl Fixture {
         id
     }
 
+    /// A Slack or PagerDuty channel row, with its destination encrypted under the test key.
+    pub async fn alert_channel(
+        &self,
+        kind: &str,
+        destination: &str,
+        region: Option<&str>,
+        event_types: &[&str],
+    ) -> Uuid {
+        let cipher = Cipher::new(&KEY).unwrap();
+        let ciphertext = cipher.encrypt(destination.as_bytes()).unwrap();
+        let hint = format!("…{}", &destination[destination.len().saturating_sub(4)..]);
+        let id = Uuid::now_v7();
+        let mut tx = self.db().tenant(self.org).await.unwrap();
+        sqlx::query(
+            "insert into alert_channels
+               (id, org_id, project_id, kind, name, target_ciphertext, hint, region, event_types)
+             values ($1, $2, $3, $4, $4, $5, $6, $7, $8)",
+        )
+        .bind(id)
+        .bind(self.org)
+        .bind(self.project)
+        .bind(kind)
+        .bind(&ciphertext)
+        .bind(hint)
+        .bind(region)
+        .bind(event_types)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        id
+    }
+
     pub async fn trace(&self, trace_id: &str, output: &str, target_key: Option<&str>) -> Uuid {
         let id = Uuid::now_v7();
         let mut tx = self.db().tenant(self.org).await.unwrap();

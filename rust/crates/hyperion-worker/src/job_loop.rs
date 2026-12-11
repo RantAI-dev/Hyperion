@@ -256,6 +256,7 @@ async fn record_failure(worker: &Worker, job: &ClaimedJob, error: &JobError) {
         &worker.config.worker_id,
         error.code,
         error.retryable,
+        error.retry_after.map(|delay| delay.as_secs_f64().max(1.0)),
     )
     .await
     {

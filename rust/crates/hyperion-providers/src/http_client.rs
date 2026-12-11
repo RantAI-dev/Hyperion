@@ -230,6 +230,22 @@ pub fn build_client(policy: &EgressPolicy) -> Result<reqwest::Client, ProviderEr
         .map_err(|_| ProviderError::Config("could not build HTTP client".to_string()))
 }
 
+/// True when the egress resolver refused a name, not when the network dropped the call. The
+/// resolver reports a refusal as an `io::Error` of kind `PermissionDenied` on the error's source
+/// chain; the chain is inspected by type, never by its text. Both the webhook and the alert handler
+/// classify a call this way, so the rule is written once.
+#[must_use]
+pub fn is_egress_refusal(error: &(dyn std::error::Error + 'static)) -> bool {
+    let mut source: Option<&(dyn std::error::Error + 'static)> = error.source();
+    while let Some(current) = source {
+        if let Some(io) = current.downcast_ref::<std::io::Error>() {
+            return io.kind() == std::io::ErrorKind::PermissionDenied;
+        }
+        source = current.source();
+    }
+    false
+}
+
 const MAX_ATTEMPTS: u32 = 3;
 const BACKOFF_MS: [u64; 3] = [250, 1_000, 4_000];
 const RETRY_AFTER_CAP_MS: u64 = 60_000;
@@ -391,7 +407,7 @@ fn is_retryable_status(status: u16, retry_on_5xx: bool) -> bool {
 /// Parses a `Retry-After` value: delay-seconds, or an HTTP-date in the past
 /// or future (the delay is clamped at zero). Anything else is ignored, so
 /// the caller falls back to exponential backoff.
-fn parse_retry_after(raw: &str) -> Option<Duration> {
+pub(crate) fn parse_retry_after(raw: &str) -> Option<Duration> {
     let raw = raw.trim();
     if let Ok(secs) = raw.parse::<u64>() {
         return Some(Duration::from_millis(
@@ -537,7 +553,8 @@ mod tests {
         reason = "tests"
     )]
     use super::{
-        EgressPolicy, is_retryable_status, jittered, parse_retry_after, trace_id_from_headers,
+        EgressPolicy, is_egress_refusal, is_retryable_status, jittered, parse_retry_after,
+        trace_id_from_headers,
     };
     use crate::error::ProviderError;
     use std::collections::BTreeMap;
@@ -579,6 +596,46 @@ mod tests {
         );
         // An unparseable value is ignored (falls back to backoff).
         assert_eq!(parse_retry_after("soon"), None);
+    }
+
+    /// A synthetic error chain that ends in an `io::Error`, the shape the resolver produces.
+    struct Chained(std::io::Error);
+
+    impl std::fmt::Debug for Chained {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("chained error")
+        }
+    }
+
+    impl std::fmt::Display for Chained {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("chained error")
+        }
+    }
+
+    impl std::error::Error for Chained {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            Some(&self.0)
+        }
+    }
+
+    #[test]
+    fn an_egress_refusal_is_recognised_by_the_io_kind_not_by_text() {
+        let refused = Chained(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "egress blocked by loopback rule",
+        ));
+        assert!(is_egress_refusal(&refused));
+        let refused = Chained(std::io::Error::other("egress blocked by loopback rule"));
+        assert!(
+            !is_egress_refusal(&refused),
+            "the message alone is not a refusal"
+        );
+        let unconnected = Chained(std::io::Error::new(
+            std::io::ErrorKind::ConnectionRefused,
+            "connection refused",
+        ));
+        assert!(!is_egress_refusal(&unconnected));
     }
 
     #[test]

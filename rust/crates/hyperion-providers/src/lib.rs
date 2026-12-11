@@ -4,6 +4,7 @@
 //! [`Judge`] for each judge assertion. Responses can be stored in a
 //! [`ResponseCache`] through the cached wrappers so repeated trials do not
 //! call the agent again.
+pub mod alerts;
 pub mod cache;
 pub mod chat;
 pub mod code_scorer;
@@ -14,6 +15,7 @@ pub mod price;
 pub mod target;
 pub mod template;
 
+pub use alerts::{AlertAnswer, AlertClient, AlertEndpoints};
 pub use cache::{
     CachedAttacker, CachedJudge, CachedSimulator, CachedTarget, FsCache, MemoryCache,
     ResponseCache, cache_key,
@@ -24,7 +26,7 @@ pub use code_scorer::{
     parse_scorer_answer, scorer_payload,
 };
 pub use error::ProviderError;
-pub use http_client::{EgressPolicy, build_client};
+pub use http_client::{EgressPolicy, build_client, is_egress_refusal};
 pub use judge::{
     AttackTurn, Attacker, AttackerScore, AttackerStep, Judge, JudgeRequest, JudgeVerdict,
     LlmAttacker, LlmJudge, LlmSimulator, Simulator, SimulatorReply, SimulatorStep, TranslationStep,

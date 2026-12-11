@@ -19,8 +19,8 @@ use crate::resources::common::Validation;
 use crate::state::AppState;
 use crate::views::monitor::{WebhookCreatedView, WebhookDeliveryView, WebhookView};
 
-/// The events a webhook may subscribe to; docs/api.md, "Webhook events".
-const EVENT_TYPES: [&str; 6] = [
+/// The events a webhook or alert channel may subscribe to; docs/api.md, "Webhook events".
+pub(crate) const EVENT_TYPES: [&str; 6] = [
     "run.completed",
     "run.regressed",
     "slo.breached",

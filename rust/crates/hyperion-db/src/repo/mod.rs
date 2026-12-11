@@ -1,6 +1,7 @@
 //! Repositories. Every function takes the caller's connection so one transaction can span several
 //! calls, and every tenant query filters by `org_id` on top of the row-level security policy.
 
+pub mod alert_channels;
 pub mod annotation;
 pub mod api_keys;
 pub mod audit;

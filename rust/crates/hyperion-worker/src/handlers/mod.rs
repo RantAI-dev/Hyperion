@@ -1,4 +1,5 @@
 //! One function per job kind.
+pub mod alert_delivery;
 pub mod eval_run;
 pub mod judge_calibrate;
 pub mod online_eval;
@@ -21,6 +22,7 @@ pub async fn handle(worker: &Worker, job: &ClaimedJob) -> Result<(), JobError> {
         "redteam_scan" => redteam_scan::handle(worker, job).await,
         "online_eval" => online_eval::handle(worker, job).await,
         "webhook" => webhook::handle(worker, job).await,
+        "alert_delivery" => alert_delivery::handle(worker, job).await,
         "judge_calibrate" => judge_calibrate::handle(worker, job).await,
         _ => Err(JobError::unknown_kind()),
     }

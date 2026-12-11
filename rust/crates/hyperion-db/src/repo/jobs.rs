@@ -136,7 +136,7 @@ pub async fn fail(
     retry: bool,
 ) -> Result<bool, DbError> {
     let mut tx = db.tenant(org_id).await?;
-    let status = fail_in(&mut tx, org_id, id, worker, error, retry).await?;
+    let status = fail_in(&mut tx, org_id, id, worker, error, retry, None).await?;
     tx.commit().await?;
     Ok(status.is_some())
 }
@@ -145,6 +145,9 @@ pub async fn fail(
 /// failure means (a run, a scan) and commit both together. Returns the job's status after the
 /// write: `Some("failed")` when it is out of attempts, `Some("queued")` when it will be retried,
 /// and `None` when the lease was lost and nothing changed.
+///
+/// `retry_after_seconds` delays the retry instead of the exponential back-off: a `Retry-After` a
+/// provider answered with, clamped by the caller. It is ignored when the job will not run again.
 ///
 /// # Errors
 /// A driver error.
@@ -155,14 +158,16 @@ pub async fn fail_in(
     worker: &str,
     error: &str,
     retry: bool,
+    retry_after_seconds: Option<f64>,
 ) -> Result<Option<String>, DbError> {
     let status = sqlx::query_scalar::<_, String>(
         "update jobs set
            status = case when $4 and attempts < max_attempts then 'queued' else 'failed' end,
            run_after = case when $4 and attempts < max_attempts
                             then now() + make_interval(
-                              secs => ((10 * power(2, greatest(attempts - 1, 0)))::double precision
-                                       * (0.8 + random() * 0.4)))
+                              secs => coalesce($6::double precision,
+                                (10 * power(2, greatest(attempts - 1, 0)))::double precision
+                                * (0.8 + random() * 0.4)))
                             else run_after end,
            locked_at = null, locked_by = null, last_error = $5
          where org_id = $1 and id = $2 and status = 'running' and locked_by = $3
@@ -173,6 +178,7 @@ pub async fn fail_in(
     .bind(worker)
     .bind(retry)
     .bind(error)
+    .bind(retry_after_seconds)
     .fetch_optional(&mut *conn)
     .await?;
     Ok(status)

@@ -69,6 +69,42 @@ fn defaults_apply_to_every_unset_variable() {
     assert!(!config.egress.allow_private_networks);
     assert_eq!(config.egress.max_body_bytes, 10 * 1024 * 1024);
     assert_eq!(config.encryption_key.len(), 32);
+    assert_eq!(config.public_url, None);
+    assert_eq!(config.alerts, AlertEndpoints::default());
+}
+
+#[test]
+fn alert_endpoints_and_the_public_url_are_read_from_the_environment() {
+    let config = parse(&[
+        ("HYPERION_PUBLIC_URL", "https://hyperion.example.com/"),
+        (
+            "HYPERION_SLACK_WEBHOOK_BASE_URLS",
+            "http://127.0.0.1:8099, https://hooks.slack-gov.com",
+        ),
+        ("HYPERION_PAGERDUTY_EU_URL", "http://127.0.0.1:8099/eu"),
+    ])
+    .unwrap();
+    assert_eq!(
+        config.public_url.as_deref(),
+        Some("https://hyperion.example.com")
+    );
+    assert_eq!(
+        config.alerts.slack_base_urls,
+        ["http://127.0.0.1:8099", "https://hooks.slack-gov.com"]
+    );
+    assert_eq!(
+        config.alerts.pagerduty_url("eu"),
+        "http://127.0.0.1:8099/eu"
+    );
+    assert_eq!(
+        config.alerts.pagerduty_url("us"),
+        "https://events.pagerduty.com/v2/enqueue"
+    );
+
+    let error = parse(&[("HYPERION_PUBLIC_URL", "ftp://hyperion.example.com")]).unwrap_err();
+    assert_eq!(error.variable, "HYPERION_PUBLIC_URL");
+    let error = parse(&[("HYPERION_PAGERDUTY_US_URL", "events.pagerduty.com")]).unwrap_err();
+    assert_eq!(error.variable, "HYPERION_PAGERDUTY_US_URL");
 }
 
 #[test]

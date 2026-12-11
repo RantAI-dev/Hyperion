@@ -190,12 +190,15 @@ pub fn occurred_now() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-/// Queues one `webhook` job per enabled webhook subscribed to `event_type`, in the caller's
-/// transaction. The API and the worker both call this, so the payload and the dedupe key cannot
-/// drift: `{webhookId, eventId, eventType, occurredAt, data}` with `webhook:<id>:<eventId>`.
+/// Queues one `webhook` job per enabled webhook subscribed to `event_type`, and one
+/// `alert_delivery` job per enabled alert channel, in the caller's transaction. The API and the
+/// worker both call this, so the payload and the dedupe key cannot drift:
+/// `{webhookId, eventId, eventType, occurredAt, data}` with `webhook:<id>:<eventId>` for a webhook
+/// and `{channelId, eventId, eventType, occurredAt, data}` with `alert:<id>:<eventId>` for a
+/// channel.
 ///
 /// `project_id` narrows the subscribers to one project; `None` keeps the org-wide lookup the
-/// worker's monitor events use.
+/// worker's monitor events use. Alert channels are project-scoped, so a `None` project queues none.
 ///
 /// # Errors
 /// A driver error from the subscriber lookup or the job insert.
@@ -210,9 +213,6 @@ pub async fn emit_event(
         Some(project_id) => subscribed(conn, org_id, project_id, event_type).await?,
         None => crate::repo::monitors::webhooks_for_event(conn, org_id, event_type).await?,
     };
-    if subscribers.is_empty() {
-        return Ok(0);
-    }
     let event_id = Uuid::now_v7();
     let occurred_at = occurred_now();
     let count = subscribers.len();
@@ -238,5 +238,20 @@ pub async fn emit_event(
         )
         .await?;
     }
-    Ok(count)
+    let channels = match project_id {
+        Some(project_id) => {
+            crate::repo::alert_channels::enqueue_for_event(
+                conn,
+                org_id,
+                project_id,
+                event_type,
+                event_id,
+                &occurred_at,
+                data,
+            )
+            .await?
+        }
+        None => 0,
+    };
+    Ok(count + channels)
 }
