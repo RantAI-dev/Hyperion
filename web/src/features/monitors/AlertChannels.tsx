@@ -147,7 +147,9 @@ function Delivery({ channel }: { channel: AlertChannel }) {
   return channel.lastDeliveryStatus === "failed" ? (
     <div className="channel-delivery">
       <Mark tone="fail">Failed {at}</Mark>
-      {channel.lastError ? <span className="faint">{channel.lastError}</span> : null}
+      {channel.lastDeliveryError ? (
+        <span className="faint">{channel.lastDeliveryError}</span>
+      ) : null}
     </div>
   ) : (
     <Mark tone="pass">Delivered {at}</Mark>
