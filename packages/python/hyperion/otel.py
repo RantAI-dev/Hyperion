@@ -16,12 +16,16 @@ class HyperionAttributes:
     input = "hyperion.input"
     output = "hyperion.output"
     cost_micro_usd = "hyperion.cost_micro_usd"
+    prompt_key = "hyperion.prompt.key"
+    prompt_version = "hyperion.prompt.version"
 
     # camelCase aliases mirroring otel.ts export names
     targetKey = "hyperion.target.key"
     targetVersion = "hyperion.target.version"
     sessionId = "hyperion.session.id"
     userId = "hyperion.user.id"
+    promptKey = "hyperion.prompt.key"
+    promptVersion = "hyperion.prompt.version"
     # environment, tags, input, output, costMicroUsd are same
 
 

@@ -184,8 +184,12 @@ prove `email_verified: true`. The callback sets the same session cookie as passw
   `ingest`. Responds per the OTLP spec (`ExportTraceServiceResponse`, partial success when spans were rejected).
   When the project's `settings.redaction.kinds` is non-empty, span and trace `input`, `output` and `statusMessage`,
   every span-attribute and span-event string, and feedback comments are redacted before storage; each match becomes
-  `[REDACTED:<kind>]`. Empty or missing `kinds` stores the text unchanged.
-- `GET /v1/projects/{p}/traces` (`sessionId`, `targetKey`, `status`, `q`, `from`, `to`, `hasFeedback`) paged
+  `[REDACTED:<kind>]`. Empty or missing `kinds` stores the text unchanged. A span's `hyperion.prompt.key`
+  (string) and `hyperion.prompt.version` (integer, or a string holding one) are stored on that span; a version that
+  is not a positive integer is ignored, not an ingest error.
+- `GET /v1/projects/{p}/traces` (`sessionId`, `targetKey`, `status`, `q`, `from`, `to`, `hasFeedback`,
+  `promptKey`, `promptVersion`) paged. `promptKey` keeps the traces with at least one span that used that prompt;
+  `promptVersion` narrows that to one version and needs `promptKey` (`400 invalid_request` at `promptVersion`).
 - `GET …/traces/{traceId}` → Trace with `spans: Span[]` (flat, with `parentSpanId`), `scores`, `feedback`
 - `GET …/sessions` paged `{sessionId, traceCount, firstAt, lastAt, externalUserId}` · `GET …/sessions/{sessionId}` → traces in order
 - `POST …/traces/{traceId}/cases` `{suiteId, key?, assert?}` → `201 Case` with `sourceTraceId`
@@ -198,8 +202,10 @@ prove `email_verified: true`. The callback sets the same session cookie as passw
   model, tokensInput, tokensOutput, costMicroUsd: integer|null, isCostPartial, spanCount, tags, metadata, runId, startedAt,
   endedAt, durationMs}`. `model` is the model of the span that carried the most tokens, so an agent root span with no
   model of its own still names the model its child chat span called.
-- Span: `{spanId, parentSpanId, name, kind, operation, model, provider, status, statusMessage, input, output,
-  tokensInput, tokensOutput, costMicroUsd: integer|null, attributes, events, startedAt, endedAt, durationMs}`.
+- Span: `{spanId, parentSpanId, name, kind, operation, model, provider, promptKey, promptVersion, status, statusMessage,
+  input, output, tokensInput, tokensOutput, costMicroUsd: integer|null, attributes, events, startedAt, endedAt,
+  durationMs}`. `promptKey` and `promptVersion` come from the span's `hyperion.prompt.key` and
+  `hyperion.prompt.version` attributes and are `null` when it sent none.
 
 ## Guard
 
@@ -265,8 +271,20 @@ policy here, then call it; a product team changes the checks without a deploy.
   `input`, `expected`, `context`, `metadata` or `sourceTraceId` name. `error.errors[]` names every problem;
   `error.details.errors` is `[{line, message}]` with the 1-based line a person sees in an editor.
 - Prompts: `GET/POST …/prompts`, `GET …/prompts/{key}` (`label` or `version`), `POST …/prompts/{id}/versions`,
-  `PUT …/prompts/{id}/labels/{label}` `{version}`, `GET …/prompts/{id}/diff?from=&to=`. A label or version that does
+  `PUT …/prompts/{id}/labels/{label}` `{version}`, `GET …/prompts/{id}/labels/{label}/history`,
+  `GET …/prompts/{id}/diff?from=&to=`. A label or version that does
   not exist is `404 not_found`, as is a `from` or `to` the prompt has no version for.
+- Moving a label appends one event to its history in the same transaction: `{label, version, previousVersion,
+  actor: {kind: "user"|"api_key", id, name}, createdAt}`. `version` is the version the label now points at
+  (`null` for a deletion; nothing deletes a label today), `previousVersion` is `null` when the label was new, and
+  `name` is the actor's name at the time of the move. Moving a label to the version it already has changes nothing,
+  appends nothing and still answers `200`. The history is newest first and paged (`limit` default 50, max 200,
+  `cursor`); a label the prompt never had is `404 not_found`. **Rollback is moving the label back to an older
+  version** — there is no separate route.
+- `GET …/prompts/{key}` answers with a strong `ETag` that names the version it resolved (the label's, the requested
+  one, or the latest when neither is given) and honours `If-None-Match` with `304 Not Modified` and no body. Moving
+  another label does not change it; moving the one it resolved does. A project API key with `read` may read it, which
+  is what the SDKs do.
 - Judges: `GET/POST …/judges`, `PATCH …/judges/{id}`, `GET/POST …/judges/{id}/calibration-items`,
   `POST …/judges/{id}/calibrate` → `202` (re-scores items, updates `agreement`). A judge's settings are
   `config: {baseUrl?, apiKeySecret?, temperature?}`: `baseUrl` an http(s) endpoint, `apiKeySecret` the name of a
@@ -299,7 +317,7 @@ policy here, then call it; a product team changes the checks without a deploy.
   The worker resolves a webhook's host again at delivery, so a name that rebinds to one of those addresses after this
   check is still refused.
 - Shapes: DatasetItem `{id, input, expected, context, metadata, sourceTraceId, createdAt}`; `GET …/datasets/{id}` returns
-  Dataset with `items` (first 500) and `nextCursor` (`?cursor=` for the next 500). PromptVersion `{id, version, template, model, params, note, createdAt}`;
+  Dataset with `items` (first 500) and `nextCursor` (`?cursor=` for the next 500). PromptVersion `{id, version, template, variables, model, params, note, createdAt}`;
   `GET …/prompts/{key}` returns Prompt with `versions` newest first and `labels: {name: version}`. AnnotationItem
   `{id, queueId, traceId, trialId, input, output, expected, reason, createdAt}`; `…/next` returns `204` when the queue is empty.
   Judge body `{key, name, provider: "openai"|"anthropic", model, config: {apiKeySecret?, baseUrl?, temperature?}, isDefault}`.

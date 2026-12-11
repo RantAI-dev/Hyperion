@@ -2,24 +2,30 @@
 use std::collections::BTreeMap;
 
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::header::{CONTENT_TYPE, ETAG, IF_NONE_MATCH};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use hyperion_core::Message;
 use hyperion_db::models::library::Prompt;
-use hyperion_db::repo::prompts;
+use hyperion_db::repo::{api_keys, prompts, users};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
 use crate::access::{Need, ProjectAccess};
+use crate::auth::CallerKind;
+use crate::crypto::sha256_hex;
 use crate::error::{ApiResult, AppError};
 use crate::extract::{JsonBody, List, PaginationQuery, PathParams, QueryParams};
 use crate::resources::common::Validation;
 use crate::resources::prompt_diff::{DiffLine, diff_lines};
 use crate::state::AppState;
-use crate::views::library::{PromptDetailView, PromptVersionView, PromptView};
+use crate::views::library::{
+    PromptDetailView, PromptLabelEventView, PromptVersionView, PromptView,
+};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -35,6 +41,10 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/v1/projects/{projectId}/prompts/{promptId}/labels/{label}",
             put(set_label),
+        )
+        .route(
+            "/v1/projects/{projectId}/prompts/{promptId}/labels/{label}/history",
+            get(label_history),
         )
         .route(
             "/v1/projects/{projectId}/prompts/{promptId}/diff",
@@ -218,7 +228,8 @@ async fn get_prompt(
     access: ProjectAccess,
     PathParams(path): PathParams<PromptPath>,
     QueryParams(query): QueryParams<PromptQuery>,
-) -> ApiResult<Json<PromptDetailView>> {
+    headers: HeaderMap,
+) -> ApiResult<Response> {
     access.require(Need::Read)?;
     if query.label.is_some() && query.version.is_some() {
         return Err(AppError::field(
@@ -246,11 +257,47 @@ async fn get_prompt(
     } else {
         all
     };
+    // The validator names the resolved version, not the response body: a label move elsewhere
+    // changes the body's `labels` map but not which template a caller gets.
+    let resolved = selected.first().map_or_else(
+        || format!("{}:none", prompt.id),
+        |version| format!("{}:{}", prompt.id, version.id),
+    );
     tx.commit().await?;
-    Ok(Json(PromptDetailView {
+    let etag = format!("\"{}\"", sha256_hex(resolved.as_bytes()));
+    let view = PromptDetailView {
         prompt: PromptView::new(&prompt, latest, labels),
         versions: selected.into_iter().map(PromptVersionView::from).collect(),
-    }))
+    };
+    // `HeaderValue::from_str` on `"\"" + 64 hex + "\""` cannot fail.
+    let etag_value = HeaderValue::from_str(&etag).map_err(|_| AppError::internal())?;
+    if headers
+        .get(IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|given| etag_matches(given, &etag))
+    {
+        let mut response = StatusCode::NOT_MODIFIED.into_response();
+        response.headers_mut().insert(ETAG, etag_value);
+        return Ok(response);
+    }
+    let body = serde_json::to_vec(&view).map_err(|error| {
+        tracing::error!(error = %error, "serialising a prompt failed");
+        AppError::internal()
+    })?;
+    let mut response = body.into_response();
+    response
+        .headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    response.headers_mut().insert(ETAG, etag_value);
+    Ok(response)
+}
+
+/// Whether an `If-None-Match` header names this exact strong validator. A list is split, `*` matches
+/// anything, and a weak form (`W/"…"`) matches, because a proxy may weaken a validator in transit.
+fn etag_matches(given: &str, etag: &str) -> bool {
+    given.split(',').map(str::trim).any(|candidate| {
+        candidate == "*" || candidate == etag || candidate.strip_prefix("W/") == Some(etag)
+    })
 }
 
 async fn append_version(
@@ -302,12 +349,93 @@ async fn set_label(
     let version = prompts::version(&mut tx, access.org_id, prompt.id, request.version)
         .await?
         .ok_or_else(|| AppError::not_found().message("This prompt has no such version."))?;
-    prompts::set_label(&mut tx, access.org_id, prompt.id, &label, version.id).await?;
+    let actor = label_actor(&mut tx, &access).await?;
+    prompts::move_label(
+        &mut tx,
+        access.org_id,
+        prompt.id,
+        &label,
+        version.id,
+        version.version,
+        &prompts::LabelActor {
+            kind: actor.kind,
+            id: actor.id,
+            name: &actor.name,
+        },
+    )
+    .await?;
     tx.commit().await?;
     Ok(Json(LabelResponse {
         label,
         version: version.version,
     }))
+}
+
+async fn label_history(
+    State(state): State<AppState>,
+    access: ProjectAccess,
+    PathParams(path): PathParams<PromptLabelPath>,
+    QueryParams(page): QueryParams<PaginationQuery>,
+) -> ApiResult<Json<List<PromptLabelEventView>>> {
+    access.require(Need::Read)?;
+    let label = path.label.trim().to_owned();
+    let request = page.request()?;
+    let mut tx = state.db().tenant(access.org_id).await?;
+    let prompt = resolve(&mut tx, &access, path.prompt_id).await?;
+    if !prompts::has_label_history(&mut tx, access.org_id, prompt.id, &label).await? {
+        return Err(AppError::not_found());
+    }
+    let page = prompts::label_history(&mut tx, access.org_id, prompt.id, &label, &request).await?;
+    tx.commit().await?;
+    Ok(Json(List {
+        data: page
+            .data
+            .into_iter()
+            .map(PromptLabelEventView::from)
+            .collect(),
+        next_cursor: page.next_cursor,
+    }))
+}
+
+/// Who a label move is attributed to, with the name the history keeps.
+struct Actor {
+    kind: &'static str,
+    id: Uuid,
+    name: String,
+}
+
+/// The caller as the history records it: a person or an API key.
+///
+/// # Errors
+/// `403 permission_denied` for an embed token, which cannot reach this route anyway.
+async fn label_actor(conn: &mut PgConnection, access: &ProjectAccess) -> ApiResult<Actor> {
+    match &access.caller.kind {
+        CallerKind::User(user) => {
+            let name = users::by_id(conn, user.user_id)
+                .await?
+                .map(|user| user.name)
+                .unwrap_or_else(|| "Unknown user".to_owned());
+            Ok(Actor {
+                kind: "user",
+                id: user.user_id,
+                name,
+            })
+        }
+        CallerKind::ApiKey(key) => {
+            let name = api_keys::get(conn, access.org_id, key.id)
+                .await?
+                .map(|key| key.name)
+                .unwrap_or_else(|| "Unknown API key".to_owned());
+            Ok(Actor {
+                kind: "api_key",
+                id: key.id,
+                name,
+            })
+        }
+        CallerKind::Embed(_) => {
+            Err(AppError::forbidden().message("An embed token cannot move a prompt label."))
+        }
+    }
 }
 
 async fn diff(

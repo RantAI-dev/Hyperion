@@ -21,6 +21,8 @@ const MAPPED_KEYS: &[&str] = &[
     "hyperion.user.id",
     "hyperion.target.key",
     "hyperion.target.version",
+    "hyperion.prompt.key",
+    "hyperion.prompt.version",
     "hyperion.run.id",
     "hyperion.tags",
     "hyperion.environment",
@@ -253,12 +255,30 @@ pub(crate) fn target_key(mapper: &Mapper<'_>) -> Option<String> {
 
 /// A positive integer version; zero, a negative, a fraction and a value that does not fit are
 /// absent rather than wrapping or becoming a version no one published.
-#[must_use]
-pub(crate) fn target_version(mapper: &Mapper<'_>) -> Option<i32> {
+fn positive_version(mapper: &Mapper<'_>, key: &str) -> Option<i32> {
     mapper
-        .integer(&["hyperion.target.version"])
+        .integer(&[key])
         .filter(|version| *version > 0)
         .and_then(|version| i32::try_from(version).ok())
+}
+
+/// The target version a publish-time run was evaluating.
+#[must_use]
+pub(crate) fn target_version(mapper: &Mapper<'_>) -> Option<i32> {
+    positive_version(mapper, "hyperion.target.version")
+}
+
+/// The prompt a call used, when the app names it on the span that sent the rendered prompt.
+#[must_use]
+pub(crate) fn prompt_key(mapper: &Mapper<'_>) -> Option<String> {
+    mapper.string(&["hyperion.prompt.key"])
+}
+
+/// The prompt version a call used. Invalid values are ignored, never an ingest error: a typo in an
+/// attribute must not drop the span that carries the trace.
+#[must_use]
+pub(crate) fn prompt_version(mapper: &Mapper<'_>) -> Option<i32> {
+    positive_version(mapper, "hyperion.prompt.version")
 }
 
 /// The eval run that produced the trace. An invalid uuid is ignored, because the column would
@@ -628,6 +648,38 @@ mod tests {
     fn an_invalid_run_id_is_ignored() {
         let span = with(&[("hyperion.run.id", json!("not-a-uuid"))]);
         assert_eq!(read(&span, run_id), None);
+    }
+
+    #[test]
+    fn prompt_key_and_version_come_from_hyperion_keys() {
+        let span = with(&[
+            ("hyperion.prompt.key", json!("support-reply")),
+            ("hyperion.prompt.version", json!(3)),
+        ]);
+        assert_eq!(read(&span, prompt_key).as_deref(), Some("support-reply"));
+        assert_eq!(read(&span, prompt_version), Some(3));
+        assert_eq!(read(&empty(), prompt_key), None);
+        assert_eq!(read(&empty(), prompt_version), None);
+    }
+
+    #[test]
+    fn a_prompt_version_sent_as_a_string_is_read() {
+        let span = with(&[("hyperion.prompt.version", json!(" 12 "))]);
+        assert_eq!(read(&span, prompt_version), Some(12));
+    }
+
+    #[test]
+    fn a_prompt_version_that_is_not_positive_is_ignored() {
+        for absent in [
+            json!(0),
+            json!(-1),
+            json!(2.5),
+            json!("latest"),
+            json!(true),
+        ] {
+            let span = with(&[("hyperion.prompt.version", absent.clone())]);
+            assert_eq!(read(&span, prompt_version), None, "{absent}");
+        }
     }
 
     #[test]

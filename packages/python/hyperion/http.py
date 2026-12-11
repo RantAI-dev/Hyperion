@@ -6,6 +6,7 @@ import json
 import random
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any, TypeVar
@@ -19,6 +20,15 @@ T = TypeVar("T")
 RETRYABLE = frozenset({429, 502, 503, 504})
 MAX_BACKOFF_MS = 20_000
 USER_AGENT = f"hyperion-sdk-python/{__version__}"
+
+
+@dataclass
+class HttpResponse:
+    """One response with the pieces a conditional request needs."""
+
+    status: int
+    etag: str | None
+    body: Any
 
 
 class HyperionError(Exception):
@@ -156,7 +166,32 @@ class Http:
         text: str | None = None,
         content_type: str | None = None,
         idempotency_key: str | None = None,
+        extra_headers: dict[str, str] | None = None,
     ) -> Any:
+        return self.send(
+            method,
+            path,
+            query=query,
+            body=body,
+            text=text,
+            content_type=content_type,
+            idempotency_key=idempotency_key,
+            extra_headers=extra_headers,
+        ).body
+
+    def send(
+        self,
+        method: str,
+        path: str,
+        *,
+        query: dict[str, Any] | None = None,
+        body: Any | None = None,
+        text: str | None = None,
+        content_type: str | None = None,
+        idempotency_key: str | None = None,
+        extra_headers: dict[str, str] | None = None,
+    ) -> HttpResponse:
+        """The request with its status and `ETag`; a `304` is a result, not an error."""
         url = _build_url(self.base_url, path, query)
         body_bytes, ctype = _prepare_body(body, text, content_type)
         headers: dict[str, str] = {
@@ -168,6 +203,8 @@ class Http:
             headers["Content-Type"] = ctype
         if idempotency_key:
             headers["Idempotency-Key"] = idempotency_key
+        if extra_headers:
+            headers.update(extra_headers)
         can_retry = method.upper() == "GET" or bool(idempotency_key)
         max_retries = self.max_retries if can_retry else 0
         for attempt in range(max_retries + 1):
@@ -197,14 +234,17 @@ class Http:
             if response.status_code in RETRYABLE and attempt < max_retries:
                 time.sleep(retry_delay_ms(attempt, response.headers.get("Retry-After")) / 1000)
                 continue
+            etag = response.headers.get("ETag")
+            if response.status_code == 304:
+                return HttpResponse(304, etag, None)
             if response.status_code >= 400:
                 raise _parse_error_response(response)
             if response.status_code == 204:
-                return None
+                return HttpResponse(204, etag, None)
             ctype_header = response.headers.get("Content-Type", "")
             if "json" in ctype_header:
-                return response.json()
-            return response.text
+                return HttpResponse(response.status_code, etag, response.json())
+            return HttpResponse(response.status_code, etag, response.text)
         # unreachable
         raise HyperionError(0, "unavailable", "Could not reach the Hyperion server.", None)
 
@@ -243,7 +283,34 @@ class AsyncHttp:
         text: str | None = None,
         content_type: str | None = None,
         idempotency_key: str | None = None,
+        extra_headers: dict[str, str] | None = None,
     ) -> Any:
+        return (
+            await self.send(
+                method,
+                path,
+                query=query,
+                body=body,
+                text=text,
+                content_type=content_type,
+                idempotency_key=idempotency_key,
+                extra_headers=extra_headers,
+            )
+        ).body
+
+    async def send(
+        self,
+        method: str,
+        path: str,
+        *,
+        query: dict[str, Any] | None = None,
+        body: Any | None = None,
+        text: str | None = None,
+        content_type: str | None = None,
+        idempotency_key: str | None = None,
+        extra_headers: dict[str, str] | None = None,
+    ) -> HttpResponse:
+        """The request with its status and `ETag`; a `304` is a result, not an error."""
         import asyncio
 
         url = _build_url(self.base_url, path, query)
@@ -257,6 +324,8 @@ class AsyncHttp:
             headers["Content-Type"] = ctype
         if idempotency_key:
             headers["Idempotency-Key"] = idempotency_key
+        if extra_headers:
+            headers.update(extra_headers)
         can_retry = method.upper() == "GET" or bool(idempotency_key)
         max_retries = self.max_retries if can_retry else 0
         for attempt in range(max_retries + 1):
@@ -288,14 +357,17 @@ class AsyncHttp:
                     retry_delay_ms(attempt, response.headers.get("Retry-After")) / 1000
                 )
                 continue
+            etag = response.headers.get("ETag")
+            if response.status_code == 304:
+                return HttpResponse(304, etag, None)
             if response.status_code >= 400:
                 raise _parse_error_response(response)
             if response.status_code == 204:
-                return None
+                return HttpResponse(204, etag, None)
             ctype_header = response.headers.get("Content-Type", "")
             if "json" in ctype_header:
-                return response.json()
-            return response.text
+                return HttpResponse(response.status_code, etag, response.json())
+            return HttpResponse(response.status_code, etag, response.text)
         raise HyperionError(0, "unavailable", "Could not reach the Hyperion server.", None)
 
 

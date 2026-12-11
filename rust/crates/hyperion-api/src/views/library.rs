@@ -5,7 +5,7 @@ use chrono::{DateTime, Utc};
 use hyperion_core::JudgeConfig;
 use hyperion_db::models::library::{
     AnnotationItemDetail, AnnotationLabel, AnnotationQueue, CalibrationItem, Dataset, DatasetItem,
-    Judge, Prompt, PromptVersion,
+    Judge, Prompt, PromptLabelEvent, PromptVersion,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -119,6 +119,8 @@ pub struct PromptVersionView {
     pub id: Uuid,
     pub version: i32,
     pub template: Value,
+    /// The `{{ name }}` variables the template interpolates, as the server scanned them.
+    pub variables: Vec<String>,
     pub model: Option<String>,
     pub params: Value,
     pub note: String,
@@ -143,6 +145,7 @@ impl From<PromptVersion> for PromptVersionView {
             id: version.id,
             version: version.version,
             template: version.template,
+            variables: version.variables,
             model,
             params,
             note: version.commit_message,
@@ -157,6 +160,45 @@ pub struct PromptDetailView {
     #[serde(flatten)]
     pub prompt: PromptView,
     pub versions: Vec<PromptVersionView>,
+}
+
+/// Who moved a label, as the history reads it back.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptLabelActorView {
+    /// `user` or `api_key`.
+    pub kind: String,
+    pub id: Uuid,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptLabelEventView {
+    pub label: String,
+    /// The version the label began pointing at; `null` for a deletion.
+    pub version: Option<i32>,
+    /// The version it pointed at before this move; `null` when the label was new.
+    pub previous_version: Option<i32>,
+    pub actor: PromptLabelActorView,
+    #[serde(serialize_with = "hyperion_db::time::serialize")]
+    pub created_at: DateTime<Utc>,
+}
+
+impl From<PromptLabelEvent> for PromptLabelEventView {
+    fn from(event: PromptLabelEvent) -> Self {
+        Self {
+            label: event.label,
+            version: event.version,
+            previous_version: event.previous_version,
+            actor: PromptLabelActorView {
+                kind: event.actor_kind,
+                id: event.actor_id,
+                name: event.actor_name,
+            },
+            created_at: event.created_at,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]

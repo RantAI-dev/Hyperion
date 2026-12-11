@@ -79,6 +79,10 @@ pub struct SpanView {
     pub operation: Option<String>,
     pub model: Option<String>,
     pub provider: Option<String>,
+    /// The prompt this span used, when the app set `hyperion.prompt.key` on it.
+    pub prompt_key: Option<String>,
+    /// The prompt version this span used, when the app set `hyperion.prompt.version` on it.
+    pub prompt_version: Option<i32>,
     pub status: String,
     pub status_message: Option<String>,
     pub input: Option<String>,
@@ -106,6 +110,8 @@ impl From<Span> for SpanView {
             operation: span.operation,
             model: span.model,
             provider: span.provider,
+            prompt_key: span.prompt_key,
+            prompt_version: span.prompt_version,
             status: span.status,
             status_message: span.status_message,
             input: span.input,

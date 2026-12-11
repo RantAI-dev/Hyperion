@@ -1,4 +1,5 @@
 import { Http, type HttpOptions, HyperionError, sleep } from "./http";
+import { Prompts } from "./prompts";
 import type {
   ComparisonReport,
   Feedback,
@@ -23,6 +24,8 @@ export interface HyperionOptions
   baseUrl?: string;
   /** Project id for project routes. Defaults to `HYPERION_PROJECT`. */
   project?: string;
+  /** Current time in milliseconds; inject a fixed clock to test the prompt cache. */
+  now?: () => number;
 }
 
 export interface PublishVersion {
@@ -51,6 +54,8 @@ const env = (name: string): string | undefined =>
 export class Hyperion {
   private readonly http: Http;
   private readonly projectId: string | undefined;
+  /** Fetches a prompt by label or version, with a cache and a fallback. */
+  readonly prompts: Prompts;
 
   constructor(options: HyperionOptions = {}) {
     const baseUrl = options.baseUrl ?? env("HYPERION_URL");
@@ -65,6 +70,12 @@ export class Hyperion {
     if (options.timeoutMs !== undefined) http.timeoutMs = options.timeoutMs;
     this.http = new Http(http);
     this.projectId = options.project ?? env("HYPERION_PROJECT");
+    this.prompts = new Prompts(
+      this.http,
+      (path) => this.project(path),
+      options.now ?? (() => Date.now()),
+      () => this.projectId ?? "",
+    );
   }
 
   private project(path: string): string {
