@@ -17,6 +17,8 @@ export function assertionProblem(a: Assertion): string | null {
     case "tool":
     case "toolArgs":
       return typeof a.name === "string" && a.name.trim() ? null : `${kind.label}: name the tool.`;
+    case "toolPattern":
+      return patternProblem(a.pattern, kind.label);
     case "max":
       return typeof a.max === "number" && a.max >= 0 ? null : `${kind.label}: enter a limit.`;
     case "http":
@@ -52,4 +54,15 @@ function httpProblem(a: Assertion, label: string): string | null {
     return `${label}: a header name has a space or a character headers cannot carry.`;
   }
   return null;
+}
+
+/** The server compiles the pattern as a Rust regex; one JavaScript cannot parse is wrong in both. */
+function patternProblem(pattern: unknown, label: string): string | null {
+  if (typeof pattern !== "string" || !pattern.trim()) return `${label}: enter a pattern.`;
+  try {
+    new RegExp(pattern);
+    return null;
+  } catch {
+    return `${label}: the pattern does not parse.`;
+  }
 }

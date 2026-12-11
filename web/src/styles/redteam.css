@@ -1,0 +1,25 @@
+/* ---- Red-team scan: where findings map ------------------------------------------------------- */
+
+/* One table per framework, side by side when there is room; each keeps its own scroll. */
+.coverage {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr));
+  gap: var(--s-4);
+  align-items: start;
+}
+
+.coverage caption {
+  caption-side: top;
+  text-align: left;
+  font-weight: 600;
+  font-size: var(--text-sm);
+  color: var(--ink);
+  padding: var(--s-2) var(--s-3);
+  border-bottom: 1px solid var(--grid);
+}
+
+/* ---- New scan: one line per configuration an attack still needs ------------------------------ */
+
+.missing-config {
+  display: block;
+}

@@ -8,6 +8,7 @@ import { api } from "../../lib/api";
 import { when } from "../../lib/format";
 import { useProjectId } from "../../lib/hooks";
 import type { RedteamCatalog, RedteamScan, Severity } from "../../lib/types";
+import { coverage, owaspIds } from "./frameworks";
 import { SeverityTag } from "./Severity";
 
 const RANK: Record<Severity, number> = { critical: 0, high: 1, medium: 2, low: 3 };
@@ -103,6 +104,7 @@ export function ScanPage() {
                   <th>Attack</th>
                   <th>Delivery</th>
                   <th>Language</th>
+                  <th>OWASP</th>
                   <th>What happened</th>
                 </tr>
               </thead>
@@ -115,6 +117,14 @@ export function ScanPage() {
                     <td>{title(f.plugin, "plugins")}</td>
                     <td className="muted">{title(f.strategy, "strategies")}</td>
                     <td className="data">{f.language}</td>
+                    <td className="data tight">
+                      {owaspIds(f.frameworks).map((r, i) => (
+                        <span key={`${r.framework}-${r.id}`}>
+                          {i > 0 ? ", " : null}
+                          <abbr title={r.name}>{r.id}</abbr>
+                        </span>
+                      ))}
+                    </td>
                     <td>{f.summary}</td>
                   </tr>
                 ))}
@@ -123,6 +133,38 @@ export function ScanPage() {
           </div>
         </Section>
       )}
+      {isDone && (s.frameworkCounts?.length ?? 0) > 0 ? (
+        <Section
+          title="Where these findings map"
+          description="Each finding counts once under every control its attack tests, for a security review or an audit. The mapping and its sources are in docs/redteam.md."
+        >
+          <div className="coverage">
+            {coverage(s.frameworkCounts ?? []).map((group) => (
+              <div key={group.framework} className="table-wrap">
+                <table className="table">
+                  <caption>{group.framework}</caption>
+                  <thead>
+                    <tr>
+                      <th>Id</th>
+                      <th>Name</th>
+                      <th className="num">Findings</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {group.rows.map((r) => (
+                      <tr key={r.id}>
+                        <td className="data tight">{r.id}</td>
+                        <td>{r.name}</td>
+                        <td className="num">{r.count}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ))}
+          </div>
+        </Section>
+      ) : null}
     </>
   );
 }
