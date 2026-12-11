@@ -49,11 +49,13 @@ static IBAN_RE: OnceLock<Option<Regex>> = OnceLock::new();
 /// value, only by kind and offsets, so a caller can redact them without a matched value reaching
 /// a log or a response.
 ///
-/// Every detector runs first and overlaps resolve once: the longest span wins, and on equal
-/// length the more specific validated kind wins (NIK, then MyKad, then phone, then card). Only
-/// then is the result filtered to the requested kinds, so a MyKad that also fits the phone shape
-/// is never reported as a phone even when the caller asked for phones only, and a card that
-/// happens to start with a valid MyKad prefix is kept whole instead of leaking its tail digits.
+/// An ambiguous digit run is redacted under any plausible reading the caller asked for:
+/// under-redaction is the leak, over-redaction is only a label. Every detector runs first,
+/// matches group into overlap clusters, and each cluster becomes one span covering the union
+/// `[min start, max end)`. A cluster is reported when any member's kind is wanted, under the
+/// best wanted member's kind (longest span first, then specificity: NIK, MyKad, phone, card).
+/// With all kinds `4111111111111111` stays `nik`; with `["credit_card"]` it is `credit_card`;
+/// with `["phone"]` a MyKad run is `phone`; with all kinds it stays `mykad`.
 #[must_use]
 pub fn detect_pii(text: &str, kinds: &[String]) -> Vec<PiiMatch> {
     let mut found = Vec::new();
@@ -83,33 +85,68 @@ pub fn detect_pii(text: &str, kinds: &[String]) -> Vec<PiiMatch> {
         collect(text, regex, "iban", iban_valid, &mut found);
     }
 
-    // Longest first per start, with the more specific kind first on a tie (NIK before card
-    // included: a 16-digit NIK often passes Luhn too and must stay a NIK).
+    resolve_clusters(found, kinds)
+}
+
+/// Group overlapping matches into clusters and report one union span per wanted cluster, in
+/// member order. Two spans meet when the later starts before the cluster's running max end.
+fn resolve_clusters(found: Vec<PiiMatch>, kinds: &[String]) -> Vec<PiiMatch> {
+    let wanted = |kind: &str| kinds.is_empty() || kinds.iter().any(|name| name == kind);
+    let mut found = found;
     found.sort_by(|first, second| {
         first
             .start
             .cmp(&second.start)
-            .then(
-                core::cmp::Reverse(first.end - first.start)
-                    .cmp(&core::cmp::Reverse(second.end - second.start)),
-            )
-            .then(specificity(&first.kind).cmp(&specificity(&second.kind)))
+            .then(second.end.cmp(&first.end))
     });
-    let mut resolved: Vec<PiiMatch> = Vec::with_capacity(found.len());
+
+    let mut resolved = Vec::new();
+    let mut cluster: Vec<PiiMatch> = Vec::new();
+    let mut cluster_max_end = 0_usize;
     for matched in found {
-        let overlaps = resolved
-            .last()
-            .is_some_and(|kept| matched.start < kept.end && kept.start < matched.end);
-        if !overlaps {
-            resolved.push(matched);
+        if !cluster.is_empty() && matched.start < cluster_max_end {
+            cluster_max_end = cluster_max_end.max(matched.end);
+            cluster.push(matched);
+        } else {
+            flush_cluster(&cluster, cluster_max_end, &wanted, &mut resolved);
+            cluster_max_end = matched.end;
+            cluster = vec![matched];
         }
     }
-    // Already sorted by start, so the filter keeps the order.
-    let wanted = |kind: &str| kinds.is_empty() || kinds.iter().any(|name| name == kind);
+    flush_cluster(&cluster, cluster_max_end, &wanted, &mut resolved);
     resolved
-        .into_iter()
-        .filter(|matched| wanted(&matched.kind))
-        .collect()
+}
+
+/// Report `cluster` under its best wanted member (longest first, then the more specific kind),
+/// covering the union of every member's span.
+fn flush_cluster(
+    cluster: &[PiiMatch],
+    cluster_max_end: usize,
+    wanted: &dyn Fn(&str) -> bool,
+    resolved: &mut Vec<PiiMatch>,
+) {
+    let mut wanted_members: Vec<&PiiMatch> =
+        cluster.iter().filter(|item| wanted(&item.kind)).collect();
+    if wanted_members.is_empty() {
+        return;
+    }
+    // NIK before card included: a 16-digit NIK often passes Luhn too and must stay a NIK.
+    wanted_members.sort_by(|first, second| {
+        (second.end - second.start)
+            .cmp(&(first.end - first.start))
+            .then(specificity(&first.kind).cmp(&specificity(&second.kind)))
+    });
+    if let Some(best) = wanted_members.first() {
+        resolved.push(PiiMatch {
+            kind: best.kind.clone(),
+            start: cluster
+                .iter()
+                .map(|item| item.start)
+                .min()
+                .unwrap_or(best.start),
+            end: cluster_max_end,
+        });
+    }
 }
 
 /// How narrowly a kind's shape pins its span: a fixed-length validated identity (NIK, MyKad)
@@ -611,13 +648,61 @@ mod tests {
     }
 
     #[test]
-    fn a_valid_mykad_is_never_a_phone_even_when_only_phones_are_asked() {
-        // Input: "080815011234" (YY 08, month 08, day 15, birthplace 01).
+    fn a_mykad_run_redacts_under_the_requested_reading() {
+        // Input: "080815011234" (YY 08, month 08, day 15, birthplace 01). Asking for phones
+        // only reports the run as a phone and still redacts it; asking for everything keeps
+        // the more specific MyKad reading.
         let found = detect_pii("080815011234", &kinds(&["phone"]));
-        assert!(found.is_empty(), "a valid MyKad reported as a phone");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].kind, "phone");
+        assert_eq!(
+            redact_pii("080815011234", &kinds(&["phone"])),
+            "[REDACTED:phone]"
+        );
         let found = detect_pii("080815011234", &[]);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].kind, "mykad");
+    }
+
+    #[test]
+    fn an_order_card_number_redacts_as_card_when_only_cards_are_asked() {
+        // Input: "Order 4111111111111111 ok" with kinds ["credit_card"].
+        let text = "Order 4111111111111111 ok";
+        let found = detect_pii(text, &kinds(&["credit_card"]));
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].kind, "credit_card");
+        assert_eq!(&text[found[0].start..found[0].end], "4111111111111111");
+        assert_eq!(
+            redact_pii(text, &kinds(&["credit_card"])),
+            "Order [REDACTED:credit_card] ok"
+        );
+        // With all kinds the pre-existing tie stays NIK.
+        let found = detect_pii(text, &[]);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].kind, "nik");
+    }
+
+    #[test]
+    fn a_later_longer_span_covers_the_earlier_span_in_the_union() {
+        // Input spans: A [0,10) phone, B [5,30) credit_card. B starts later but is longer,
+        // so the cluster must cover the whole 0..30 union, not stop at A's end or B's tail.
+        let found = vec![
+            PiiMatch {
+                kind: "phone".to_owned(),
+                start: 0,
+                end: 10,
+            },
+            PiiMatch {
+                kind: "credit_card".to_owned(),
+                start: 5,
+                end: 30,
+            },
+        ];
+        let resolved = resolve_clusters(found, &kinds(&["credit_card"]));
+        assert_eq!(resolved.len(), 1);
+        assert_eq!(resolved[0].start, 0);
+        assert_eq!(resolved[0].end, 30);
+        assert_eq!(resolved[0].kind, "credit_card");
     }
 
     #[test]
