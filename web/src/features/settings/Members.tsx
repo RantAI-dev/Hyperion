@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { ErrorCallout, SkeletonRows } from "../../components/Feedback";
 import { Field } from "../../components/Field";
+import { Mark } from "../../components/Mark";
 import { Section } from "../../components/Page";
 import { useToast } from "../../components/Toast";
 import { ApiError, api } from "../../lib/api";
@@ -82,14 +83,24 @@ export function Members({
               </thead>
               <tbody>
                 {members.data.data.map((m) => (
-                  <tr key={m.userId}>
+                  <tr key={m.userId} data-muted={m.isSuspended || undefined}>
                     <td>
                       {m.name}
                       {m.userId === myUserId ? <span className="faint"> (you)</span> : null}
+                      {m.isSuspended ? (
+                        <span className="member-state">
+                          <Mark tone="idle">Suspended by your identity provider</Mark>
+                        </span>
+                      ) : null}
                     </td>
                     <td className="data">{m.email}</td>
                     <td>
-                      {canManage ? (
+                      {m.isRoleFromGroups ? (
+                        <span className="member-role">
+                          {ROLES.find(([id]) => id === m.role)?.[1]}
+                          <span className="field-hint">From identity provider groups</span>
+                        </span>
+                      ) : canManage ? (
                         <select
                           className="select select-sm"
                           aria-label={`Role of ${m.name}`}

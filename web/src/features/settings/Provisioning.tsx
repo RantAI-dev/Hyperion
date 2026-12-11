@@ -1,14 +1,22 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type InfiniteData, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { CopyValue } from "../../components/CopyValue";
 import { ErrorCallout, SkeletonRows } from "../../components/Feedback";
 import { Field } from "../../components/Field";
+import { LoadMore } from "../../components/LoadMore";
 import { OneTimeSecret } from "../../components/OneTimeSecret";
 import { Section } from "../../components/Page";
 import { useToast } from "../../components/Toast";
 import { ApiError, api } from "../../lib/api";
 import { ago } from "../../lib/format";
-import type { ScimGroupMapping, ScimGroupRole, ScimToken, ScimTokenCreated } from "../../lib/types";
+import { usePaged } from "../../lib/hooks";
+import type {
+  Page,
+  ScimGroupMapping,
+  ScimGroupRole,
+  ScimToken,
+  ScimTokenCreated,
+} from "../../lib/types";
 import { ROLE_CHOICES, roleSavedText } from "./scimRoles";
 
 /** SCIM: the identity provider adds, removes and re-roles people without anyone touching Hyperion. */
@@ -45,7 +53,7 @@ function Tokens({ orgId, baseUrl }: { orgId: string; baseUrl: string }) {
   const key = ["scim-tokens", orgId];
   const [name, setName] = useState("");
   const [created, setCreated] = useState<ScimTokenCreated | null>(null);
-  const tokens = useQuery({ queryKey: key, queryFn: () => api.get<{ data: ScimToken[] }>(path) });
+  const tokens = usePaged<ScimToken>(key, path);
   const create = useMutation({
     mutationFn: () => api.post<ScimTokenCreated>(path, { name: name.trim() }),
     onSuccess: (result) => {
@@ -62,7 +70,7 @@ function Tokens({ orgId, baseUrl }: { orgId: string; baseUrl: string }) {
     },
   });
   const err = create.error instanceof ApiError ? create.error : null;
-  const active = (tokens.data?.data ?? []).filter((t) => !t.revokedAt);
+  const active = tokens.rows.filter((t) => !t.revokedAt);
   return (
     <div className="scim-block">
       <h3 className="form-title">Tokens</h3>
@@ -112,6 +120,11 @@ function Tokens({ orgId, baseUrl }: { orgId: string; baseUrl: string }) {
               ))}
             </tbody>
           </table>
+          <LoadMore
+            hasNext={tokens.hasNextPage}
+            isLoading={tokens.isFetchingNextPage}
+            onClick={() => tokens.fetchNextPage()}
+          />
         </div>
       )}
       {revoke.error ? <ErrorCallout error={revoke.error} /> : null}
@@ -171,16 +184,21 @@ function GroupRoles({ orgId }: { orgId: string }) {
   const client = useQueryClient();
   const toast = useToast();
   const key = ["scim-groups", orgId];
-  const groups = useQuery({
-    queryKey: key,
-    queryFn: () => api.get<{ data: ScimGroupMapping[] }>(`/v1/orgs/${orgId}/scim/groups`),
-  });
+  const groups = usePaged<ScimGroupMapping>(key, `/v1/orgs/${orgId}/scim/groups`);
   const setRole = useMutation({
     mutationFn: ({ id, role }: { id: string; role: ScimGroupRole | null }) =>
       api.put<ScimGroupMapping>(`/v1/orgs/${orgId}/scim/groups/${id}`, { role }),
     onSuccess: (saved) => {
-      client.setQueryData<{ data: ScimGroupMapping[] }>(key, (old) =>
-        old ? { ...old, data: old.data.map((g) => (g.id === saved.id ? saved : g)) } : old,
+      client.setQueriesData<InfiniteData<Page<ScimGroupMapping>>>({ queryKey: key }, (old) =>
+        old
+          ? {
+              ...old,
+              pages: old.pages.map((page) => ({
+                ...page,
+                data: page.data.map((g) => (g.id === saved.id ? saved : g)),
+              })),
+            }
+          : old,
       );
       toast(roleSavedText(saved.displayName, saved.role));
     },
@@ -190,14 +208,15 @@ function GroupRoles({ orgId }: { orgId: string }) {
       <h3 className="form-title">Groups and roles</h3>
       <p className="field-hint scim-rule">
         Someone in a group with a role gets the highest role among their groups, and only your
-        identity provider changes it. Everyone else keeps the role they have. Owners never change.
-        Admins manage the organisation, members make changes, viewers only read.
+        identity provider changes it. Everyone else starts with the default role set under single
+        sign-on, or as a member, and keeps whatever role you give them. Owners never change. Admins
+        manage the organisation, members make changes, viewers only read.
       </p>
       {groups.isPending ? (
         <SkeletonRows rows={3} />
       ) : groups.isError ? (
         <ErrorCallout error={groups.error} retry={() => groups.refetch()} />
-      ) : groups.data.data.length === 0 ? (
+      ) : groups.rows.length === 0 ? (
         <p className="faint">
           No groups yet. They appear here once your provider pushes them: in Okta, under Push
           Groups; in Entra ID, by assigning groups to the app.
@@ -213,7 +232,7 @@ function GroupRoles({ orgId }: { orgId: string }) {
               </tr>
             </thead>
             <tbody>
-              {groups.data.data.map((g) => (
+              {groups.rows.map((g) => (
                 <tr key={g.id}>
                   <td>{g.displayName}</td>
                   <td className="num">{g.memberCount}</td>
@@ -241,6 +260,11 @@ function GroupRoles({ orgId }: { orgId: string }) {
               ))}
             </tbody>
           </table>
+          <LoadMore
+            hasNext={groups.hasNextPage}
+            isLoading={groups.isFetchingNextPage}
+            onClick={() => groups.fetchNextPage()}
+          />
         </div>
       )}
       {setRole.error ? <ErrorCallout error={setRole.error} /> : null}

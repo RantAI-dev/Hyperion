@@ -138,3 +138,19 @@
 .scim-new-token-row .field {
   flex: 1 1 16rem;
 }
+
+/* A member the identity provider suspended or whose role its groups set: the reason sits under
+   the value, so the row reads without a legend. */
+.member-state {
+  display: block;
+  margin-top: var(--s-1);
+}
+
+.member-role {
+  display: grid;
+  gap: 2px;
+}
+
+.member-role .field-hint {
+  margin: 0;
+}
