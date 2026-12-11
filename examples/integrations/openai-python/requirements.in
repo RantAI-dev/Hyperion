@@ -1,0 +1,7 @@
+# opentelemetry-instrumentation-openai-v2 2.4b0 imports both of these but does not declare them.
+httpx==0.29.0
+openai==3.66.0
+opentelemetry-exporter-otlp-proto-http==1.46.1
+opentelemetry-instrumentation-openai-v2==2.4b0
+opentelemetry-sdk==1.46.1
+opentelemetry-util-genai==1.1b0

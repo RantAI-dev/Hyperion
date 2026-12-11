@@ -189,8 +189,17 @@ fn parsed_span(
     let tags = mapping::tags(&mapper).into_iter().map(capped).collect();
     let run_id = mapping::run_id(&mapper);
 
-    let raw_name = if span.name.is_empty() {
-        mapping::tool_name(&mapper).unwrap_or_default()
+    // A tool span is named for the tool it calls, whatever the producer called its span: an
+    // OpenInference or LlamaIndex wrapper name ("FunctionTool.acall", "get_order_status.run")
+    // hides the one thing a person filters by.
+    let tool_name = mapping::tool_name(&mapper);
+    let raw_name = if operation.as_deref() == Some("execute_tool") {
+        tool_name
+            .as_deref()
+            .filter(|name| !name.trim().is_empty())
+            .map_or_else(|| span.name.clone(), str::to_owned)
+    } else if span.name.is_empty() {
+        tool_name.unwrap_or_default()
     } else {
         span.name.clone()
     };
@@ -1098,6 +1107,18 @@ mod tests {
         span.attributes = vec![attribute("gen_ai.tool.name", string("get_weather"))];
         let batch = one(span);
         assert_eq!(batch.spans.first().unwrap().name, "get_weather");
+    }
+
+    #[test]
+    fn a_tool_span_is_named_for_the_tool_even_when_the_producer_wrapped_it() {
+        let mut span = span();
+        span.name = "FunctionTool.acall".to_owned();
+        span.attributes = vec![
+            attribute("openinference.span.kind", string("TOOL")),
+            attribute("tool.name", string("get_order_status")),
+        ];
+        let batch = one(span);
+        assert_eq!(batch.spans.first().unwrap().name, "get_order_status");
     }
 
     #[test]

@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
+use crate::text::role_name_matches;
 use crate::value::text_of;
 
 /// The two attribute maps a field may live in. A span attribute wins over a resource attribute,
@@ -87,6 +88,68 @@ impl<'a> Mapper<'a> {
             }
         }
         best.and_then(|(_, value)| text_of(value))
+    }
+
+    /// The text of the highest-numbered OpenInference message for `role`, from
+    /// `llm.input_messages.<n>.message.role` and its `.message.content` or
+    /// `.message.contents.<part>.message_content.text`.
+    ///
+    /// OpenInference sends one attribute per field rather than one document, so the message
+    /// cannot be read as JSON; the last matching role is the turn the producer just sent.
+    pub(crate) fn indexed_message(&self, prefix: &str, role: &str) -> Option<String> {
+        let mut roles: Vec<u64> = Vec::new();
+        for (key, value) in self.span {
+            let Some(rest) = key.strip_prefix(prefix) else {
+                continue;
+            };
+            let Some(index) = rest.strip_suffix(".message.role") else {
+                continue;
+            };
+            let Ok(index) = index.parse::<u64>() else {
+                continue;
+            };
+            if let Some(written) = value.as_str()
+                && role_name_matches(written, role)
+            {
+                roles.push(index);
+            }
+        }
+        roles.sort_unstable_by(|left, right| right.cmp(left));
+        roles.into_iter().find_map(|index| {
+            let content_key = format!("{prefix}{index}.message.content");
+            if let Some(text) = self.span.get(&content_key).and_then(text_of)
+                && !text.trim().is_empty()
+            {
+                return Some(text);
+            }
+            self.message_contents(prefix, index)
+        })
+    }
+
+    /// Joins every text part of `<prefix><n>.message.contents.*.message_content.text`, in part
+    /// order. A part without text (a tool call, an image) contributes nothing.
+    fn message_contents(&self, prefix: &str, index: u64) -> Option<String> {
+        let stem = format!("{prefix}{index}.message.contents.");
+        let mut parts: Vec<(u64, &Value)> = Vec::new();
+        for (key, value) in self.span {
+            let Some(rest) = key.strip_prefix(stem.as_str()) else {
+                continue;
+            };
+            let Some(part) = rest.strip_suffix(".message_content.text") else {
+                continue;
+            };
+            let Ok(part) = part.parse::<u64>() else {
+                continue;
+            };
+            parts.push((part, value));
+        }
+        parts.sort_unstable_by_key(|(part, _)| *part);
+        let texts: Vec<String> = parts
+            .into_iter()
+            .filter_map(|(_, value)| text_of(value))
+            .filter(|text| !text.trim().is_empty())
+            .collect();
+        (!texts.is_empty()).then(|| texts.join("\n"))
     }
 }
 
@@ -182,5 +245,72 @@ mod tests {
         let resource = BTreeMap::new();
         let mapper = Mapper::new(&span, &resource);
         assert_eq!(mapper.integer(&["flag"]), None);
+    }
+
+    #[test]
+    fn the_last_indexed_message_for_a_role_wins() {
+        let span = map(&[
+            ("llm.input_messages.0.message.role", json!("user")),
+            ("llm.input_messages.0.message.content", json!("first")),
+            ("llm.input_messages.1.message.role", json!("assistant")),
+            ("llm.input_messages.2.message.role", json!("user")),
+            ("llm.input_messages.2.message.content", json!("second")),
+        ]);
+        let resource = BTreeMap::new();
+        let mapper = Mapper::new(&span, &resource);
+        assert_eq!(
+            mapper
+                .indexed_message("llm.input_messages.", "user")
+                .as_deref(),
+            Some("second")
+        );
+        assert_eq!(
+            mapper.indexed_message("llm.input_messages.", "assistant"),
+            None
+        );
+    }
+
+    #[test]
+    fn indexed_message_parts_are_joined_when_there_is_no_content() {
+        let span = map(&[
+            ("llm.output_messages.0.message.role", json!("assistant")),
+            (
+                "llm.output_messages.0.message.contents.0.message_content.text",
+                json!("one"),
+            ),
+            (
+                "llm.output_messages.0.message.contents.1.message_content.text",
+                json!("two"),
+            ),
+        ]);
+        let resource = BTreeMap::new();
+        let mapper = Mapper::new(&span, &resource);
+        assert_eq!(
+            mapper
+                .indexed_message("llm.output_messages.", "assistant")
+                .as_deref(),
+            Some("one\ntwo")
+        );
+    }
+
+    #[test]
+    fn an_empty_tool_call_message_falls_back_to_the_previous_one_with_text() {
+        let span = map(&[
+            ("llm.output_messages.0.message.role", json!("assistant")),
+            ("llm.output_messages.0.message.content", json!("earlier")),
+            ("llm.output_messages.1.message.role", json!("assistant")),
+            (
+                "llm.output_messages.1.message.contents.0.message_content.type",
+                json!("tool_call"),
+            ),
+        ]);
+        let resource = BTreeMap::new();
+        let mapper = Mapper::new(&span, &resource);
+        assert_eq!(
+            mapper
+                .indexed_message("llm.output_messages.", "assistant")
+                .as_deref(),
+            Some("earlier")
+        );
     }
 }

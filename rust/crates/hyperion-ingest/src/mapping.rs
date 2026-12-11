@@ -43,17 +43,25 @@ const MAPPED_KEYS: &[&str] = &[
     "openinference.span.kind",
     "llm.model_name",
     "llm.provider",
+    "llm.system",
     "llm.token_count.prompt",
     "llm.token_count.completion",
+    "tool.name",
     "input.value",
     "output.value",
     "ai.operationId",
     "ai.model.id",
     "ai.model.provider",
     "ai.prompt",
+    "ai.prompt.messages",
     "ai.response.text",
     "ai.usage.promptTokens",
     "ai.usage.completionTokens",
+    "ai.usage.inputTokens",
+    "ai.usage.outputTokens",
+    "ai.toolCall.name",
+    "ai.toolCall.args",
+    "ai.toolCall.result",
     "session.id",
     "user.id",
     "enduser.id",
@@ -63,8 +71,14 @@ const MAPPED_KEYS: &[&str] = &[
     "deployment.environment",
 ];
 
-/// OpenLLMetry numbers its prompts and completions, so the key set is open-ended.
-const MAPPED_PREFIXES: &[&str] = &["gen_ai.prompt.", "gen_ai.completion."];
+/// OpenLLMetry numbers its prompts and completions, so the key set is open-ended. OpenInference
+/// numbers its messages the same way and sends one attribute per field.
+const MAPPED_PREFIXES: &[&str] = &[
+    "gen_ai.prompt.",
+    "gen_ai.completion.",
+    "llm.input_messages.",
+    "llm.output_messages.",
+];
 
 /// Whether a span attribute becomes a column and must not be copied into `attributes` as well.
 #[must_use]
@@ -130,13 +144,15 @@ pub(crate) fn model(mapper: &Mapper<'_>) -> Option<String> {
     ])
 }
 
-/// The provider, under its current name first.
+/// The provider, under its current name first. `llm.system` is what OpenInference and the
+/// Agents SDK set; it names the same thing as `llm.provider`.
 #[must_use]
 pub(crate) fn provider(mapper: &Mapper<'_>) -> Option<String> {
     mapper.string(&[
         "gen_ai.provider.name",
         "gen_ai.system",
         "llm.provider",
+        "llm.system",
         "ai.model.provider",
     ])
 }
@@ -149,6 +165,7 @@ pub(crate) fn tokens_input(mapper: &Mapper<'_>) -> Option<i64> {
         "gen_ai.usage.prompt_tokens",
         "llm.token_count.prompt",
         "ai.usage.promptTokens",
+        "ai.usage.inputTokens",
     ])
 }
 
@@ -160,6 +177,7 @@ pub(crate) fn tokens_output(mapper: &Mapper<'_>) -> Option<i64> {
         "gen_ai.usage.completion_tokens",
         "llm.token_count.completion",
         "ai.usage.completionTokens",
+        "ai.usage.outputTokens",
     ])
 }
 
@@ -174,6 +192,11 @@ pub(crate) fn input(mapper: &Mapper<'_>, events: &[Event]) -> Option<String> {
     {
         return Some(text);
     }
+    // OpenInference has no single messages document; its last user message wins, as with the
+    // GenAI convention above.
+    if let Some(text) = mapper.indexed_message("llm.input_messages.", "user") {
+        return Some(text);
+    }
     if let Some(text) = user_event_text(events) {
         return Some(text);
     }
@@ -183,12 +206,17 @@ pub(crate) fn input(mapper: &Mapper<'_>, events: &[Event]) -> Option<String> {
     if let Some(text) = mapper.text(&["input.value"]) {
         return Some(text);
     }
+    if let Some(messages) = mapper.value(&["ai.prompt.messages"])
+        && let Some(text) = message_text(messages, "user")
+    {
+        return Some(text);
+    }
     if let Some(prompt) = mapper.value(&["ai.prompt"])
         && let Some(text) = message_text(prompt, "user")
     {
         return Some(text);
     }
-    mapper.text(&["gen_ai.tool.call.arguments"])
+    mapper.text(&["gen_ai.tool.call.arguments", "ai.toolCall.args"])
 }
 
 /// The completion, or a tool's result when the span is a tool call.
@@ -200,6 +228,9 @@ pub(crate) fn output(mapper: &Mapper<'_>, events: &[Event]) -> Option<String> {
     if let Some(messages) = mapper.value(&["gen_ai.output.messages"])
         && let Some(text) = message_text(messages, "assistant")
     {
+        return Some(text);
+    }
+    if let Some(text) = mapper.indexed_message("llm.output_messages.", "assistant") {
         return Some(text);
     }
     if let Some(text) = choice_event_text(events) {
@@ -214,13 +245,27 @@ pub(crate) fn output(mapper: &Mapper<'_>, events: &[Event]) -> Option<String> {
     if let Some(text) = mapper.text(&["ai.response.text"]) {
         return Some(text);
     }
-    mapper.text(&["gen_ai.tool.call.result"])
+    if let Some(text) = mapper.string(&["gen_ai.tool.call.result"]) {
+        return Some(text);
+    }
+    // The AI SDK stores a tool's result as `JSON.stringify(result)`, so a string arrives with its
+    // quotes; the column wants the text a person reads.
+    mapper
+        .string(&["ai.toolCall.result"])
+        .map(unquote_json_string)
+}
+
+fn unquote_json_string(text: String) -> String {
+    serde_json::from_str::<Value>(&text)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .unwrap_or(text)
 }
 
 /// The tool a span calls, used as its name when the producer left the span name empty.
 #[must_use]
 pub(crate) fn tool_name(mapper: &Mapper<'_>) -> Option<String> {
-    mapper.string(&["gen_ai.tool.name"])
+    mapper.string(&["gen_ai.tool.name", "tool.name", "ai.toolCall.name"])
 }
 
 /// The conversation the span belongs to.
@@ -444,11 +489,18 @@ mod tests {
         for (input_key, output_key) in [
             ("llm.token_count.prompt", "llm.token_count.completion"),
             ("ai.usage.promptTokens", "ai.usage.completionTokens"),
+            ("ai.usage.inputTokens", "ai.usage.outputTokens"),
         ] {
             let span = with(&[(input_key, json!(5)), (output_key, json!(6))]);
             assert_eq!(read(&span, tokens_input), Some(5), "{input_key}");
             assert_eq!(read(&span, tokens_output), Some(6), "{output_key}");
         }
+    }
+
+    #[test]
+    fn provider_reads_llm_system_from_openinference() {
+        let span = with(&[("llm.system", json!("openai"))]);
+        assert_eq!(read(&span, provider).as_deref(), Some("openai"));
     }
 
     #[test]
@@ -502,6 +554,59 @@ mod tests {
         let span = with(&[("input.value", json!("in")), ("output.value", json!("out"))]);
         assert_eq!(read(&span, |m| input(m, &[])).as_deref(), Some("in"));
         assert_eq!(read(&span, |m| output(m, &[])).as_deref(), Some("out"));
+    }
+
+    #[test]
+    fn openinference_indexed_messages_beat_the_span_value() {
+        let span = with(&[
+            ("input.value", json!(r#"{"not":"read"}"#)),
+            ("llm.input_messages.0.message.role", json!("user")),
+            (
+                "llm.input_messages.0.message.content",
+                json!("the question"),
+            ),
+            ("llm.output_messages.0.message.role", json!("assistant")),
+            ("llm.output_messages.0.message.content", json!("the answer")),
+        ]);
+        assert_eq!(
+            read(&span, |m| input(m, &[])).as_deref(),
+            Some("the question")
+        );
+        assert_eq!(
+            read(&span, |m| output(m, &[])).as_deref(),
+            Some("the answer")
+        );
+    }
+
+    #[test]
+    fn vercel_prompt_messages_and_tool_call_keys_are_read() {
+        let span = with(&[(
+            "ai.prompt.messages",
+            json!([{"role": "user", "content": [{"type": "text", "text": "ask"}]}]),
+        )]);
+        assert_eq!(read(&span, |m| input(m, &[])).as_deref(), Some("ask"));
+
+        let tool = with(&[
+            ("ai.toolCall.name", json!("get_order_status")),
+            ("ai.toolCall.args", json!(r#"{"orderId":"A-1001"}"#)),
+            ("ai.toolCall.result", json!(r#""done""#)),
+        ]);
+        assert_eq!(read(&tool, tool_name).as_deref(), Some("get_order_status"));
+        assert_eq!(
+            read(&tool, |m| input(m, &[])).as_deref(),
+            Some(r#"{"orderId":"A-1001"}"#)
+        );
+        assert_eq!(
+            read(&tool, |m| output(m, &[])).as_deref(),
+            Some("done"),
+            "a JSON string result loses its quotes"
+        );
+    }
+
+    #[test]
+    fn openinference_tool_name_is_read() {
+        let span = with(&[("tool.name", json!("get_order_status"))]);
+        assert_eq!(read(&span, tool_name).as_deref(), Some("get_order_status"));
     }
 
     #[test]
@@ -657,6 +762,8 @@ mod tests {
         for key in [
             "gen_ai.operation.name",
             "gen_ai.prompt.0.content",
+            "llm.input_messages.0.message.role",
+            "llm.output_messages.0.message.content",
             "hyperion.cost_micro_usd",
             "deployment.environment",
         ] {

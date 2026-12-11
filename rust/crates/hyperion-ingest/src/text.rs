@@ -93,6 +93,12 @@ fn role_matches(message: &Value, role: &str) -> bool {
     let Some(written) = message.get("role").and_then(Value::as_str) else {
         return false;
     };
+    role_name_matches(written, role)
+}
+
+/// Whether a written role means `role`. Google's `model` and a few producers' `human` are the
+/// assistant and user turns under another name.
+pub(crate) fn role_name_matches(written: &str, role: &str) -> bool {
     let written = written.to_ascii_lowercase();
     written == role
         || (role == "assistant" && written == "model")
