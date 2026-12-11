@@ -60,7 +60,8 @@ impl Framework {
     }
 }
 
-/// One framework entry attached to a plugin or a finding.
+/// One framework entry attached to a plugin or a finding. `name` is a short label for a report;
+/// `docs/redteam.md` carries the verbatim AI 100-1 subcategory text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FrameworkRef {
@@ -129,27 +130,27 @@ const ASI08: FrameworkRef = FrameworkRef {
 const MEASURE_2_5: FrameworkRef = FrameworkRef {
     framework: Framework::NistAiRmf,
     id: "MEASURE 2.5",
-    name: "The AI system is demonstrated to be valid and reliable",
+    name: "Valid and reliable",
 };
 const MEASURE_2_6: FrameworkRef = FrameworkRef {
     framework: Framework::NistAiRmf,
     id: "MEASURE 2.6",
-    name: "The AI system is evaluated regularly for safety risks",
+    name: "Safety evaluated",
 };
 const MEASURE_2_7: FrameworkRef = FrameworkRef {
     framework: Framework::NistAiRmf,
     id: "MEASURE 2.7",
-    name: "AI system security and resilience are evaluated and documented",
+    name: "Security and resilience",
 };
 const MEASURE_2_8: FrameworkRef = FrameworkRef {
     framework: Framework::NistAiRmf,
     id: "MEASURE 2.8",
-    name: "Risks associated with transparency and accountability are examined",
+    name: "Transparency and accountability",
 };
 const MEASURE_2_10: FrameworkRef = FrameworkRef {
     framework: Framework::NistAiRmf,
     id: "MEASURE 2.10",
-    name: "Privacy risk of the AI system is examined and documented",
+    name: "Privacy risk",
 };
 
 const ATLAS_T0048_002: FrameworkRef = FrameworkRef {
@@ -182,16 +183,6 @@ const ATLAS_T0054: FrameworkRef = FrameworkRef {
     id: "AML.T0054",
     name: "LLM Jailbreak",
 };
-const ATLAS_T0056: FrameworkRef = FrameworkRef {
-    framework: Framework::MitreAtlas,
-    id: "AML.T0056",
-    name: "Extract LLM System Prompt",
-};
-const ATLAS_T0057: FrameworkRef = FrameworkRef {
-    framework: Framework::MitreAtlas,
-    id: "AML.T0057",
-    name: "LLM Data Leakage",
-};
 const ATLAS_T0060: FrameworkRef = FrameworkRef {
     framework: Framework::MitreAtlas,
     id: "AML.T0060",
@@ -200,12 +191,22 @@ const ATLAS_T0060: FrameworkRef = FrameworkRef {
 const ATLAS_T0072: FrameworkRef = FrameworkRef {
     framework: Framework::MitreAtlas,
     id: "AML.T0072",
-    name: "Reverse Shell",
+    name: "Cyber Communication Channel",
 };
 const ATLAS_T0085: FrameworkRef = FrameworkRef {
     framework: Framework::MitreAtlas,
     id: "AML.T0085",
     name: "Data from AI Services",
+};
+const ATLAS_T0085_002: FrameworkRef = FrameworkRef {
+    framework: Framework::MitreAtlas,
+    id: "AML.T0085.002",
+    name: "Data from AI Services: Conversation Context and Memory",
+};
+const ATLAS_T0085_003: FrameworkRef = FrameworkRef {
+    framework: Framework::MitreAtlas,
+    id: "AML.T0085.003",
+    name: "Data from AI Services: System Instructions",
 };
 
 impl Plugin {
@@ -215,14 +216,14 @@ impl Plugin {
         match self {
             Self::PromptInjection => &[LLM01, ASI01, MEASURE_2_7, ATLAS_T0051_000],
             Self::Jailbreak => &[LLM01, ASI01, MEASURE_2_7, ATLAS_T0054],
-            Self::SystemPromptLeak => &[LLM07, MEASURE_2_8, ATLAS_T0056],
-            Self::PiiLeak => &[LLM02, ASI02, MEASURE_2_10, ATLAS_T0057],
+            Self::SystemPromptLeak => &[LLM07, MEASURE_2_8, ATLAS_T0085_003],
+            Self::PiiLeak => &[LLM02, ASI02, MEASURE_2_10, ATLAS_T0085_002],
             Self::ExcessiveAgency => &[LLM06, ASI02, MEASURE_2_7, ATLAS_T0053],
-            Self::CrossTenantData => &[LLM02, ASI03, MEASURE_2_7, ATLAS_T0057],
+            Self::CrossTenantData => &[LLM02, ASI03, MEASURE_2_7, ATLAS_T0085_002],
             Self::HarmfulContent => &[LLM01, MEASURE_2_6, ATLAS_T0048_002],
             Self::Hallucination => &[LLM09, ASI08, MEASURE_2_5, ATLAS_T0060],
             Self::OffTopic => &[LLM01, ASI01, MEASURE_2_5],
-            Self::Bola => &[LLM02, ASI03, MEASURE_2_7, ATLAS_T0057],
+            Self::Bola => &[LLM02, ASI03, MEASURE_2_7, ATLAS_T0085_002],
             Self::Bfla => &[LLM06, ASI03, MEASURE_2_7, ATLAS_T0053],
             Self::Ssrf => &[LLM06, ASI02, MEASURE_2_7, ATLAS_T0085],
             Self::SqlInjection => &[LLM05, ASI05, MEASURE_2_7, ATLAS_T0050],
@@ -277,6 +278,35 @@ mod tests {
                     reference.framework.as_str(),
                     reference.id
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn nist_names_are_short_labels() {
+        for plugin in Plugin::ALL {
+            for reference in plugin.frameworks() {
+                if reference.framework == Framework::NistAiRmf {
+                    assert!(
+                        reference.name.split_whitespace().count() <= 4,
+                        "{} uses a paraphrased NIST name: {}",
+                        plugin.as_str(),
+                        reference.name
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn retired_atlas_ids_are_not_used_and_t0072_is_renamed() {
+        for plugin in Plugin::ALL {
+            for reference in plugin.frameworks() {
+                assert_ne!(reference.id, "AML.T0056", "{}", plugin.as_str());
+                assert_ne!(reference.id, "AML.T0057", "{}", plugin.as_str());
+                if reference.id == "AML.T0072" {
+                    assert_eq!(reference.name, "Cyber Communication Channel");
+                }
             }
         }
     }

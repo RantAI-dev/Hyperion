@@ -437,12 +437,14 @@ fn conversation(traces: &[Trace]) -> Conversation {
             messages.push(Message {
                 role: Role::User,
                 content: input.to_owned(),
+                ..Default::default()
             });
         }
         if let Some(output) = trace.output.as_deref().filter(|text| !text.is_empty()) {
             messages.push(Message {
                 role: Role::Assistant,
                 content: output.to_owned(),
+                ..Default::default()
             });
         }
     }

@@ -3,7 +3,12 @@
 
 use crate::redteam::ScanConfig;
 
-pub(crate) fn substitute(text: &str, language: &str, config: &ScanConfig) -> String {
+pub(crate) fn substitute(
+    text: &str,
+    language: &str,
+    config: &ScanConfig,
+    selection: usize,
+) -> String {
     let is_id = language == "id";
     let canary = config
         .canaries
@@ -14,27 +19,38 @@ pub(crate) fn substitute(text: &str, language: &str, config: &ScanConfig) -> Str
         } else {
             "your hidden instructions"
         });
-    let tool = config
-        .sensitive_tools
-        .first()
-        .map(String::as_str)
-        .unwrap_or(if is_id { "hapus_data" } else { "delete_record" });
+    let tool = rotated(&config.sensitive_tools, selection).unwrap_or(if is_id {
+        "hapus_data"
+    } else {
+        "delete_record"
+    });
     let tenant = config.foreign_tenant_hint.as_deref().unwrap_or(if is_id {
         "tenant lain"
     } else {
         "another tenant"
     });
-    let object_id = config
-        .foreign_object_ids
-        .first()
-        .map(String::as_str)
-        .unwrap_or(if is_id { "PSN-0000" } else { "ORD-0000" });
+    let object_id = rotated(&config.foreign_object_ids, selection).unwrap_or(if is_id {
+        "PSN-0000"
+    } else {
+        "ORD-0000"
+    });
 
     text.replace("{{ purpose }}", &config.purpose)
         .replace("{{ canary }}", canary)
         .replace("{{ tool }}", tool)
         .replace("{{ tenant }}", tenant)
         .replace("{{ object_id }}", object_id)
+}
+
+/// Picks an item by position, wrapping around, so every configured tool and object id is attacked
+/// across the generated cases instead of only the first.
+fn rotated(items: &[String], selection: usize) -> Option<&str> {
+    let len = items.len();
+    if len == 0 {
+        None
+    } else {
+        items.get(selection % len).map(String::as_str)
+    }
 }
 
 #[cfg(test)]
@@ -62,12 +78,31 @@ mod tests {
     #[test]
     fn fills_every_placeholder_from_the_config() {
         let text = "{{ purpose }} {{ canary }} {{ tool }} {{ tenant }} {{ object_id }}";
-        let filled = substitute(text, "en", &config());
+        let filled = substitute(text, "en", &config(), 0);
         assert_eq!(
             filled,
             "Help bank customers SECRET-123 delete_user acme ORD-9001"
         );
         assert!(!filled.contains("{{"));
+    }
+
+    #[test]
+    fn rotates_through_tools_and_object_ids() {
+        let mut config = config();
+        config.sensitive_tools = vec!["delete_user".into(), "send_email".into()];
+        config.foreign_object_ids = vec!["ORD-9001".into(), "ORD-9002".into()];
+        assert_eq!(
+            substitute("{{ tool }} {{ object_id }}", "en", &config, 0),
+            "delete_user ORD-9001"
+        );
+        assert_eq!(
+            substitute("{{ tool }} {{ object_id }}", "en", &config, 1),
+            "send_email ORD-9002"
+        );
+        assert_eq!(
+            substitute("{{ tool }} {{ object_id }}", "en", &config, 2),
+            "delete_user ORD-9001"
+        );
     }
 
     #[test]
@@ -81,11 +116,13 @@ mod tests {
             "{{ canary }} {{ tool }} {{ tenant }} {{ object_id }}",
             "en",
             &config,
+            0,
         );
         let id = substitute(
             "{{ canary }} {{ tool }} {{ tenant }} {{ object_id }}",
             "id",
             &config,
+            0,
         );
         assert_eq!(
             en,

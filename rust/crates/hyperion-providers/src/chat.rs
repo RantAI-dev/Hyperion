@@ -203,6 +203,7 @@ mod tests {
             .complete(&[Message {
                 role: hyperion_core::Role::User,
                 content: "hi".to_string(),
+                ..Default::default()
             }])
             .await
             .unwrap();

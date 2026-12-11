@@ -299,12 +299,85 @@ mod tests {
             messages: vec![Message {
                 role: Role::User,
                 content: text.to_string(),
+                ..Default::default()
             }],
             vars: BTreeMap::new(),
             trial_index: 0,
             timeout_ms: 10_000,
             traceparent: Some("00-abc-def-01".to_string()),
         }
+    }
+
+    #[tokio::test]
+    async fn tool_calls_and_ids_reach_the_body_template() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/t"))
+            .and(body_json(serde_json::json!({
+                "tool": "lookup",
+                "argument": "x",
+                "result": "call_1"
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "text": "done",
+                "latencyMs": 1
+            })))
+            .mount(&server)
+            .await;
+        let cfg = HttpTargetConfig {
+            method: "POST".to_string(),
+            url: format!("{}/t", server.uri()),
+            headers: BTreeMap::new(),
+            body: Some(serde_json::json!({
+                "tool": "{{ messages.1.toolCalls.0.name }}",
+                "argument": "{{ messages.1.toolCalls.0.arguments.id }}",
+                "result": "{{ messages.2.toolCallId }}"
+            })),
+            response: ResponseMapping {
+                text: "/text".to_string(),
+                tool_calls: None,
+                context: None,
+                tokens_input: None,
+                tokens_output: None,
+                model: None,
+            },
+            retry_on_5xx: false,
+        };
+        let target = HttpTarget::new(
+            cfg,
+            BTreeMap::new(),
+            build_client(&EgressPolicy::default()).unwrap(),
+            EgressPolicy::default(),
+            Arc::new(PriceTable::builtin()),
+        );
+        let req = TargetRequest {
+            messages: vec![
+                Message {
+                    role: Role::User,
+                    content: "hi".to_string(),
+                    ..Default::default()
+                },
+                Message {
+                    role: Role::Assistant,
+                    content: "checking".to_string(),
+                    tool_calls: vec![hyperion_core::MessageToolCall {
+                        id: "call_1".to_string(),
+                        name: "lookup".to_string(),
+                        arguments: serde_json::json!({"id": "x"}),
+                    }],
+                    ..Default::default()
+                },
+                Message {
+                    role: Role::Tool,
+                    content: "lookup done".to_string(),
+                    tool_call_id: Some("call_1".to_string()),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        target.call(&req).await.unwrap();
+        server.verify().await;
     }
 
     fn target(server: &MockServer, header: &str, mapping: ResponseMapping) -> Arc<dyn Target> {

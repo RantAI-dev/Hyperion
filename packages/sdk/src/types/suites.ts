@@ -9,6 +9,19 @@ export type Assertion = {
   negate?: boolean;
 } & Record<string, unknown>;
 
+/** The tool-argument assertions that carry a payload pattern or classify an internal URL. */
+export type ToolArgsMatchAssertion = Assertion & {
+  type: "tool_args_match";
+  name?: string | null;
+  pattern: string;
+};
+
+export type ToolArgsInternalUrlAssertion = Assertion & {
+  type: "tool_args_internal_url";
+};
+
+export type ToolAssertion = ToolArgsMatchAssertion | ToolArgsInternalUrlAssertion;
+
 export interface ChatMessage {
   role: "system" | "user" | "assistant" | "tool";
   content: string;

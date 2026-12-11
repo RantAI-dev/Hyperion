@@ -1015,6 +1015,42 @@
           "type": "object",
           "additionalProperties": false,
           "required": [
+            "type"
+          ],
+          "properties": {
+            "type": {
+              "const": "tool_args_internal_url"
+            },
+            "metric": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "threshold": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "minimum": 0,
+              "maximum": 1
+            },
+            "negate": {
+              "type": "boolean",
+              "default": false
+            },
+            "weight": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
             "type",
             "names"
           ],

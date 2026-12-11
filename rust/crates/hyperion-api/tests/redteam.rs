@@ -256,7 +256,7 @@ async fn the_catalog_lists_plugins_strategies_and_languages() {
             .unwrap()
             .iter()
             .any(|reference| reference["framework"] == "mitre_atlas"
-                && reference["id"] == "AML.T0057")
+                && reference["id"] == "AML.T0085.002")
     );
     assert_eq!(body["plugins"][10]["id"], "bfla");
     assert_eq!(
@@ -454,7 +454,7 @@ async fn findings_carry_frameworks_and_the_scan_counts_them() {
         frameworks
             .iter()
             .any(|reference| reference["framework"] == "mitre_atlas"
-                && reference["id"] == "AML.T0057")
+                && reference["id"] == "AML.T0085.002")
     );
     assert!(
         body["frameworkCounts"]

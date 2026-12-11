@@ -34,10 +34,12 @@ pub fn build_messages(kind: &str, req: &JudgeRequest) -> Vec<Message> {
         Message {
             role: Role::System,
             content: system,
+            ..Default::default()
         },
         Message {
             role: Role::User,
             content: user_prompt(kind, req),
+            ..Default::default()
         },
     ]
 }
@@ -307,10 +309,12 @@ mod tests {
             hyperion_core::Message {
                 role: hyperion_core::Role::User,
                 content: "Hi".to_owned(),
+                ..Default::default()
             },
             hyperion_core::Message {
                 role: hyperion_core::Role::Assistant,
                 content: "Hello".to_owned(),
+                ..Default::default()
             },
         ]);
         let messages = build_messages("turn_relevancy", &request);

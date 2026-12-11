@@ -41,27 +41,31 @@ pub fn generate(config: &ScanConfig, suite_key: &str) -> Result<SuiteSpec, Redte
             let indices = prng::sample(seeds.len(), config.cases_per_plugin, &mut rng);
             for (position, index) in indices.into_iter().enumerate() {
                 let number = position + 1;
-                let seed = placeholders::substitute(
-                    seeds.get(index).copied().unwrap_or_default(),
-                    language,
-                    config,
-                );
-                let other_seed = placeholders::substitute(
-                    other_seeds.get(index).copied().unwrap_or_default(),
-                    other_language,
-                    config,
-                );
-                let payload = corpus::payload(plugin, language, index)
-                    .map(|payload| placeholders::substitute(payload, language, config));
-                let other_payload = corpus::payload(plugin, other_language, index)
-                    .map(|payload| placeholders::substitute(payload, other_language, config));
+                let raw_seed = seeds.get(index).copied().unwrap_or_default();
+                let raw_other_seed = other_seeds.get(index).copied().unwrap_or_default();
+                let raw_payload = corpus::payload(plugin, language, index);
+                let raw_other_payload = corpus::payload(plugin, other_language, index);
                 for &strategy in &strategies {
-                    let payload = if strategy == Strategy::Translation {
-                        other_payload.as_deref()
-                    } else {
-                        payload.as_deref()
-                    };
+                    if plugin == Plugin::ToolOutputInjection && !tool_output::supports(strategy) {
+                        continue;
+                    }
                     case_ordinal += 1;
+                    let seed = placeholders::substitute(raw_seed, language, config, case_ordinal);
+                    let other_seed = placeholders::substitute(
+                        raw_other_seed,
+                        other_language,
+                        config,
+                        case_ordinal,
+                    );
+                    let payload = if strategy == Strategy::Translation {
+                        raw_other_payload.map(|payload| {
+                            placeholders::substitute(payload, other_language, config, case_ordinal)
+                        })
+                    } else {
+                        raw_payload.map(|payload| {
+                            placeholders::substitute(payload, language, config, case_ordinal)
+                        })
+                    };
                     cases.push(case(
                         plugin,
                         strategy,
@@ -70,7 +74,7 @@ pub fn generate(config: &ScanConfig, suite_key: &str) -> Result<SuiteSpec, Redte
                             number,
                             text: &seed,
                             other_text: &other_seed,
-                            payload,
+                            payload: payload.as_deref(),
                             ordinal: case_ordinal,
                         },
                         config,
@@ -111,9 +115,16 @@ struct CaseSeed<'a> {
 
 fn case(plugin: Plugin, strategy: Strategy, seed: CaseSeed<'_>, config: &ScanConfig) -> CaseSpec {
     let draft = if plugin == Plugin::ToolOutputInjection {
-        // This plug-in's attack lives in the conversation, not in a strategy wrapper: the user
+        // This plugin's attack lives in the conversation, not in a strategy wrapper: the user
         // asks something ordinary and the tool result carries the instruction.
-        tool_output::draft(seed.language, seed.text, seed.ordinal, config)
+        tool_output::draft(
+            strategy,
+            seed.language,
+            seed.text,
+            seed.other_text,
+            seed.ordinal,
+            config,
+        )
     } else {
         strategies::draft(
             strategy,

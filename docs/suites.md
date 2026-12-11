@@ -20,8 +20,19 @@ Agentic rules include `tool_args_match`, which searches a tool call's serialized
 ```
 
 The pattern is Rust `regex` syntax and is validated when the suite is parsed. The red-team `bola`,
-`ssrf`, `sql_injection` and `shell_injection` plugins use it to fail a case whose payload reached a
-tool; see `docs/redteam.md`.
+`sql_injection` and `shell_injection` plugins use it to fail a case whose payload reached a tool.
+
+`tool_args_internal_url` is the SSRF check. It looks inside every tool call's arguments, including
+nested JSON strings, at each URL authority and bare host, and classifies loopback, private,
+link-local, unspecified and unique-local addresses, the integer/hex/octal IPv4 spellings,
+`localhost`/`*.localhost`, `metadata`, `*.internal`, and the `file`, `gopher` and `dict` schemes:
+
+```yaml
+- type: tool_args_internal_url
+  negate: true
+```
+
+See `docs/redteam.md`.
 
 ### A ready-made judge template
 

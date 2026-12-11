@@ -43,6 +43,20 @@ export interface RedteamFinding {
   createdAt: Instant;
 }
 
+export interface RedteamScanRequest {
+  targetId: Id;
+  plugins: string[];
+  strategies: string[];
+  languages: string[];
+  casesPerPlugin?: number;
+  purpose: string;
+  canaries?: string[];
+  sensitiveTools?: string[];
+  foreignTenantHint?: string;
+  foreignDataCanaries?: string[];
+  foreignObjectIds?: string[];
+}
+
 export interface RedteamScan {
   id: Id;
   projectId: Id;
@@ -53,7 +67,6 @@ export interface RedteamScan {
     languages: string[];
     casesPerPlugin?: number;
     purpose: string;
-    foreignObjectIds?: string[];
   };
   status: RunStatus;
   suiteId: Id | null;

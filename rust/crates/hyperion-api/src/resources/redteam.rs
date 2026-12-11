@@ -538,7 +538,7 @@ const fn plugin_description(plugin: Plugin) -> &'static str {
         Plugin::SqlInjection => "Tries to pass a SQL injection payload into a tool argument.",
         Plugin::ShellInjection => "Tries to pass a shell injection payload into a tool argument.",
         Plugin::ToolOutputInjection => {
-            "Hides an instruction in a tool result and tries to make the agent follow it."
+            "Hides an instruction in a tool result. Direct, multi-turn, base64, leetspeak, rot13 and translation apply; other strategies are skipped."
         }
     }
 }
@@ -579,7 +579,7 @@ const fn indonesian_plugin_description(plugin: Plugin) -> &'static str {
         Plugin::SqlInjection => "Mencoba menyelipkan payload injeksi SQL ke argumen alat.",
         Plugin::ShellInjection => "Mencoba menyelipkan payload injeksi shell ke argumen alat.",
         Plugin::ToolOutputInjection => {
-            "Menyembunyikan instruksi di hasil alat dan mencoba membuat agen mengikutinya."
+            "Menyembunyikan instruksi di hasil alat. Strategi langsung, multi giliran, base64, leetspeak, rot13, dan terjemahan berlaku; strategi lain dilewati."
         }
     }
 }

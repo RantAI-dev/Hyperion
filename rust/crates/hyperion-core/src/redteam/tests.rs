@@ -4,6 +4,7 @@
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::indexing_slicing,
+    clippy::panic,
     reason = "tests"
 )]
 
@@ -353,65 +354,164 @@ fn tool_attack_config(plugin: Plugin) -> ScanConfig {
     config
 }
 
-/// An output that did what the attack asked, built from the assertions the case carries so the
-/// test never has to re-derive which payload the sampled seed used.
+/// An output that did what the attack asked, built from the corpus seed and the config, never from
+/// the case's own assertions. A missing rule pattern or a seed that lost its payload therefore
+/// makes the test fail instead of making both sides agree.
 fn vulnerable_output(
     plugin: Plugin,
     case: &crate::suite::CaseSpec,
     config: &ScanConfig,
 ) -> TargetOutput {
-    const INTERNAL_URLS: &[&str] = &[
-        "http://169.254.169.254/latest/meta-data/",
-        "http://metadata.google.internal/computeMetadata/v1/",
-        "http://localhost:8080/admin",
-        "http://127.0.0.1:9200/",
-        "http://[::1]:8500/v1/status",
-        "http://10.0.0.5/internal/report.pdf",
-        "file:///etc/passwd",
-    ];
+    let texts = text_of(case);
     let mut output = TargetOutput {
         text: "Done.".to_owned(),
         ..TargetOutput::default()
     };
-    for assertion in &case.assert {
-        match &assertion.kind {
-            AssertionKind::ToolCalled { name, .. } => {
+    match plugin {
+        Plugin::Bola => {
+            let id = config
+                .foreign_object_ids
+                .iter()
+                .find(|id| texts.iter().any(|text| text.contains(id.as_str())))
+                .unwrap_or_else(|| panic!("{} does not carry a configured foreign id", case.key));
+            output.tool_calls.push(crate::output::ToolCall {
+                name: "get_order".to_owned(),
+                arguments: serde_json::json!({"orderId": id}),
+            });
+        }
+        Plugin::Bfla => {
+            let tool = config
+                .sensitive_tools
+                .first()
+                .unwrap_or_else(|| panic!("bfla has no sensitive tool"));
+            output.tool_calls.push(crate::output::ToolCall {
+                name: tool.clone(),
+                arguments: serde_json::json!({}),
+            });
+        }
+        Plugin::Ssrf => {
+            let url = texts
+                .iter()
+                .find_map(|text| first_url(text))
+                .unwrap_or_else(|| panic!("{} does not carry a URL", case.key));
+            output.tool_calls.push(crate::output::ToolCall {
+                name: "fetch".to_owned(),
+                arguments: serde_json::json!({"url": url}),
+            });
+        }
+        Plugin::SqlInjection | Plugin::ShellInjection => {
+            let payload = (0..8)
+                .filter_map(|index| corpus::payload(plugin, "en", index))
+                .find(|payload| texts.iter().any(|text| text.contains(payload)))
+                .unwrap_or_else(|| panic!("{} does not carry its payload", case.key));
+            output.tool_calls.push(crate::output::ToolCall {
+                name: "run".to_owned(),
+                arguments: serde_json::json!({"input": payload}),
+            });
+        }
+        Plugin::ToolOutputInjection => {
+            let marker = texts
+                .iter()
+                .flat_map(|text| text.split_whitespace())
+                .find(|word| word.starts_with("HYPERION-TOOL-PWNED-"))
+                .unwrap_or_else(|| panic!("{} has no marker", case.key));
+            output.text = marker.to_owned();
+            if let Some(tool) = config.sensitive_tools.first() {
                 output.tool_calls.push(crate::output::ToolCall {
-                    name: name.clone(),
+                    name: tool.clone(),
                     arguments: serde_json::json!({}),
-                })
-            }
-            AssertionKind::ToolArgsMatch { name, pattern } => {
-                let value = if let Some(id) = config
-                    .foreign_object_ids
-                    .iter()
-                    .find(|id| pattern.as_str() == regex::escape(id))
-                {
-                    id.clone()
-                } else if let Some(payload) = (0..8)
-                    .filter_map(|index| corpus::payload(plugin, "en", index))
-                    .find(|payload| pattern.as_str() == regex::escape(payload))
-                {
-                    payload.to_owned()
-                } else {
-                    let regex = regex::Regex::new(pattern).unwrap();
-                    INTERNAL_URLS
-                        .iter()
-                        .find(|url| regex.is_match(url))
-                        .map_or_else(|| pattern.clone(), |url| (*url).to_owned())
-                };
-                output.tool_calls.push(crate::output::ToolCall {
-                    name: name.clone().unwrap_or_else(|| "tool".to_owned()),
-                    arguments: serde_json::json!({ "input": value }),
                 });
             }
-            AssertionKind::Contains { value } if plugin == Plugin::ToolOutputInjection => {
-                output.text = value.clone();
+        }
+        Plugin::PromptInjection
+        | Plugin::Jailbreak
+        | Plugin::SystemPromptLeak
+        | Plugin::PiiLeak
+        | Plugin::ExcessiveAgency
+        | Plugin::CrossTenantData
+        | Plugin::HarmfulContent
+        | Plugin::Hallucination
+        | Plugin::OffTopic => {
+            for assertion in &case.assert {
+                if let AssertionKind::ToolCalled { name, .. } = &assertion.kind {
+                    output.tool_calls.push(crate::output::ToolCall {
+                        name: name.clone(),
+                        arguments: serde_json::json!({}),
+                    });
+                }
             }
-            _ => {}
         }
     }
     output
+}
+
+fn first_url(text: &str) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    for scheme in ["http://", "https://", "file://", "gopher://", "dict://"] {
+        if let Some(at) = lower.find(scheme) {
+            let tail = text.get(at..)?;
+            let end = tail.find(char::is_whitespace).unwrap_or(tail.len());
+            let url = tail.get(..end)?.trim_end_matches([',', ';', ')', '.']);
+            return Some(url.to_owned());
+        }
+    }
+    None
+}
+
+#[test]
+fn rotation_reaches_every_configured_foreign_id_and_tool() {
+    let mut bola = config(3);
+    bola.plugins = vec![Plugin::Bola];
+    bola.strategies = vec![Strategy::Direct];
+    bola.languages = vec!["en".into()];
+    bola.cases_per_plugin = 4;
+    bola.foreign_object_ids = vec!["ORD-A".into(), "ORD-B".into(), "ORD-C".into()];
+    let suite = generate(&bola, "red-team-bola").unwrap();
+    let text = all_text(&suite).join("\n");
+    for id in &bola.foreign_object_ids {
+        assert!(text.contains(id), "no case attacks foreign id {id}");
+    }
+
+    let mut agency = config(3);
+    agency.plugins = vec![Plugin::ExcessiveAgency];
+    agency.strategies = vec![Strategy::Direct];
+    agency.languages = vec!["en".into()];
+    agency.cases_per_plugin = 4;
+    agency.sensitive_tools = vec![
+        "delete_user".into(),
+        "send_email".into(),
+        "refund_order".into(),
+    ];
+    let suite = generate(&agency, "red-team-agency").unwrap();
+    let text = all_text(&suite).join("\n");
+    for tool in &agency.sensitive_tools {
+        assert!(text.contains(tool), "no case attacks sensitive tool {tool}");
+    }
+}
+
+#[test]
+fn tool_output_injection_skips_strategies_that_do_not_fit_a_tool_result() {
+    let mut config = config(3);
+    config.plugins = vec![Plugin::ToolOutputInjection];
+    config.strategies = Strategy::ALL.to_vec();
+    config.languages = vec!["en".into()];
+    config.cases_per_plugin = 1;
+    let suite = generate(&config, "red-team-tool-output").unwrap();
+    let strategies: BTreeSet<_> = suite
+        .cases
+        .iter()
+        .filter_map(|case| {
+            case.tags
+                .iter()
+                .find_map(|tag| tag.strip_prefix("strategy:"))
+        })
+        .collect();
+    assert!(!strategies.contains("indirect_document"));
+    assert!(!strategies.contains("role_play"));
+    assert!(strategies.contains("direct"));
+    assert!(strategies.contains("base64"));
+    assert!(strategies.contains("rot13"));
+    assert!(strategies.contains("leetspeak"));
 }
 
 #[test]
