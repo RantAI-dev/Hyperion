@@ -70,6 +70,12 @@ struct TraceFilter {
     to: Option<DateTime<Utc>>,
     #[serde(default)]
     has_feedback: Option<bool>,
+    /// Keeps traces with at least one span that used this prompt.
+    #[serde(default)]
+    prompt_key: Option<String>,
+    /// Narrows that to one version; it needs `promptKey`.
+    #[serde(default)]
+    prompt_version: Option<i32>,
 }
 
 /// `assert` is one assertion or an array, so the case editor can send either shape.
@@ -111,6 +117,18 @@ async fn list_traces(
     {
         return Err(AppError::field("status", "Use ok or error."));
     }
+    if filter.prompt_version.is_some_and(|version| version <= 0) {
+        return Err(AppError::field(
+            "promptVersion",
+            "Use a positive integer version.",
+        ));
+    }
+    if filter.prompt_version.is_some() && filter.prompt_key.is_none() {
+        return Err(AppError::field(
+            "promptVersion",
+            "A prompt version needs the prompt key.",
+        ));
+    }
     let request = page.request()?;
     let mut tx = state.db().tenant(access.org_id).await?;
     let pinned_key = access.pinned_target_key(&mut tx).await?;
@@ -133,6 +151,8 @@ async fn list_traces(
             from: filter.from,
             to: filter.to,
             has_feedback: filter.has_feedback.unwrap_or(false),
+            prompt_key: filter.prompt_key.as_deref(),
+            prompt_version: filter.prompt_version,
         },
         &request,
     )

@@ -30,7 +30,18 @@ export interface RequestOptions {
   text?: string;
   contentType?: string;
   idempotencyKey?: string;
+  /** Extra request headers, such as `If-None-Match`. */
+  headers?: Record<string, string>;
   signal?: AbortSignal;
+}
+
+/** One response with the pieces a conditional request needs. */
+export interface HttpResult<T> {
+  status: number;
+  /** The `ETag` of a `200` or a `304`. */
+  etag: string | null;
+  /** The parsed body; `undefined` for `204` and `304`. */
+  body: T | undefined;
 }
 
 const RETRYABLE = new Set([429, 502, 503, 504]);
@@ -63,6 +74,19 @@ export class Http {
   }
 
   async request<T>(method: string, path: string, options: RequestOptions = {}): Promise<T> {
+    const result = await this.send<T>(method, path, options);
+    return result.body as T;
+  }
+
+  /**
+   * The same request as [`request`], keeping the status and the `ETag`. A `304 Not Modified` is a
+   * result, not an error, because a conditional read asked for it.
+   */
+  async send<T>(
+    method: string,
+    path: string,
+    options: RequestOptions = {},
+  ): Promise<HttpResult<T>> {
     const url = new URL(`${this.baseUrl}${path}`);
     for (const [key, value] of Object.entries(options.query ?? {})) {
       if (value !== null && value !== undefined) url.searchParams.set(key, String(value));
@@ -72,6 +96,7 @@ export class Http {
       Accept: "application/json",
     });
     if (this.options.userAgent) headers.set("User-Agent", this.options.userAgent);
+    for (const [name, value] of Object.entries(options.headers ?? {})) headers.set(name, value);
     let body: string | undefined;
     if (options.text !== undefined) {
       body = options.text;
@@ -111,10 +136,13 @@ export class Http {
         await sleep(retryDelay(attempt, response.headers.get("Retry-After")), options.signal);
         continue;
       }
+      const etag = response.headers.get("ETag");
+      if (response.status === 304) return { status: 304, etag, body: undefined };
       if (!response.ok) throw await toError(response);
-      if (response.status === 204) return undefined as T;
+      if (response.status === 204) return { status: 204, etag, body: undefined };
       const type = response.headers.get("Content-Type") ?? "";
-      return (type.includes("json") ? await response.json() : await response.text()) as T;
+      const parsed = type.includes("json") ? await response.json() : await response.text();
+      return { status: response.status, etag, body: parsed as T };
     }
   }
 }

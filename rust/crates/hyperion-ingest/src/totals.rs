@@ -129,6 +129,8 @@ mod tests {
             operation: None,
             model: None,
             provider: None,
+            prompt_key: None,
+            prompt_version: None,
             status: SpanStatus::Unset,
             status_message: None,
             input: None,

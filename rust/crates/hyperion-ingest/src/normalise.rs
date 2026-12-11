@@ -187,6 +187,8 @@ fn parsed_span(
     let external_user_id = mapping::external_user_id(&mapper).map(capped);
     let target_key = mapping::target_key(&mapper).map(capped);
     let target_version = mapping::target_version(&mapper);
+    let prompt_key = mapping::prompt_key(&mapper).map(capped);
+    let prompt_version = mapping::prompt_version(&mapper);
     let environment = mapping::environment(&mapper).map(capped);
     let tags = mapping::tags(&mapper).into_iter().map(capped).collect();
     let run_id = mapping::run_id(&mapper);
@@ -222,6 +224,8 @@ fn parsed_span(
         operation,
         model: stored_model,
         provider: stored_provider,
+        prompt_key,
+        prompt_version,
         status,
         status_message,
         input,

@@ -186,6 +186,8 @@ fn new_span(row: &SpanRow) -> traces::NewSpan<'_> {
         operation: row.operation.as_deref(),
         model: row.model.as_deref(),
         provider: row.provider.as_deref(),
+        prompt_key: row.prompt_key.as_deref(),
+        prompt_version: row.prompt_version,
         status: row.status.as_str(),
         status_message: row.status_message.as_deref(),
         input: row.input.as_deref(),
@@ -240,6 +242,8 @@ fn ingest_row(span: &SpanRowRecord) -> SpanRow {
         operation: span.operation.clone(),
         model: span.model.clone(),
         provider: span.provider.clone(),
+        prompt_key: span.prompt_key.clone(),
+        prompt_version: span.prompt_version,
         status: match span.status.as_str() {
             "ok" => hyperion_ingest::SpanStatus::Ok,
             "error" => hyperion_ingest::SpanStatus::Error,

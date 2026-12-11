@@ -74,6 +74,36 @@ def chat(message: str):
     ...
 ```
 
+## Use a prompt in your app
+
+Fetch the version a label points at and render it; the template comes from the prompt editor:
+
+```python
+prompt = client.prompts.get("support-reply")  # the `production` label
+text = prompt.render({"name": user.name, "question": message})
+
+span.set_attribute(HyperionAttributes.prompt_key, prompt.key)
+span.set_attribute(HyperionAttributes.prompt_version, prompt.version)
+```
+
+Options: `label="production"`, `version`, `cache_ttl_ms=60_000`, `fallback`. A fresh entry answers without a
+request; an expired one answers at once and refreshes in a background thread with `If-None-Match` (the async client
+uses a task). When the fetch fails and nothing is cached, `fallback={"template": ..., "config": {...}}` is returned
+with `is_fallback=True` and `version=None`; with no fallback the `HyperionError` is raised. `render` takes the same
+`{{ name }}` variables the editor scans and raises `PromptError` naming a variable you did not pass. A chat
+template renders to a list of `{role, content}` messages.
+
+`render` supports exactly `{{ name }}` and `{{ a.b }}` (optional inner whitespace). A filter, a `{% %}` block, a
+`{# #}` comment, `{{-`/`-}}` whitespace control, indexing or any other expression raises `PromptSyntaxError` naming
+the construct and its position instead of returning the text unchanged; check `prompt.is_renderable` before relying
+on `render`, or render that prompt on the server (the playground) or with a Jinja engine. Value formatting matches
+the server's renderer — `None` is empty, booleans are `true`/`false`, and lists and objects print Python-style
+(`[1, 2]`, `{'a': 1}`). The shared cases live in `packages/sdk/testdata/render-parity.json`, which the server's
+test also reads.
+
+Sync callers that must not outlive the process can call `client.prompts.settled()` (await it on the async client)
+to wait for background refreshes.
+
 ## Feedback
 
 ```python
@@ -123,6 +153,7 @@ Importing `hyperion` does not import OpenTelemetry; the extra raises `ImportErro
   - `targets.get/list/publish_version/quality`
   - `runs.get/start/cancel/wait`
   - `gate`, `suites.list/push_source`, `traces.get`, `feedback.create`, `guard`, `provisioning`
+  - `prompts.get(key, label=…, version=…, cache_ttl_ms=…, fallback=…)` and its `Prompt.render`
 - `paginate` iterator over `{data, nextCursor}`
 - `sign_embed_token(...)`
 - `hyperion.testing.fake_transport`

@@ -77,6 +77,28 @@ pub struct PromptLabel {
     pub updated_at: DateTime<Utc>,
 }
 
+/// One move of a prompt label, in the order the moves happened.
+///
+/// `version` is `None` for a deletion; `previous_version` is `None` when the label was new.
+#[derive(Debug, Clone, sqlx::FromRow, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptLabelEvent {
+    pub id: Uuid,
+    pub org_id: Uuid,
+    pub prompt_id: Uuid,
+    pub label: String,
+    pub version: Option<i32>,
+    pub previous_version: Option<i32>,
+    /// `user` or `api_key`.
+    pub actor_kind: String,
+    pub actor_id: Uuid,
+    /// The name at the time of the move; the actor may be renamed or deleted later.
+    pub actor_name: String,
+    #[serde(serialize_with = "crate::time::serialize")]
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
 #[derive(Debug, Clone, sqlx::FromRow, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Judge {

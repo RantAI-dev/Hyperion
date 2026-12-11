@@ -183,6 +183,8 @@ export interface PromptVersion {
   id: Id;
   version: number;
   template: string | ChatMessage[];
+  /** The `{{ name }}` variables the template interpolates. */
+  variables: string[];
   model: string | null;
   params: Record<string, unknown>;
   note: string;

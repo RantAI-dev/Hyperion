@@ -83,6 +83,12 @@ pub struct SpanRow {
     pub model: Option<String>,
     #[serde(default)]
     pub provider: Option<String>,
+    /// The prompt this call used, from `hyperion.prompt.key`; `None` when the producer sent none.
+    #[serde(default)]
+    pub prompt_key: Option<String>,
+    /// The prompt version this call used; `None` when absent or not a positive integer.
+    #[serde(default)]
+    pub prompt_version: Option<i32>,
     pub status: SpanStatus,
     #[serde(default)]
     pub status_message: Option<String>,
