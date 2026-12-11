@@ -1325,6 +1325,21 @@ pre.code {
   margin-top: 0.2rem;
 }
 
+/* Short, parallel options read side by side; they stack once the dialog is narrow. */
+.choice-row {
+  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+}
+
+.choice-row > legend {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 40rem) {
+  .choice-row {
+    grid-template-columns: 1fr;
+  }
+}
+
 .kv-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto;

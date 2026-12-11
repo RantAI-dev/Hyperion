@@ -607,6 +607,32 @@ async fn judge_server(model: &str) -> MockServer {
     server
 }
 
+/// A judge that also plays the simulated user: simulator calls (whose system prompt says
+/// "simulated user") get `<<done>>`; assertions get a perfect rubric.
+async fn simulator_judge_server(model: &str) -> MockServer {
+    let model = model.to_owned();
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(move |request: &wiremock::Request| {
+            let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap_or_default();
+            let blob = body["messages"].to_string();
+            let content = if blob.contains("simulated user") {
+                "<<done>>".to_owned()
+            } else {
+                "{\"reason\": \"clear\", \"score\": 5}".to_owned()
+            };
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "model": model,
+                "choices": [{"message": {"content": content}}],
+                "usage": {"prompt_tokens": 800, "completion_tokens": 300}
+            }))
+        })
+        .mount(&server)
+        .await;
+    server
+}
+
 /// Runs one judged case and returns the run and the judge that scored it.
 async fn run_with_judge(fixture: &Fixture, judge_model: &str) -> (Uuid, Uuid) {
     let target = target_server("a refund is on the way").await;
@@ -927,5 +953,79 @@ async fn an_http_scorer_scores_the_trial_with_source_code() {
     assert!((scores[0].value - 0.7).abs() < 1e-9);
     assert!(scores[0].is_passed);
     assert_eq!(scores[0].reason.as_deref(), Some("clear enough"));
+    fixture.drop().await;
+}
+
+#[tokio::test]
+async fn a_simulated_case_runs_through_the_eval_worker() {
+    let fixture = Fixture::new().await;
+    let target = target_server("a refund is on the way").await;
+    let (target_id, version_id) = fixture
+        .target("http", http_target(&format!("{}/t", target.uri())), None)
+        .await;
+    // The judge model both scores assertions and plays the user; after the first answer it
+    // answers `<<done>>`, so the conversation ends as goal_met with one target call.
+    let judge = simulator_judge_server("gpt-4o-mini").await;
+    fixture.put_secret("JUDGE_KEY", "sk-test").await;
+    fixture
+        .judge(
+            &format!("{}/v1", judge.uri()),
+            "receipt-simulator",
+            "JUDGE_KEY",
+        )
+        .await;
+    let spec = suite(
+        "simulated-suite",
+        vec![hyperion_core::CaseSpec {
+            key: "refund-chat".to_owned(),
+            description: None,
+            input: None,
+            simulate: Some(hyperion_core::SimulateSpec {
+                persona: "A customer".to_owned(),
+                goal: "Get a refund".to_owned(),
+                max_turns: 6,
+                opening_message: Some("Hi, my order arrived damaged.".to_owned()),
+                language: None,
+            }),
+            vars: Default::default(),
+            expected: None,
+            context: Vec::new(),
+            assert: vec![contains("refund")],
+            tags: Vec::new(),
+            policy: hyperion_core::CasePolicy::Default,
+            trials: None,
+            source_trace_id: None,
+        }],
+    );
+    let suite_id = fixture
+        .suite("simulated-suite", serde_json::json!({}))
+        .await;
+    let run_id = fixture
+        .run(suite_id, target_id, version_id, &spec, "queued", None, None)
+        .await;
+    fixture
+        .enqueue("eval_run", serde_json::json!({"runId": run_id}), None)
+        .await;
+    let job = fixture.claim_kind("eval_run").await;
+    fixture.process(&job).await.unwrap();
+
+    let mut tx = fixture.db().tenant(fixture.org).await.unwrap();
+    let run = runs::get(&mut tx, fixture.org, run_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let rows = trials::list(&mut tx, fixture.org, run_id).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(run.status, "succeeded", "{:?}", rows[0].error);
+    assert_eq!(rows.len(), 1);
+    let output = rows[0].output.as_ref().unwrap();
+    assert_eq!(output.text, "a refund is on the way");
+    assert_eq!(
+        output.conversation_end,
+        Some(hyperion_core::ConversationEnd::GoalMet)
+    );
+    // Opening plus one answer, both on the transcript.
+    assert_eq!(output.conversation.as_ref().unwrap().len(), 2);
+    assert!(rows[0].is_passed);
     fixture.drop().await;
 }

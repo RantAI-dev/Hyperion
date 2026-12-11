@@ -25,6 +25,7 @@ use crate::resources::common::{self, Validation};
 use crate::state::AppState;
 use crate::views::library::{DatasetDetailView, DatasetItemView, DatasetView};
 use crate::views::suite::CaseView;
+use hyperion_db::repo::suites;
 
 /// The most items one insert may carry.
 const MAX_ITEMS_PER_REQUEST: usize = 1_000;
@@ -456,6 +457,9 @@ async fn to_suite(
     // The same check `POST …/suites/{id}/cases` applies, so to-suite cannot reach a suite that a
     // direct case write would refuse.
     let suite = writable_case_suite(&mut tx, &access, request.suite_id).await?;
+    let defaults = suites::to_spec(&mut tx, access.org_id, suite.id)
+        .await?
+        .defaults;
     let items = datasets::all_items(&mut tx, access.org_id, dataset.id).await?;
     if items.is_empty() {
         return Err(AppError::field(
@@ -475,7 +479,8 @@ async fn to_suite(
         let spec = CaseSpec {
             key: item.id.to_string(),
             description: None,
-            input,
+            input: Some(input),
+            simulate: None,
             vars: BTreeMap::new(),
             expected: item.expected.clone(),
             context: string_list(&item.context),
@@ -485,6 +490,15 @@ async fn to_suite(
             trials: None,
             source_trace_id: item.source_trace_id.clone(),
         };
+        let mut check = Validation::new();
+        common::check_case(&mut check, "/spec", &spec, &defaults);
+        common::check_assertions_for_server(
+            &mut check,
+            "/assert",
+            &assertions,
+            state.config().allow_private_networks,
+        );
+        check.finish()?;
         let case = cases::create(&mut tx, Some(access.org_id), suite.id, &spec, position).await?;
         position = position.saturating_add(1);
         created.push(CaseView::from(case));

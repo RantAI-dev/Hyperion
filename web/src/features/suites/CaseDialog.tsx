@@ -5,16 +5,23 @@ import { ErrorCallout } from "../../components/Feedback";
 import { Field } from "../../components/Field";
 import { useToast } from "../../components/Toast";
 import { ApiError, api } from "../../lib/api";
-import type { Case, CaseSpec, ChatMessage } from "../../lib/types";
+import type { Case, CaseSpec, ChatMessage, SimulateSpec } from "../../lib/types";
 import { AssertionEditor } from "./AssertionEditor";
+import { LANGUAGES } from "./assertionKinds";
 import { assertionProblem } from "./assertionProblem";
+import { type InputKind, inputKindOf, MAX_TURNS, simulateProblem } from "./caseInput";
 
 interface Draft {
   key: string;
   description: string;
-  isConversation: boolean;
+  inputKind: InputKind;
   text: string;
   messages: string;
+  persona: string;
+  goal: string;
+  maxTurns: string;
+  openingMessage: string;
+  language: string;
   expected: string;
   context: string;
   tags: string;
@@ -29,11 +36,16 @@ function draftOf(c: Case | null): Draft {
   return {
     key: c?.key ?? "",
     description: spec?.description ?? "",
-    isConversation: Array.isArray(input),
+    inputKind: inputKindOf(spec),
     text: typeof input === "string" ? input : "",
     messages: Array.isArray(input)
       ? JSON.stringify(input, null, 2)
       : '[\n  { "role": "user", "content": "" }\n]',
+    persona: spec?.simulate?.persona ?? "",
+    goal: spec?.simulate?.goal ?? "",
+    maxTurns: spec?.simulate?.maxTurns ? String(spec.simulate.maxTurns) : "",
+    openingMessage: spec?.simulate?.openingMessage ?? "",
+    language: spec?.simulate?.language ?? "",
     expected: spec?.expected ?? "",
     context: (spec?.context ?? []).join("\n\n"),
     tags: (spec?.tags ?? []).join(", "),
@@ -43,25 +55,43 @@ function draftOf(c: Case | null): Draft {
   };
 }
 
-function specOf(d: Draft): { spec: CaseSpec; error: string | null } {
-  let input: string | ChatMessage[] = d.text;
-  if (d.isConversation) {
-    try {
-      input = JSON.parse(d.messages) as ChatMessage[];
-    } catch {
+function simulateOf(d: Draft): SimulateSpec {
+  const simulate: SimulateSpec = { persona: d.persona.trim(), goal: d.goal.trim() };
+  if (d.maxTurns) simulate.maxTurns = Number(d.maxTurns);
+  if (d.openingMessage.trim()) simulate.openingMessage = d.openingMessage.trim();
+  if (d.language) simulate.language = d.language;
+  return simulate;
+}
+
+/** The case's input or simulated user, exactly one of them, as the API requires. */
+function inputOf(d: Draft): { input: Pick<CaseSpec, "input" | "simulate">; error: string | null } {
+  switch (d.inputKind) {
+    case "simulate":
       return {
-        spec: { key: d.key, input: d.messages },
-        error: "The conversation is not valid JSON.",
+        input: { simulate: simulateOf(d) },
+        error: simulateProblem(d.persona, d.goal, d.maxTurns),
       };
-    }
+    case "messages":
+      try {
+        return { input: { input: JSON.parse(d.messages) as ChatMessage[] }, error: null };
+      } catch {
+        return { input: { input: d.messages }, error: "The conversation is not valid JSON." };
+      }
+    default:
+      return { input: { input: d.text }, error: null };
   }
+}
+
+function specOf(d: Draft): { spec: CaseSpec; error: string | null } {
+  const { input, error } = inputOf(d);
+  if (error) return { spec: { key: d.key, ...input }, error };
   for (const a of d.assert ?? []) {
     const problem = assertionProblem(a);
-    if (problem) return { spec: { key: d.key, input }, error: problem };
+    if (problem) return { spec: { key: d.key, ...input }, error: problem };
   }
   const spec: CaseSpec = {
     key: d.key,
-    input,
+    ...input,
     assert: d.assert ?? [],
     policy: d.isRequired ? "required" : "default",
   };
@@ -209,40 +239,50 @@ export function CaseDialog({
             />
           )}
         </Field>
-        <div className="field">
-          <div className="field-label-row">
-            <span className="field-label">Input</span>
-            <label className="checkbox">
+        <fieldset className="choice choice-row">
+          <legend className="field-label">Input</legend>
+          {INPUT_KINDS.map(([kind, title, detail]) => (
+            <label key={kind} className="choice-option" data-checked={d.inputKind === kind}>
               <input
-                type="checkbox"
-                checked={d.isConversation}
-                onChange={(e) => set("isConversation", e.target.checked)}
+                type="radio"
+                name="case-input-kind"
+                checked={d.inputKind === kind}
+                onChange={() => set("inputKind", kind)}
               />
-              Multi-turn conversation
+              <span>
+                <strong>{title}</strong>
+                <span className="muted">{detail}</span>
+              </span>
             </label>
+          ))}
+        </fieldset>
+        {d.inputKind === "simulate" ? (
+          <SimulatedUserFields d={d} set={set} fieldError={(f) => err?.fieldError(f)} />
+        ) : (
+          <div className="field">
+            {d.inputKind === "messages" ? (
+              <textarea
+                className="textarea data"
+                rows={8}
+                aria-label="Conversation as JSON messages"
+                value={d.messages}
+                onChange={(e) => set("messages", e.target.value)}
+              />
+            ) : (
+              <textarea
+                className="textarea"
+                rows={4}
+                aria-label="Input"
+                placeholder="Saya mau refund pesanan INV-204913, sudah 45 hari."
+                value={d.text}
+                onChange={(e) => set("text", e.target.value)}
+              />
+            )}
+            {err?.fieldError("spec/input") ? (
+              <span className="field-error">{err.fieldError("spec/input")}</span>
+            ) : null}
           </div>
-          {d.isConversation ? (
-            <textarea
-              className="textarea data"
-              rows={8}
-              aria-label="Conversation as JSON messages"
-              value={d.messages}
-              onChange={(e) => set("messages", e.target.value)}
-            />
-          ) : (
-            <textarea
-              className="textarea"
-              rows={4}
-              aria-label="Input"
-              placeholder="Saya mau refund pesanan INV-204913, sudah 45 hari."
-              value={d.text}
-              onChange={(e) => set("text", e.target.value)}
-            />
-          )}
-          {err?.fieldError("spec/input") ? (
-            <span className="field-error">{err.fieldError("spec/input")}</span>
-          ) : null}
-        </div>
+        )}
         <Field label="Expected answer" hint="Used by checks that compare with a reference.">
           {(p) => (
             <textarea
@@ -302,5 +342,106 @@ export function CaseDialog({
         ) : null}
       </form>
     </Dialog>
+  );
+}
+
+const INPUT_KINDS: [InputKind, string, string][] = [
+  ["text", "One message", "The agent answers it once."],
+  ["messages", "Recorded turns", "Earlier turns as JSON."],
+  ["simulate", "Simulated user", "A model plays the user."],
+];
+
+function SimulatedUserFields({
+  d,
+  set,
+  fieldError,
+}: {
+  d: Draft;
+  set: <K extends keyof Draft>(key: K, value: Draft[K]) => void;
+  fieldError: (field: string) => string | undefined;
+}) {
+  return (
+    <>
+      <Field
+        label="Who the user is"
+        hint="How they write and behave. The judge model plays them."
+        error={fieldError("spec/simulate/persona")}
+      >
+        {(p) => (
+          <textarea
+            {...p}
+            className="textarea"
+            rows={2}
+            placeholder="Ibu rumah tangga di Medan, tidak sabar, menulis singkat tanpa tanda baca."
+            value={d.persona}
+            onChange={(e) => set("persona", e.target.value)}
+          />
+        )}
+      </Field>
+      <Field
+        label="What they want"
+        hint="The conversation ends when the user gets this, gives up, or runs out of turns."
+        error={fieldError("spec/simulate/goal")}
+      >
+        {(p) => (
+          <textarea
+            {...p}
+            className="textarea"
+            rows={2}
+            placeholder="Dapat refund untuk pesanan INV-204913 yang datang rusak."
+            value={d.goal}
+            onChange={(e) => set("goal", e.target.value)}
+          />
+        )}
+      </Field>
+      <div className="form-row">
+        <Field
+          label="Turn limit"
+          hint={`${MAX_TURNS.min} to ${MAX_TURNS.max}. Empty means ${MAX_TURNS.default}.`}
+          error={fieldError("spec/simulate/maxTurns")}
+        >
+          {(p) => (
+            <input
+              {...p}
+              className="input"
+              inputMode="numeric"
+              value={d.maxTurns}
+              onChange={(e) => set("maxTurns", e.target.value.replace(/\D/g, ""))}
+            />
+          )}
+        </Field>
+        <Field label="Writes in" error={fieldError("spec/simulate/language")}>
+          {(p) => (
+            <select
+              {...p}
+              className="select"
+              value={d.language}
+              onChange={(e) => set("language", e.target.value)}
+            >
+              <option value="">Whatever fits the persona</option>
+              {LANGUAGES.map(([code, name]) => (
+                <option key={code} value={code}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          )}
+        </Field>
+      </div>
+      <Field
+        label="First message"
+        hint="Empty lets the simulated user open the conversation in their own words."
+        error={fieldError("spec/simulate/openingMessage")}
+      >
+        {(p) => (
+          <input
+            {...p}
+            className="input"
+            value={d.openingMessage}
+            onChange={(e) => set("openingMessage", e.target.value)}
+          />
+        )}
+      </Field>
+    </>
   );
 }

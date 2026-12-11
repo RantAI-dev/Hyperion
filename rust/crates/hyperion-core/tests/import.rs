@@ -42,7 +42,9 @@ fn promptfoo_full_fixture_validates() {
     // Input template normalized.
     assert_eq!(
         report.suite.cases[0].input,
-        hyperion_core::suite::CaseInput::Text("Hello {{ name }}, order {{ orderId }}".to_owned())
+        Some(hyperion_core::suite::CaseInput::Text(
+            "Hello {{ name }}, order {{ orderId }}".to_owned()
+        ))
     );
     // factuality sets expected first; the conflicting context-recall value warns and does not
     // overwrite it.
@@ -120,7 +122,9 @@ tests:
     let report = from_promptfoo(yaml, "fallback").unwrap();
     assert_eq!(
         report.suite.cases[0].input,
-        hyperion_core::suite::CaseInput::Text("Hello there".to_owned())
+        Some(hyperion_core::suite::CaseInput::Text(
+            "Hello there".to_owned()
+        ))
     );
     assert!(
         report

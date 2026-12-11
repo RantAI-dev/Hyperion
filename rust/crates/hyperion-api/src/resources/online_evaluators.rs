@@ -105,6 +105,7 @@ async fn create_evaluator(
         &mut check,
         "/assertion",
         &request.assertion,
+        &scope,
         state.config().allow_private_networks,
     );
     check_rate(&mut check, request.sample_rate);
@@ -190,6 +191,7 @@ async fn update_evaluator(
         &mut check,
         "/assertion",
         &assertion,
+        &scope,
         state.config().allow_private_networks,
     );
     check_rate(&mut check, sample_rate);
@@ -264,13 +266,23 @@ async fn delete_evaluator(
     Ok(StatusCode::NO_CONTENT)
 }
 
-fn check_assertion(check: &mut Validation, field: &str, value: &Value, allow_private: bool) {
+fn check_assertion(
+    check: &mut Validation,
+    field: &str,
+    value: &Value,
+    scope: &str,
+    allow_private: bool,
+) {
     match serde_json::from_value::<Assertion>(value.clone()) {
         Ok(assertion) => {
             if let Some(threshold) = assertion.threshold
                 && !(0.0..=1.0).contains(&threshold)
             {
                 check.push(&format!("{field}/threshold"), "Use between 0 and 1.");
+            }
+            // A trace has one answer; only a session has the conversation these metrics read.
+            if scope == "trace" {
+                common::check_single_turn_assertion(check, field, &assertion);
             }
             common::check_assertions_for_server(
                 check,

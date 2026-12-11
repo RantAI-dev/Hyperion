@@ -168,7 +168,8 @@ mod tests {
         CaseSpec {
             key: key.to_owned(),
             description: None,
-            input: CaseInput::Text("hello".to_owned()),
+            input: Some(CaseInput::Text("hello".to_owned())),
+            simulate: None,
             vars: BTreeMap::new(),
             expected: None,
             context: Vec::new(),
@@ -215,7 +216,7 @@ mod tests {
             ],
         );
         let mut child_case = case("second", CasePolicy::Default);
-        child_case.input = CaseInput::Text("overridden".to_owned());
+        child_case.input = Some(CaseInput::Text("overridden".to_owned()));
         let child = suite(
             "child",
             vec![child_case, case("third", CasePolicy::Default)],
@@ -231,7 +232,7 @@ mod tests {
         assert_eq!(keys, vec!["first", "second", "third"]);
         assert_eq!(
             resolved.spec.cases[1].input,
-            CaseInput::Text("overridden".to_owned())
+            Some(CaseInput::Text("overridden".to_owned()))
         );
         assert_eq!(resolved.origins[1].suite_key, "child");
         assert_eq!(resolved.origins[0].suite_key, "parent");

@@ -294,6 +294,38 @@ pub fn check_assertions_for_server(
     }
 }
 
+/// The case invariants of [`CaseSpec::field_errors`](hyperion_core::CaseSpec::field_errors),
+/// pushed onto a validation next to the assertion checks. `field` is where the caller wants the
+/// case named (e.g. `/spec`). Every path that saves a case — create, patch, `PUT …/source`,
+/// import, trace-to-case, dataset to-suite — calls it with the suite's defaults, so a request
+/// that names neither `input` nor `simulate` or a conversation metric on a single-turn case is a
+/// `400` before anything is stored.
+pub fn check_case(
+    check: &mut Validation,
+    field: &str,
+    spec: &hyperion_core::CaseSpec,
+    defaults: &hyperion_core::SuiteDefaults,
+) {
+    for (error_field, message) in spec.field_errors(defaults, field) {
+        check.push(&error_field, &message);
+    }
+}
+
+/// Rejects conversation metrics where there is no conversation to read: trace-scoped online
+/// evaluators and judge calibration items. Session-scoped evaluation is a separate slice.
+pub fn check_single_turn_assertion(
+    check: &mut Validation,
+    field: &str,
+    assertion: &hyperion_core::Assertion,
+) {
+    if assertion.kind.is_conversation() {
+        check.push(
+            field,
+            "Conversation metrics need a multi-turn conversation.",
+        );
+    }
+}
+
 /// Every key that looks like a credential must be a secret reference.
 fn scan_keys(value: &Value, pointer: &str, errors: &mut Vec<FieldError>) {
     match value {

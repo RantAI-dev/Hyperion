@@ -447,7 +447,8 @@ async fn a_script_assertion_is_refused_on_suite_source_push() {
         cases: vec![hyperion_core::CaseSpec {
             key: "one".to_owned(),
             description: None,
-            input: hyperion_core::CaseInput::Text("hi".to_owned()),
+            input: Some(hyperion_core::CaseInput::Text("hi".to_owned())),
+            simulate: None,
             vars: Default::default(),
             expected: None,
             context: Vec::new(),
@@ -686,5 +687,26 @@ async fn an_http_scorer_private_url_and_raw_secret_are_refused() {
         )
         .await;
     assert_eq!(saves.status, StatusCode::CREATED, "{}", saves.body);
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_online_evaluator_refuses_a_conversation_metric() {
+    // A trace-scoped evaluator reads one answer; a conversation metric would fail on every trace.
+    let setup = setup().await;
+    let created = setup
+        .app
+        .post(
+            &format!("/v1/projects/{}/online-evaluators", setup.project_id),
+            json!({
+                "name": "remembers",
+                "assertion": {"type": "knowledge_retention"},
+                "sampleRate": 1.0,
+                "filter": {},
+            }),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    created.assert_invalid_fields(&["/assertion"]);
     setup.app.shutdown().await;
 }

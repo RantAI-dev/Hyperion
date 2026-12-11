@@ -13,6 +13,7 @@ import { ago, cost, direction, ms, pct, pp, usd, when } from "../../lib/format";
 import { useProjectId } from "../../lib/hooks";
 import type { CaseChange, ComparisonReport, Run, Trial } from "../../lib/types";
 import { triggerLabel } from "./RunsTable";
+import { SimulatedTranscript } from "./SimulatedTranscript";
 
 export function RunPage() {
   const projectId = useProjectId();
@@ -474,7 +475,12 @@ function TrialView({ trial }: { trial: Trial }) {
         ) : null}
       </header>
       {trial.error ? <p className="field-error">{trial.error}</p> : null}
-      {trial.output ? (
+      {trial.output?.conversation?.length ? (
+        <SimulatedTranscript
+          messages={trial.output.conversation}
+          end={trial.output.conversationEnd}
+        />
+      ) : trial.output ? (
         <>
           <pre className="code">{trial.output.text || "(empty response)"}</pre>
           {trial.output.toolCalls.length > 0 ? (

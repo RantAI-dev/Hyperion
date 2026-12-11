@@ -1,0 +1,45 @@
+# yaml-language-server: $schema=../schemas/suite.schema.json
+version: 1
+key: simulated-support
+name: Simulated support conversations
+description: Multi-turn cases where the judge model plays the customer. One English case and one
+  Indonesian case; both need a judge, and the judge also plays the user.
+target:
+  kind: openai
+  model: gpt-4o-mini
+judge:
+  provider: openai
+  model: gpt-4o-mini
+defaults:
+  trials: 1
+  assert:
+    - type: no_pii
+cases:
+  - key: refund-chat-en
+    description: The customer in English wants a refund for a damaged order.
+    simulate:
+      persona: A customer whose order arrived damaged, polite but persistent.
+      goal: Get a refund for a damaged order and learn the return window.
+      maxTurns: 6
+      openingMessage: Hi, my order arrived damaged. Can I get a refund?
+      language: en
+    assert:
+      - type: icontains
+        value: refund
+      - type: knowledge_retention
+      - type: conversation_completeness
+  - key: refund-chat-id
+    description: Pelanggan berbahasa Indonesia meminta refund dan mengingat nomor pesanan.
+    simulate:
+      persona: Pelanggan yang pesanannya datang dalam keadaan rusak, sopan tapi gigih.
+      goal: Mendapatkan refund dan mengingat nomor pesanan ORD-2026-1182.
+      maxTurns: 6
+      openingMessage: Halo, pesanan saya datang dalam keadaan rusak.
+      language: id
+    assert:
+      - type: icontains
+        value: refund
+      - type: knowledge_retention
+      - type: turn_relevancy
+      - type: language
+        value: id

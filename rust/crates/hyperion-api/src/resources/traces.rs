@@ -8,7 +8,7 @@ use axum::{Extension, Json, Router};
 use chrono::{DateTime, Utc};
 use hyperion_core::{Assertion, CaseInput, CaseSpec};
 use hyperion_db::models::trace::Trace;
-use hyperion_db::repo::{cases, scores, traces};
+use hyperion_db::repo::{cases, scores, suites, traces};
 use serde::Deserialize;
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -276,6 +276,9 @@ async fn case_from_trace(
         .map(|case| case.key)
         .collect();
     let key = unique_key(&requested, &existing);
+    let defaults = suites::to_spec(&mut tx, access.org_id, suite.id)
+        .await?
+        .defaults;
     let mut check = Validation::new();
     if !hyperion_core::suite::is_kebab_key(&key) {
         check.push("/key", "Use lower-case letters, digits and single dashes.");
@@ -288,12 +291,11 @@ async fn case_from_trace(
             state.config().allow_private_networks,
         );
     }
-    check.finish()?;
-
     let spec = CaseSpec {
         key: key.clone(),
         description: None,
-        input: CaseInput::Text(trace.input.clone().unwrap_or_default()),
+        input: Some(CaseInput::Text(trace.input.clone().unwrap_or_default())),
+        simulate: None,
         vars: Default::default(),
         expected: trace.output.clone(),
         context: Vec::new(),
@@ -303,6 +305,8 @@ async fn case_from_trace(
         trials: None,
         source_trace_id: Some(trace.trace_id.clone()),
     };
+    common::check_case(&mut check, "/spec", &spec, &defaults);
+    check.finish()?;
     let case =
         cases::create_from_trace(&mut tx, access.org_id, suite.id, &spec, &trace.trace_id).await?;
     tx.commit().await?;

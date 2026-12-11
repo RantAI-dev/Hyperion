@@ -270,3 +270,86 @@ async fn sessions_show_their_score_summary_and_a_detail_lists_the_scores() {
 
     setup.app.shutdown().await;
 }
+
+#[tokio::test]
+async fn conversation_metrics_need_a_session_scope() {
+    let setup = setup().await;
+    let path = format!("/v1/projects/{}/online-evaluators", setup.project_id);
+    let assertion = json!({"type": "knowledge_retention"});
+
+    let trace = setup
+        .app
+        .post(
+            &path,
+            json!({
+                "name": "remembers",
+                "assertion": assertion.clone(),
+                "sampleRate": 1.0,
+                "scope": "trace"
+            }),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    trace.assert_invalid_fields(&["/assertion"]);
+
+    let session = setup
+        .app
+        .post(
+            &path,
+            json!({
+                "name": "remembers",
+                "assertion": assertion.clone(),
+                "sampleRate": 1.0,
+                "scope": "session",
+                "sessionIdleMinutes": 5
+            }),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(session.status, StatusCode::CREATED, "{}", session.body);
+    assert_eq!(session.json()["scope"], "session");
+
+    // A trace evaluator can become a session evaluator in one PATCH, and then take the metric.
+    let trace_only = setup
+        .app
+        .post(
+            &path,
+            json!({
+                "name": "plain",
+                "assertion": {"type": "contains", "value": "hello"},
+                "sampleRate": 1.0
+            }),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(
+        trace_only.status,
+        StatusCode::CREATED,
+        "{}",
+        trace_only.body
+    );
+    let id = id_of(&trace_only.json(), "/id");
+    let to_session = setup
+        .app
+        .patch(
+            &format!("{path}/{id}"),
+            json!({"scope": "session", "assertion": assertion.clone()}),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(to_session.status, StatusCode::OK, "{}", to_session.body);
+    assert_eq!(to_session.json()["scope"], "session");
+
+    // And the reverse: keeping the conversation metric while going back to trace is refused.
+    let back_to_trace = setup
+        .app
+        .patch(
+            &format!("{path}/{id}"),
+            json!({"scope": "trace"}),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    back_to_trace.assert_invalid_fields(&["/assertion"]);
+
+    setup.app.shutdown().await;
+}

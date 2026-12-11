@@ -587,3 +587,73 @@ async fn one_broken_project_does_not_block_another_projects_sessions() {
     assert_eq!(broken_jobs, 0);
     fixture.drop().await;
 }
+
+#[tokio::test]
+async fn a_conversation_metric_gets_the_session_as_conversation() {
+    let fixture = Fixture::new().await;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "model": "gpt-4o-mini",
+            "choices": [{"message": {"content": "{\"reason\": \"remembers\", \"score\": 4}"}}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5}
+        })))
+        .mount(&server)
+        .await;
+    fixture.put_secret("JUDGE_KEY", "sk-test").await;
+    fixture
+        .judge(&format!("{}/v1", server.uri()), "gpt-4o-mini", "JUDGE_KEY")
+        .await;
+    fixture
+        .session_trace(
+            "k1",
+            "s-know",
+            "My name is Budi.",
+            "Nice to meet you.",
+            20,
+            None,
+        )
+        .await;
+    fixture
+        .session_trace(
+            "k2",
+            "s-know",
+            "What is my name?",
+            "You are Budi.",
+            10,
+            None,
+        )
+        .await;
+    fixture
+        .scoped_evaluator(
+            serde_json::json!({"type": "knowledge_retention"}),
+            1.0,
+            serde_json::json!({}),
+            "session",
+            5,
+        )
+        .await;
+    fixture
+        .enqueue(
+            "online_eval",
+            serde_json::json!({"sessionId": "s-know"}),
+            Some("online_eval:session:s-know"),
+        )
+        .await;
+    let job = fixture.claim().await;
+    fixture.process(&job).await.unwrap();
+
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    let body = String::from_utf8_lossy(&requests[0].body);
+    assert!(body.contains("<conversation>"), "{body}");
+    assert!(body.contains("My name is Budi."), "{body}");
+    assert!(body.contains("What is my name?"), "{body}");
+    assert!(body.contains("You are Budi."), "{body}");
+    let rows = scores(&fixture).await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].metric, "knowledge_retention");
+    assert!(rows[0].is_passed);
+    fixture.drop().await;
+}

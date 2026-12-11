@@ -52,7 +52,8 @@ pub async fn handle(worker: &Worker, job: &ClaimedJob, session_id: &str) -> Resu
     let case = CaseSpec {
         key: "session".to_owned(),
         description: None,
-        input: CaseInput::Messages(conversation.messages.clone()),
+        input: Some(CaseInput::Messages(conversation.messages.clone())),
+        simulate: None,
         vars: BTreeMap::new(),
         expected: None,
         context: Vec::new(),
@@ -116,6 +117,7 @@ pub async fn handle(worker: &Worker, job: &ClaimedJob, session_id: &str) -> Resu
                     &conversation.last_user,
                     &output,
                     assertion,
+                    Some(&conversation.messages),
                 )
                 .await
             }

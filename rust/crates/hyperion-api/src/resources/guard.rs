@@ -507,7 +507,8 @@ fn run_checks(checks: &[PreparedAssertion], text: &str) -> Vec<GuardViolation> {
     let case = CaseSpec {
         key: "guard".to_owned(),
         description: None,
-        input: CaseInput::Text(String::new()),
+        input: Some(CaseInput::Text(String::new())),
+        simulate: None,
         vars: std::collections::BTreeMap::new(),
         expected: None,
         context: Vec::new(),

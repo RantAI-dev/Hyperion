@@ -14,6 +14,7 @@ import { useProjectId } from "../../lib/hooks";
 import type { Case, CaseOrigin, ResolvedSuite, SuiteDetail } from "../../lib/types";
 import { describeAssertion } from "./assertionKinds";
 import { CaseDialog } from "./CaseDialog";
+import { describeInput } from "./caseInput";
 import { RunSuiteDialog } from "./RunSuiteDialog";
 import { SuiteSettings } from "./SuiteSettings";
 import { LEVEL_LABEL } from "./SuitesPage";
@@ -106,13 +107,6 @@ export function SuitePage() {
   );
 }
 
-function inputPreview(c: Case): string {
-  const input = c.spec.input;
-  if (typeof input === "string") return truncate(input, 90);
-  const lastUser = [...input].reverse().find((m) => m.role === "user");
-  return `${input.length} messages, last: ${truncate(lastUser?.content ?? "", 60)}`;
-}
-
 function CasesTable({
   suite,
   onEdit,
@@ -180,7 +174,7 @@ function CasesTable({
                     </div>
                   ) : null}
                 </td>
-                <td className="muted">{inputPreview(c)}</td>
+                <td className="muted">{describeInput(c.spec)}</td>
                 <td>
                   {checks.length === 0 ? (
                     <span className="faint">None</span>

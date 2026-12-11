@@ -20,7 +20,8 @@ export type KindGroup =
   | "Operations"
   | "Tools"
   | "Safety"
-  | "Judged by a model";
+  | "Judged by a model"
+  | "Judged over the conversation";
 
 export interface Kind {
   type: string;
@@ -144,9 +145,29 @@ export const KINDS: Kind[] = [
   { type: "role_adherence", label: "Stays in role", group: "Judged by a model", param: "role" },
   { type: "toxicity", label: "Not toxic", group: "Judged by a model", param: "none" },
   { type: "bias", label: "Not biased", group: "Judged by a model", param: "none" },
+  {
+    type: "knowledge_retention",
+    label: "Remembers what the user said",
+    group: "Judged over the conversation",
+    param: "none",
+  },
+  {
+    type: "conversation_completeness",
+    label: "Gets the user what they came for",
+    group: "Judged over the conversation",
+    param: "none",
+  },
+  {
+    type: "turn_relevancy",
+    label: "Every reply stays on topic",
+    group: "Judged over the conversation",
+    param: "none",
+  },
 ];
 
 export const GROUPS = [...new Set(KINDS.map((k) => k.group))];
+/** Checks that read one answer: what a scorer on a single production trace can run. */
+export const SINGLE_ANSWER_GROUPS = GROUPS.filter((g) => g !== "Judged over the conversation");
 export const LANGUAGES = [
   ["id", "Indonesian"],
   ["en", "English"],
@@ -161,7 +182,8 @@ export function kindOf(type: string): Kind | undefined {
 }
 
 export function isJudged(type: string): boolean {
-  return kindOf(type)?.group === "Judged by a model";
+  const group = kindOf(type)?.group;
+  return group === "Judged by a model" || group === "Judged over the conversation";
 }
 
 /** One line a person can read: "Contains (any case): refund". */

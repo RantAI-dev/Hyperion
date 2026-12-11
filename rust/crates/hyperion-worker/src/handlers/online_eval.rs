@@ -8,8 +8,8 @@
 use std::collections::BTreeMap;
 
 use hyperion_core::{
-    Assertion, CaseInput, CaseSpec, MetricFamily, MicroUsd, RuleContext, Score, ScoreSource,
-    TargetOutput, evaluate_rule,
+    Assertion, CaseInput, CaseSpec, Message, MetricFamily, MicroUsd, RuleContext, Score,
+    ScoreSource, TargetOutput, evaluate_rule,
 };
 use hyperion_db::models::library::Judge;
 use hyperion_db::models::monitor::OnlineEvaluator;
@@ -110,6 +110,7 @@ async fn handle_trace(
                     trace.input.as_deref().unwrap_or_default(),
                     &output,
                     &assertion,
+                    None,
                 )
                 .await
             }
@@ -233,7 +234,8 @@ fn case_for(trace: &Trace) -> CaseSpec {
     CaseSpec {
         key: "online".to_owned(),
         description: None,
-        input: CaseInput::Text(trace.input.clone().unwrap_or_default()),
+        input: Some(CaseInput::Text(trace.input.clone().unwrap_or_default())),
+        simulate: None,
         vars: BTreeMap::new(),
         expected: None,
         context: Vec::new(),
@@ -369,6 +371,7 @@ pub(super) async fn score_with_judge(
     input: &str,
     output: &TargetOutput,
     assertion: &hyperion_core::Assertion,
+    conversation: Option<&[Message]>,
 ) -> Result<(Score, Option<Uuid>, Option<i64>), JobError> {
     let Some(judge_row) = judge_row else {
         return Ok((
@@ -399,6 +402,7 @@ pub(super) async fn score_with_judge(
             expected: None,
             context: Vec::new(),
             system_prompt: None,
+            conversation: conversation.map(<[Message]>::to_vec),
         })
         .await
         .map_err(judge_failure)?;
