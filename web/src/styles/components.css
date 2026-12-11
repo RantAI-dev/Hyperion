@@ -576,6 +576,14 @@
   white-space: nowrap;
 }
 
+/* A short qualifier under a cell's value, such as how many turns an attack took. */
+.table .cell-note {
+  display: block;
+  font-size: var(--text-xs);
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
 .table a.row-link {
   color: var(--ink);
   font-weight: 600;

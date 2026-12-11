@@ -479,6 +479,7 @@ function TrialView({ trial }: { trial: Trial }) {
         <SimulatedTranscript
           messages={trial.output.conversation}
           end={trial.output.conversationEnd}
+          attack={trial.output.attack}
         />
       ) : trial.output ? (
         <>
