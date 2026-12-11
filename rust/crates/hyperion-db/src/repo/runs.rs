@@ -184,23 +184,6 @@ pub async fn add_cost(
     Ok(run)
 }
 
-/// Deletes a run that never started, for an attempt that lost the race to claim it.
-///
-/// # Errors
-/// A driver error.
-pub async fn discard_queued(
-    conn: &mut PgConnection,
-    org_id: Uuid,
-    id: Uuid,
-) -> Result<(), DbError> {
-    sqlx::query("delete from runs where org_id = $1 and id = $2 and status = 'queued'")
-        .bind(org_id)
-        .bind(id)
-        .execute(&mut *conn)
-        .await?;
-    Ok(())
-}
-
 /// Sets the terminal state, the summary and whatever the gate and comparison produced.
 ///
 /// # Errors

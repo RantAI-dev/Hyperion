@@ -116,9 +116,11 @@ async fn existing_run(
 
 /// Generates the attacks, saves them as an agent suite and queues that suite as a red-team run.
 ///
-/// Two attempts of one job can reach this at the same time. The lease is checked first, and the
-/// scan row is claimed before either run is used: only the attempt that moves `run_id` from NULL
-/// keeps its own run; the other cancels the run it made and continues with the winner's.
+/// Two attempts of one job can reach this at the same time. The lease is checked first, then the
+/// scan row is locked and read again before anything is generated: the attempt that gets the lock
+/// first creates the suite and run, and the other, once the lock is released, finds `run_id` set
+/// and carries on with that run. Neither ever creates, rewrites or removes rows the other owns;
+/// both share one suite key, so a second upsert would rewrite the cases of the run in flight.
 async fn suite_and_run(
     worker: &Worker,
     job: &ClaimedJob,
@@ -128,6 +130,18 @@ async fn suite_and_run(
 ) -> Result<(Run, bool), JobError> {
     let mut tx = worker.db.tenant(org_id).await.map_err(JobError::from)?;
     eval_run::check_lease(&mut tx, job, worker).await?;
+    let locked = redteam::get_for_update(&mut tx, org_id, scan.id)
+        .await
+        .map_err(JobError::from)?
+        .ok_or_else(JobError::not_found)?;
+    if let Some(run_id) = locked.run_id {
+        let winner = runs::get(&mut tx, org_id, run_id)
+            .await
+            .map_err(JobError::from)?
+            .ok_or_else(JobError::not_found)?;
+        tx.commit().await.map_err(JobError::from)?;
+        return Ok((winner, false));
+    }
     let target = eval_run::target_for_scan(&mut tx, org_id, scan.target_id).await?;
     if !target.target.is_redteam_allowed {
         return Err(JobError::permanent("redteam_not_confirmed"));
@@ -170,33 +184,16 @@ async fn suite_and_run(
     )
     .await
     .map_err(JobError::from)?;
-    if redteam::claim_run(&mut tx, org_id, scan.id, suite.id, run.id)
+    if !redteam::claim_run(&mut tx, org_id, scan.id, suite.id, run.id)
         .await
         .map_err(JobError::from)?
     {
-        tx.commit().await.map_err(JobError::from)?;
-        return Ok((run, true));
+        // Unreachable while the row lock above is held; if it ever happens, nothing is committed
+        // and the job retries, reading the winner's run back.
+        return Err(JobError::transient("job_stale"));
     }
-    // Another attempt won the scan. This attempt's suite and run were never used, so they are
-    // removed instead of left behind as an orphan suite or a queued run nobody executes; the
-    // winner's run is the one to carry on with.
-    runs::discard_queued(&mut tx, org_id, run.id)
-        .await
-        .map_err(JobError::from)?;
-    suites::discard(&mut tx, org_id, suite.id)
-        .await
-        .map_err(JobError::from)?;
-    let claimed = redteam::get(&mut tx, org_id, scan.id)
-        .await
-        .map_err(JobError::from)?
-        .and_then(|scan| scan.run_id)
-        .ok_or_else(JobError::not_found)?;
-    let winner = runs::get(&mut tx, org_id, claimed)
-        .await
-        .map_err(JobError::from)?
-        .ok_or_else(JobError::not_found)?;
     tx.commit().await.map_err(JobError::from)?;
-    Ok((winner, false))
+    Ok((run, true))
 }
 
 /// `redteam-<target key>-<yyyymmdd-hhmm>-<scan id tail>`, lower kebab and at most 64 characters
