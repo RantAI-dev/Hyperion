@@ -76,6 +76,8 @@ pub struct SuiteFilter<'a> {
     pub project_id: Option<Uuid>,
     pub target_id: Option<Uuid>,
     pub level: Option<&'a str>,
+    /// Exact key; a project suite and an inherited org or platform suite may share one.
+    pub key: Option<&'a str>,
 }
 
 /// What an update may change; `None` leaves a field alone.
@@ -237,6 +239,7 @@ pub async fn list(
            and ($3::uuid is null or target_id = $3)
            and ($4::text is null or level = $4)
            and ($5::timestamptz is null or (created_at, id) < ($5, $6::uuid))
+           and ($8::text is null or key = $8)
          order by created_at desc, id desc
          limit $7",
     )
@@ -247,6 +250,7 @@ pub async fn list(
     .bind(after_at)
     .bind(after_id)
     .bind(request.fetch_limit())
+    .bind(filter.key)
     .fetch_all(&mut *conn)
     .await?;
     Ok(build(rows, request, |suite| Cursor {

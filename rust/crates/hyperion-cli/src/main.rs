@@ -34,6 +34,8 @@ enum Command {
         #[command(subcommand)]
         command: SuiteCommand,
     },
+    /// Serve the tool table over stdio, calling a server at `--url`.
+    Mcp(commands::mcp::McpArgs),
     /// Apply the database migrations and exit.
     Migrate,
     /// Serve the API, and the worker beside it with `--with-worker`.
@@ -68,6 +70,7 @@ async fn main() -> ExitCode {
             command: SuiteCommand::Validate(args),
         } => commands::suite::validate(args),
         Command::Migrate => commands::migrate::run().await,
+        Command::Mcp(args) => commands::mcp::run(args).await,
         Command::Serve(args) => commands::serve::run(args).await,
         Command::Worker => commands::worker::run().await,
         Command::Healthcheck(args) => commands::healthcheck::run(args).await,

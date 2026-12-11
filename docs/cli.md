@@ -9,6 +9,7 @@ stdout, everything else (progress and warnings) to stderr.
 
 `hyperion migrate`, `hyperion serve`, `hyperion worker` and `hyperion healthcheck` read
 `docs/configuration.md`. They log one JSON object per line on stdout, filtered by `RUST_LOG`.
+`hyperion mcp` is a client command and reads only `HYPERION_API_KEY`; see below.
 
 ### `hyperion migrate`
 
@@ -45,6 +46,17 @@ runtime image needs no curl.
 
 ```bash
 hyperion healthcheck --port 8080
+```
+
+## `hyperion mcp --url <base>`
+
+Serves the MCP tool table over standard input and output, calling the server at `--url` over
+HTTP. The key comes from `HYPERION_API_KEY`, never from a flag, so it cannot land in shell history
+or a process list. Standard output is the MCP stream, so logs go to stderr. The tool list, key
+scopes and client wiring are in [docs/mcp.md](docs/mcp.md).
+
+```bash
+HYPERION_API_KEY=hyp_sk_... hyperion mcp --url http://localhost:8080
 ```
 
 ## `hyperion eval run <SUITE>...`
