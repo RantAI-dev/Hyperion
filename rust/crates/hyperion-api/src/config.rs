@@ -66,7 +66,6 @@ impl std::fmt::Debug for ApiConfig {
 }
 
 const DEFAULT_LISTEN: &str = "0.0.0.0:8080";
-const DEFAULT_MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
 const DEFAULT_MAX_GUARD_TEXT_BYTES: usize = 65_536;
 
 impl ApiConfig {
@@ -119,13 +118,7 @@ impl ApiConfig {
         let cookie_secure = config::boolean(lookup, "HYPERION_COOKIE_SECURE")?.unwrap_or(true);
         let web_dir = directory(lookup, "HYPERION_WEB_DIR")?;
         let embed_dir = directory(lookup, "HYPERION_EMBED_DIR")?;
-        let max_body_bytes = config::bounded(
-            lookup,
-            "HYPERION_MAX_BODY_BYTES",
-            1_usize,
-            1_073_741_824_usize,
-        )?
-        .unwrap_or(DEFAULT_MAX_BODY_BYTES);
+        let max_body_bytes = config::max_body_bytes(lookup)?;
         let max_guard_text_bytes = config::bounded(
             lookup,
             "HYPERION_GUARD_MAX_TEXT_BYTES",

@@ -189,7 +189,10 @@ fn invalid_booleans_are_refused() {
 #[test]
 fn invalid_numbers_are_refused() {
     let cases: [(&'static str, &[&str]); 2] = [
-        ("HYPERION_MAX_BODY_BYTES", &["0", "1073741825", "ten"]),
+        (
+            "HYPERION_MAX_BODY_BYTES",
+            &["0", "1023", "1073741825", "ten"],
+        ),
         ("HYPERION_GUARD_MAX_TEXT_BYTES", &["0", "104857601", "ten"]),
     ];
     for (name, values) in cases {

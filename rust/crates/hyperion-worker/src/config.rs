@@ -77,7 +77,6 @@ const DEFAULT_STALE_SECONDS: i32 = 300;
 const DEFAULT_HEARTBEAT_SECONDS: u64 = 30;
 const DEFAULT_STOP_TIMEOUT_SECONDS: u64 = 30;
 const DEFAULT_RETENTION_DAYS: u64 = 30;
-const DEFAULT_MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
 
 impl WorkerConfig {
     /// Reads and validates every variable.
@@ -133,13 +132,7 @@ impl WorkerConfig {
                 .unwrap_or(DEFAULT_RETENTION_DAYS);
         check_lease_timing(heartbeat_seconds, stale_seconds)?;
         let allow_private_networks = egress_setting(lookup)?;
-        let max_body_bytes = config::bounded(
-            lookup,
-            "HYPERION_MAX_BODY_BYTES",
-            1_024_usize,
-            1_073_741_824_usize,
-        )?
-        .unwrap_or(DEFAULT_MAX_BODY_BYTES);
+        let max_body_bytes = config::max_body_bytes(lookup)?;
         let encryption_key = load_key(
             config::optional(lookup, "HYPERION_ENCRYPTION_KEY")?.as_deref(),
             &config::data_directory(lookup)?,

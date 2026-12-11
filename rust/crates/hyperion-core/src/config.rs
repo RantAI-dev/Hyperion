@@ -53,6 +53,22 @@ pub type Lookup<'a> = &'a dyn Fn(&'static str) -> Result<Option<String>, ConfigE
 /// `HYPERION_DATA_DIR`'s default when nothing sets it.
 pub const DEFAULT_DATA_DIR: &str = "./.hyperion";
 
+/// `HYPERION_MAX_BODY_BYTES` is shared: the server's largest request body and the worker's largest
+/// upstream response. One range, so `serve --with-worker` never accepts a value one half refuses;
+/// the floor keeps an ordinary JSON error or health answer readable.
+pub const MAX_BODY_BYTES_RANGE: (usize, usize) = (1_024, 1_073_741_824);
+/// The default for `HYPERION_MAX_BODY_BYTES`: 10 MiB.
+pub const DEFAULT_MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
+
+/// Reads `HYPERION_MAX_BODY_BYTES` for either process.
+///
+/// # Errors
+/// [`ConfigError`] naming the variable when it is not a whole number inside the range.
+pub fn max_body_bytes(lookup: Lookup<'_>) -> Result<usize, ConfigError> {
+    let (min, max) = MAX_BODY_BYTES_RANGE;
+    Ok(bounded(lookup, "HYPERION_MAX_BODY_BYTES", min, max)?.unwrap_or(DEFAULT_MAX_BODY_BYTES))
+}
+
 /// A variable that must be present.
 ///
 /// # Errors
