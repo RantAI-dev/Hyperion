@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 use hyperion_core::config::{self, Lookup};
 use hyperion_db::crypto::{KeyError, load_key};
+use hyperion_providers::AlertEndpoints;
 
 pub use hyperion_core::config::ConfigError;
 
@@ -40,6 +41,9 @@ pub struct ApiConfig {
     pub allow_insecure_webhooks: bool,
     /// `HYPERION_ALLOW_PRIVATE_NETWORKS`: whether targets may resolve to private addresses.
     pub allow_private_networks: bool,
+    /// `HYPERION_SLACK_WEBHOOK_BASE_URLS` and the PagerDuty Events API URLs, read by both this
+    /// process (which validates a channel when it is saved and tests it) and the worker.
+    pub alerts: AlertEndpoints,
 }
 
 // Written by hand so neither the key nor the database password can reach a log through `{:?}`.
@@ -61,6 +65,7 @@ impl std::fmt::Debug for ApiConfig {
             .field("max_body_bytes", &self.max_body_bytes)
             .field("allow_insecure_webhooks", &self.allow_insecure_webhooks)
             .field("allow_private_networks", &self.allow_private_networks)
+            .field("alerts", &self.alerts)
             .finish()
     }
 }
@@ -130,6 +135,7 @@ impl ApiConfig {
             config::boolean(lookup, "HYPERION_ALLOW_INSECURE_WEBHOOKS")?.unwrap_or(false);
         let allow_private_networks =
             config::boolean(lookup, "HYPERION_ALLOW_PRIVATE_NETWORKS")?.unwrap_or(false);
+        let alerts = AlertEndpoints::from_lookup(lookup)?;
         Ok(Self {
             database_url,
             listen,
@@ -144,6 +150,7 @@ impl ApiConfig {
             max_guard_text_bytes,
             allow_insecure_webhooks,
             allow_private_networks,
+            alerts,
         })
     }
 }

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use hyperion_db::Db;
 use hyperion_db::models::ops::ClaimedJob;
-use hyperion_providers::{PriceTable, build_client};
+use hyperion_providers::{AlertClient, PriceTable, build_client};
 
 use crate::prices::Prices;
 
@@ -19,6 +19,8 @@ pub struct Worker {
     pub db: Db,
     pub config: Arc<WorkerConfig>,
     pub client: reqwest::Client,
+    /// Slack and PagerDuty delivery, with the same egress rules as every other outbound call.
+    pub alerts: AlertClient,
     prices: Arc<Prices>,
 }
 
@@ -38,10 +40,12 @@ impl Worker {
     /// A client the egress policy refuses.
     pub fn new(db: Db, config: WorkerConfig) -> Result<Self, WorkerError> {
         let client = build_client(&config.egress).map_err(|_| WorkerError::Client)?;
+        let alerts = AlertClient::new(&config.egress).map_err(|_| WorkerError::Client)?;
         Ok(Self {
             db,
             config: Arc::new(config),
             client,
+            alerts,
             prices: Arc::new(Prices::default()),
         })
     }

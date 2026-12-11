@@ -1,5 +1,6 @@
-//! Rows of the monitoring tables: service-level objectives, their alerts, webhooks, and the online
-//! evaluator configuration the worker reads. Judges and calibration items are library rows.
+//! Rows of the monitoring tables: service-level objectives, their alerts, webhooks, alert channels,
+//! and the online evaluator configuration the worker reads. Judges and calibration items are
+//! library rows.
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::Value;
@@ -77,6 +78,35 @@ pub struct Webhook {
     pub secret_ciphertext: Vec<u8>,
     pub event_types: Vec<String>,
     pub is_enabled: bool,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// A project's Slack incoming webhook or PagerDuty routing key. The destination never leaves the
+/// server; `hint` is what the API shows instead.
+#[derive(Debug, Clone, sqlx::FromRow, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlertChannel {
+    pub id: Uuid,
+    pub org_id: Uuid,
+    pub project_id: Uuid,
+    /// `slack` or `pagerduty`.
+    pub kind: String,
+    pub name: String,
+    /// AES-256-GCM `nonce || ciphertext`; never serialized.
+    #[serde(skip_serializing)]
+    pub target_ciphertext: Vec<u8>,
+    /// Host and last four characters (Slack), or the last four (PagerDuty).
+    pub hint: String,
+    /// `us` or `eu` for a PagerDuty channel; `None` for Slack.
+    pub region: Option<String>,
+    pub event_types: Vec<String>,
+    pub is_enabled: bool,
+    pub last_delivery_at: Option<DateTime<Utc>>,
+    /// `succeeded` or `failed`; `None` before the first attempt.
+    pub last_delivery_status: Option<String>,
+    /// Fixed text describing the last failure, never the provider's body.
+    pub last_error: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

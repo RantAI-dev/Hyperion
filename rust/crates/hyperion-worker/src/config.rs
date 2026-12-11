@@ -7,16 +7,17 @@ use std::time::Duration;
 
 use hyperion_core::config::{self, Lookup};
 use hyperion_db::crypto::{KeyError, load_key};
-use hyperion_providers::EgressPolicy;
+use hyperion_providers::{AlertEndpoints, EgressPolicy};
 
 pub use hyperion_core::config::ConfigError;
 
 /// The job kinds the worker knows. `kinds` in the config narrows this list.
-pub const ALL_KINDS: [&str; 5] = [
+pub const ALL_KINDS: [&str; 6] = [
     "eval_run",
     "redteam_scan",
     "online_eval",
     "webhook",
+    "alert_delivery",
     "judge_calibrate",
 ];
 
@@ -47,6 +48,11 @@ pub struct WorkerConfig {
     /// `HYPERION_ENCRYPTION_KEY`, or `HYPERION_DATA_DIR/encryption.key`. A worker never creates a
     /// key: it must read the one the server wrote, or it decrypts nothing.
     pub encryption_key: Vec<u8>,
+    /// `HYPERION_PUBLIC_URL`: the address people reach this instance at, used for the button in a
+    /// Slack alert. Without it a delivery carries no link.
+    pub public_url: Option<String>,
+    /// `HYPERION_SLACK_WEBHOOK_BASE_URLS` and the PagerDuty Events API URLs.
+    pub alerts: AlertEndpoints,
 }
 
 // Written by hand so neither the key nor the database password can reach a log through `{:?}`.
@@ -66,6 +72,8 @@ impl std::fmt::Debug for WorkerConfig {
             .field("stop_timeout_seconds", &self.stop_timeout_seconds)
             .field("retention_days", &self.retention_days)
             .field("egress", &self.egress)
+            .field("public_url", &self.public_url)
+            .field("alerts", &self.alerts)
             .field("encryption_key", &"[redacted]")
             .finish()
     }
@@ -139,6 +147,8 @@ impl WorkerConfig {
             false,
         )
         .map_err(key_error)?;
+        let public_url = public_url(lookup)?;
+        let alerts = AlertEndpoints::from_lookup(lookup)?;
         Ok(Self {
             database_url,
             worker_id,
@@ -154,6 +164,8 @@ impl WorkerConfig {
                 max_body_bytes,
             },
             encryption_key,
+            public_url,
+            alerts,
         })
     }
 
@@ -172,7 +184,26 @@ impl WorkerConfig {
             retention_days: DEFAULT_RETENTION_DAYS,
             egress: EgressPolicy::default(),
             encryption_key: vec![7_u8; 32],
+            public_url: Some("https://hyperion.test".to_owned()),
+            alerts: AlertEndpoints::default(),
         }
+    }
+}
+
+/// `HYPERION_PUBLIC_URL`, the base of every absolute link an alert carries. The same rule the
+/// server applies, so a value one process accepts is not refused by the other.
+fn public_url(lookup: Lookup<'_>) -> Result<Option<String>, ConfigError> {
+    let Some(value) = config::optional(lookup, "HYPERION_PUBLIC_URL")? else {
+        return Ok(None);
+    };
+    let value = value.trim().trim_end_matches('/');
+    if value.starts_with("http://") || value.starts_with("https://") {
+        Ok(Some(value.to_owned()))
+    } else {
+        Err(ConfigError::new(
+            "HYPERION_PUBLIC_URL",
+            "must be an http:// or https:// URL",
+        ))
     }
 }
 

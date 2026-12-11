@@ -1,6 +1,6 @@
 //! Wire views for monitors and webhooks, as `packages/sdk/src/types/operations.ts`.
 use chrono::{DateTime, Utc};
-use hyperion_db::models::monitor::{AlertWithSlo, Slo, Webhook, WebhookDelivery};
+use hyperion_db::models::monitor::{AlertChannel, AlertWithSlo, Slo, Webhook, WebhookDelivery};
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -117,6 +117,58 @@ impl From<Webhook> for WebhookView {
 pub struct WebhookCreatedView {
     pub webhook: WebhookView,
     pub secret: String,
+}
+
+/// A Slack or PagerDuty channel. The destination is a secret, so a read shows only `hint`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlertChannelView {
+    pub id: Uuid,
+    pub project_id: Uuid,
+    pub kind: String,
+    pub name: String,
+    /// The host and last four characters (Slack), or the last four (PagerDuty).
+    pub hint: String,
+    /// `us` or `eu` for PagerDuty; `null` for Slack.
+    pub region: Option<String>,
+    pub event_types: Vec<String>,
+    pub is_enabled: bool,
+    #[serde(serialize_with = "hyperion_db::time::serialize_option")]
+    pub last_delivery_at: Option<DateTime<Utc>>,
+    pub last_delivery_status: Option<String>,
+    pub last_error: Option<String>,
+    #[serde(serialize_with = "hyperion_db::time::serialize")]
+    pub created_at: DateTime<Utc>,
+    #[serde(serialize_with = "hyperion_db::time::serialize")]
+    pub updated_at: DateTime<Utc>,
+}
+
+impl From<AlertChannel> for AlertChannelView {
+    fn from(channel: AlertChannel) -> Self {
+        Self {
+            id: channel.id,
+            project_id: channel.project_id,
+            kind: channel.kind,
+            name: channel.name,
+            hint: channel.hint,
+            region: channel.region,
+            event_types: channel.event_types,
+            is_enabled: channel.is_enabled,
+            last_delivery_at: channel.last_delivery_at,
+            last_delivery_status: channel.last_delivery_status,
+            last_error: channel.last_error,
+            created_at: channel.created_at,
+            updated_at: channel.updated_at,
+        }
+    }
+}
+
+/// Whether a test message reached the provider, and the status it answered with. Never its body.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlertTestView {
+    pub is_accepted: bool,
+    pub status_code: u16,
 }
 
 #[derive(Debug, Clone, Serialize)]

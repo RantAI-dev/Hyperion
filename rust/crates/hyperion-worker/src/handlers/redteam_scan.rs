@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use chrono::Utc;
 use hyperion_core::SuiteSpec;
-use hyperion_core::redteam::{ScanConfig, finding_from_trial, generate};
+use hyperion_core::redteam::{ScanConfig, Severity, finding_from_trial, generate};
 use hyperion_db::models::ops::ClaimedJob;
 use hyperion_db::models::redteam::RedteamScan;
 use hyperion_db::models::run::Run;
@@ -253,6 +253,9 @@ async fn record_findings(
         .await
         .map_err(JobError::from)?;
     let mut count = 0_i32;
+    // The event carries the worst finding, so a PagerDuty channel can page on high and critical
+    // without reading the findings table, and Slack can name the plugin that got through.
+    let mut worst: Option<(Severity, String)> = None;
     for trial in &report.trials {
         let Some(case) = cases.get(&trial.case_key) else {
             continue;
@@ -273,6 +276,12 @@ async fn record_findings(
         )
         .await
         .map_err(JobError::from)?;
+        if worst
+            .as_ref()
+            .is_none_or(|(severity, _)| finding.severity > *severity)
+        {
+            worst = Some((finding.severity, finding.plugin.as_str().to_owned()));
+        }
         count = count.saturating_add(1);
     }
     redteam::set_findings_count(&mut tx, org_id, scan.id, count)
@@ -282,6 +291,10 @@ async fn record_findings(
         .await
         .map_err(JobError::from)?;
     if count > 0 {
+        let (severity, plugin) = worst
+            .as_ref()
+            .map(|(severity, plugin)| (severity.as_str(), plugin.as_str()))
+            .unwrap_or(("low", ""));
         crate::events::emit(
             &mut tx,
             org_id,
@@ -291,6 +304,8 @@ async fn record_findings(
                 "scanId": scan.id,
                 "targetId": scan.target_id,
                 "findings": count,
+                "severity": severity,
+                "plugin": plugin,
             }),
         )
         .await?;

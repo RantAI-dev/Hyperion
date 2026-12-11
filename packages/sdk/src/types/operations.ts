@@ -93,6 +93,42 @@ export interface Webhook {
   createdAt: Instant;
 }
 
+/** A project's Slack incoming webhook or PagerDuty routing key. The destination is a secret: the
+ *  API shows `hint` (host and last four characters) and returns the URL or key never. */
+export interface AlertChannel {
+  id: Id;
+  projectId: Id;
+  kind: "slack" | "pagerduty";
+  name: string;
+  /** The host and last four characters of a Slack URL, or the last four of a routing key. */
+  hint: string;
+  /** The PagerDuty Events API region; `null` for Slack. */
+  region: "us" | "eu" | null;
+  eventTypes: AlertChannelEvent[];
+  isEnabled: boolean;
+  lastDeliveryAt: Instant | null;
+  lastDeliveryStatus: "succeeded" | "failed" | null;
+  /** Fixed text describing the last failure, never the provider's body. */
+  lastError: string | null;
+  createdAt: Instant;
+  updatedAt: Instant;
+}
+
+/** A completed run or a piece of feedback is not an incident, so PagerDuty is offered only these. */
+export type AlertChannelEvent =
+  | "run.completed"
+  | "run.regressed"
+  | "slo.breached"
+  | "slo.recovered"
+  | "redteam.finding_found"
+  | "feedback.received";
+
+/** Whether a synchronous test message reached the provider, and the status it answered with. */
+export interface AlertChannelTest {
+  isAccepted: boolean;
+  statusCode: number;
+}
+
 /** A judge's settings: a secret is named, never carried. */
 export interface JudgeConfig {
   baseUrl?: string;

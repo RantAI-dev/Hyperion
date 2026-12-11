@@ -391,7 +391,7 @@ fn is_retryable_status(status: u16, retry_on_5xx: bool) -> bool {
 /// Parses a `Retry-After` value: delay-seconds, or an HTTP-date in the past
 /// or future (the delay is clamped at zero). Anything else is ignored, so
 /// the caller falls back to exponential backoff.
-fn parse_retry_after(raw: &str) -> Option<Duration> {
+pub(crate) fn parse_retry_after(raw: &str) -> Option<Duration> {
     let raw = raw.trim();
     if let Ok(secs) = raw.parse::<u64>() {
         return Some(Duration::from_millis(

@@ -2,6 +2,7 @@
 //! a file here instead of editing the handlers in another one.
 
 pub mod admin;
+pub mod alert_channels;
 pub mod annotation;
 pub mod api_keys;
 pub mod auth;
@@ -76,6 +77,7 @@ pub fn router() -> Router<AppState> {
         .merge(annotation::routes())
         .merge(monitors::routes())
         .merge(webhooks::routes())
+        .merge(alert_channels::routes())
         .merge(playground::routes())
         .merge(runs::routes())
         .merge(gate::routes())

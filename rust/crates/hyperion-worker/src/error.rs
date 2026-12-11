@@ -3,6 +3,8 @@
 //! `last_error` stores the registry code only: an upstream body, SQL or a secret must never reach
 //! the job row. The detail goes to the log at the same moment.
 
+use std::time::Duration;
+
 /// How one job attempt ended.
 #[derive(Debug, Clone)]
 pub struct JobError {
@@ -15,6 +17,9 @@ pub struct JobError {
     /// The worker no longer holds the job's lease, so the attempt changed nothing and must not be
     /// counted as a failure.
     pub lease_lost: bool,
+    /// A dependency asked for a specific delay before the next attempt (`Retry-After`). It replaces
+    /// the queue's exponential back-off; `None` lets the queue decide.
+    pub retry_after: Option<Duration>,
 }
 
 impl JobError {
@@ -26,6 +31,7 @@ impl JobError {
             retryable: false,
             detail: None,
             lease_lost: false,
+            retry_after: None,
         }
     }
 
@@ -37,6 +43,7 @@ impl JobError {
             retryable: true,
             detail: None,
             lease_lost: false,
+            retry_after: None,
         }
     }
 
@@ -48,6 +55,7 @@ impl JobError {
             retryable: true,
             detail: Some(detail.into()),
             lease_lost: false,
+            retry_after: None,
         }
     }
 
@@ -59,6 +67,7 @@ impl JobError {
             retryable: false,
             detail: Some(detail.into()),
             lease_lost: false,
+            retry_after: None,
         }
     }
 
@@ -76,6 +85,7 @@ impl JobError {
             retryable: true,
             detail: Some(detail.into()),
             lease_lost: false,
+            retry_after: None,
         }
     }
 
@@ -92,6 +102,13 @@ impl JobError {
         self
     }
 
+    /// Delays the next attempt by what a dependency asked for.
+    #[must_use]
+    pub fn with_retry_after(mut self, delay: Duration) -> Self {
+        self.retry_after = Some(delay);
+        self
+    }
+
     /// The queue requeued this job as stale and another worker may hold it now. The handler rolled
     /// back, so nothing it wrote survives; the loop logs it and does not count it as a failure.
     #[must_use]
@@ -101,6 +118,7 @@ impl JobError {
             retryable: false,
             detail: Some("the job lease was lost before the final commit".to_owned()),
             lease_lost: true,
+            retry_after: None,
         }
     }
 

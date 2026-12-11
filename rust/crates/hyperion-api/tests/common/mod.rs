@@ -152,6 +152,34 @@ impl TestApp {
         allow_private_networks: bool,
         public_url: Option<String>,
     ) -> Self {
+        Self::with_all_alert_endpoints(
+            open_signup,
+            web_dir,
+            embed_dir,
+            trust_proxy,
+            allow_private_networks,
+            public_url,
+            hyperion_providers::AlertEndpoints::default(),
+        )
+        .await
+    }
+
+    /// A fresh database whose Slack and PagerDuty endpoints point at a local catcher, with private
+    /// networks reachable so the catcher on loopback can answer.
+    pub async fn with_alert_endpoints(alerts: hyperion_providers::AlertEndpoints) -> Self {
+        Self::with_all_alert_endpoints(true, None, None, false, true, None, alerts).await
+    }
+
+    /// A fresh database and the router on top of it, with every option set.
+    pub async fn with_all_alert_endpoints(
+        open_signup: bool,
+        web_dir: Option<std::path::PathBuf>,
+        embed_dir: Option<std::path::PathBuf>,
+        trust_proxy: bool,
+        allow_private_networks: bool,
+        public_url: Option<String>,
+        alerts: hyperion_providers::AlertEndpoints,
+    ) -> Self {
         let db = TestDb::new().await;
         let config = ApiConfig {
             database_url: String::new(),
@@ -167,6 +195,7 @@ impl TestApp {
             max_guard_text_bytes: 65_536,
             allow_insecure_webhooks: false,
             allow_private_networks,
+            alerts,
         };
         let state = AppState::new(db.db.clone(), config).unwrap();
         Self {
