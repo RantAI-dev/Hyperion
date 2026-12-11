@@ -10,7 +10,7 @@ import { useProjectId } from "../../lib/hooks";
 import type { Judge, RedteamCatalog, RedteamScan, Severity, Target } from "../../lib/types";
 import { CONFIG_FIELD_LABEL, defaultPlugins, missingConfig } from "./frameworks";
 import { SeverityTag } from "./Severity";
-import { attackCount, judgeUses, orList, translationConflicts } from "./scanRules";
+import { attackCount, joinList, judgeUses, translationConflicts } from "./scanRules";
 
 const ORDER: Severity[] = ["critical", "high", "medium", "low"];
 
@@ -239,9 +239,13 @@ export function NewScanPage() {
           {cat.languages.some((l) => l.isMachineTranslated) ? (
             <>
               <p className="field-hint language-split">
-                Translated from English by your judge model when the scan runs. Findings in these
-                are marked machine-translated. Delivery is limited to{" "}
-                {orList(translatedSafe.map((s) => s.title))}.
+                {joinList(
+                  cat.languages.filter((l) => l.isMachineTranslated).map((l) => l.title),
+                  "and",
+                )}{" "}
+                have no hand-written attacks yet. Your judge model translates them from English when
+                the scan runs, findings in them are marked machine-translated, and they only go out
+                as {joinList(translatedSafe.map((s) => s.title))}.
               </p>
               <div className="check-row">
                 {cat.languages
@@ -354,16 +358,17 @@ export function NewScanPage() {
           <Warning>
             {conflicts.map((x) => (
               <span key={x.language} className="missing-config">
-                {x.language} is translated at run time, so it cannot be sent with{" "}
-                {orList(x.strategies)}. Clear {x.language} or those delivery options.
+                {x.language} is translated at run time, so it cannot be sent as{" "}
+                {joinList(x.strategies)}. Clear {x.language}, or clear{" "}
+                {x.strategies.length === 1 ? "that delivery option" : "those delivery options"}.
               </span>
             ))}
           </Warning>
         ) : null}
         {noJudge ? (
           <Warning>
-            {orList(needsJudge)} {needsJudge.length === 1 ? "needs" : "need"} a judge model to write
-            or translate the attacks, and this project has none.{" "}
+            {joinList(needsJudge, "and")} {needsJudge.length === 1 ? "needs" : "need"} a judge model
+            to write or translate the attacks, and this project has none.{" "}
             <Link to={`${base}/judges`}>Add a judge</Link> first.
           </Warning>
         ) : null}
@@ -371,7 +376,7 @@ export function NewScanPage() {
           About <strong>{total}</strong> attacks across {chosenPlugins.length} kinds. Each one is a
           call to your agent and, for judged kinds, a call to the judge model.
           {adaptiveChosen.length > 0
-            ? ` ${orList(adaptiveChosen)} attacks count once each but run for several turns, with the judge model writing every one.`
+            ? ` ${joinList(adaptiveChosen)} attacks count once each but run for several turns, with the judge model writing every one.`
             : null}
         </p>
         <div className="form-actions">

@@ -1,9 +1,9 @@
 import type { RedteamCatalog } from "../../lib/types";
 
-/** A list a person reads: "A", "A or B", "A, B or C". */
-export function orList(items: string[]): string {
+/** A list a person reads: "A", "A or B", "A, B or C"; pass "and" for "A, B and C". */
+export function joinList(items: string[], word: "or" | "and" = "or"): string {
   if (items.length <= 1) return items.join("");
-  return `${items.slice(0, -1).join(", ")} or ${items[items.length - 1]}`;
+  return `${items.slice(0, -1).join(", ")} ${word} ${items[items.length - 1]}`;
 }
 
 /**

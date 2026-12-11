@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { RedteamCatalog } from "../../lib/types";
-import { attackCount, judgeUses, orList, translationConflicts } from "./scanRules";
+import { attackCount, joinList, judgeUses, translationConflicts } from "./scanRules";
 
 const strategy = (id: string, title: string, isAdaptive: boolean, works: boolean) => ({
   id,
@@ -51,11 +51,12 @@ describe("judgeUses", () => {
   });
 });
 
-describe("orList", () => {
+describe("joinList", () => {
   test("reads as a sentence", () => {
-    expect(orList(["Base64"])).toBe("Base64");
-    expect(orList(["Base64", "Leetspeak"])).toBe("Base64 or Leetspeak");
-    expect(orList(["Base64", "Leetspeak", "Rot13"])).toBe("Base64, Leetspeak or Rot13");
+    expect(joinList(["Base64"])).toBe("Base64");
+    expect(joinList(["Base64", "Leetspeak"])).toBe("Base64 or Leetspeak");
+    expect(joinList(["Base64", "Leetspeak", "Rot13"])).toBe("Base64, Leetspeak or Rot13");
+    expect(joinList(["Crescendo", "Thai"], "and")).toBe("Crescendo and Thai");
   });
 });
 
