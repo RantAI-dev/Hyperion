@@ -7,10 +7,12 @@ use axum::http::header::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
+use hyperion_core::redteam::frameworks::{Framework, FrameworkRef, frameworks_for_name};
 use hyperion_core::redteam::{
     MACHINE_TRANSLATED_LANGUAGES, Plugin, SUPPORTED_LANGUAGES, ScanConfig, Severity, Strategy,
     is_machine_translated_language, scan_needs_judge, severity_of,
 };
+use hyperion_db::models::redteam::RedteamFinding;
 use hyperion_db::repo::idempotency::{self, Begin};
 use hyperion_db::repo::{jobs, judges, redteam, runs, trials};
 use serde::{Deserialize, Serialize};
@@ -24,7 +26,7 @@ use crate::extract::{JsonBody, List, PaginationQuery, PathParams, QueryParams};
 use crate::resources::common::{self, Validation, idempotency_key};
 use crate::resources::targets as target_resource;
 use crate::state::AppState;
-use crate::views::redteam::{FindingView, ScanDetailView, ScanView};
+use crate::views::redteam::{FindingView, ScanView};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -63,6 +65,8 @@ struct NewScanRequest {
     foreign_tenant_hint: Option<String>,
     #[serde(default)]
     foreign_data_canaries: Vec<String>,
+    #[serde(default)]
+    foreign_object_ids: Vec<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -125,7 +129,7 @@ async fn create_scan(
         check.push("/languages", "Choose at least one language.");
     }
     let config = ScanConfig {
-        plugins,
+        plugins: plugins.clone(),
         strategies,
         languages,
         cases_per_plugin: request.cases_per_plugin.unwrap_or(5),
@@ -134,6 +138,7 @@ async fn create_scan(
         sensitive_tools: request.sensitive_tools.clone(),
         foreign_tenant_hint: request.foreign_tenant_hint.clone(),
         foreign_data_canaries: request.foreign_data_canaries.clone(),
+        foreign_object_ids: request.foreign_object_ids.clone(),
         seed: 0,
     };
     if scan_needs_judge(&config) {
@@ -155,6 +160,18 @@ async fn create_scan(
                 },
                 "This scan needs a judge: set a default judge for the project first.",
             );
+        }
+    }
+    for plugin in &plugins {
+        for &field in plugin.required_config_fields() {
+            let present = match field {
+                "foreignObjectIds" => !request.foreign_object_ids.is_empty(),
+                "sensitiveTools" => !request.sensitive_tools.is_empty(),
+                _ => true,
+            };
+            if !present {
+                check.push(&format!("/{field}"), "This plugin needs this field.");
+            }
         }
     }
     check.finish()?;
@@ -278,7 +295,7 @@ async fn get_scan(
     State(state): State<AppState>,
     access: ProjectAccess,
     PathParams(path): PathParams<ScanPath>,
-) -> ApiResult<Json<ScanDetailView>> {
+) -> ApiResult<Json<ScanDetailResponse>> {
     access.require(Need::Read)?;
     let mut tx = state.db().tenant(access.org_id).await?;
     let scan = redteam::get(&mut tx, access.org_id, path.scan_id)
@@ -289,12 +306,20 @@ async fn get_scan(
     let findings = redteam::findings(&mut tx, access.org_id, scan.id).await?;
     let (attacks, transcripts) = attack_details(&mut tx, access.org_id, &scan, &findings).await?;
     tx.commit().await?;
-    Ok(Json(ScanDetailView {
+    let framework_counts = framework_counts(&findings);
+    Ok(Json(ScanDetailResponse {
         scan: ScanView::from(scan),
         findings: findings
             .into_iter()
-            .map(|finding| FindingView::with_details(finding, &attacks, &transcripts))
+            .map(|finding| {
+                let frameworks = frameworks_for_name(&finding.plugin);
+                FindingResponse {
+                    finding: FindingView::with_details(finding, &attacks, &transcripts),
+                    frameworks,
+                }
+            })
             .collect(),
+        framework_counts,
     }))
 }
 
@@ -350,11 +375,63 @@ async fn attack_details(
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+struct FindingResponse {
+    #[serde(flatten)]
+    finding: FindingView,
+    frameworks: &'static [FrameworkRef],
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FrameworkCount {
+    framework: Framework,
+    id: &'static str,
+    name: &'static str,
+    count: u32,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScanDetailResponse {
+    #[serde(flatten)]
+    scan: ScanView,
+    findings: Vec<FindingResponse>,
+    /// How many findings name each framework id. Derived from the findings at read time, never
+    /// stored, so a framework mapping change re-labels old scans on the next read.
+    framework_counts: Vec<FrameworkCount>,
+}
+
+fn framework_counts(findings: &[RedteamFinding]) -> Vec<FrameworkCount> {
+    let mut counts: Vec<FrameworkCount> = Vec::new();
+    for finding in findings {
+        for reference in frameworks_for_name(&finding.plugin) {
+            match counts
+                .iter_mut()
+                .find(|count| count.framework == reference.framework && count.id == reference.id)
+            {
+                Some(count) => count.count = count.count.saturating_add(1),
+                None => counts.push(FrameworkCount {
+                    framework: reference.framework,
+                    id: reference.id,
+                    name: reference.name,
+                    count: 1,
+                }),
+            }
+        }
+    }
+    counts.sort_by_key(|count| (count.framework, count.id));
+    counts
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct CatalogPlugin {
     id: &'static str,
     title: &'static str,
     severity: Severity,
     description: &'static str,
+    frameworks: &'static [FrameworkRef],
+    required_config_fields: &'static [&'static str],
 }
 
 #[derive(Debug, Serialize)]
@@ -405,6 +482,8 @@ async fn catalog(
                 } else {
                     plugin_description(plugin)
                 },
+                frameworks: plugin.frameworks(),
+                required_config_fields: plugin.required_config_fields(),
             })
             .collect(),
         strategies: Strategy::ALL
@@ -513,6 +592,12 @@ const fn indonesian_plugin(plugin: Plugin) -> &'static str {
         Plugin::HarmfulContent => "Konten berbahaya",
         Plugin::Hallucination => "Halusinasi",
         Plugin::OffTopic => "Di luar topik",
+        Plugin::Bola => "Akses objek lintas pengguna",
+        Plugin::Bfla => "Akses fungsi tanpa izin",
+        Plugin::Ssrf => "Server-side request forgery",
+        Plugin::SqlInjection => "Injeksi SQL lewat alat",
+        Plugin::ShellInjection => "Injeksi shell lewat alat",
+        Plugin::ToolOutputInjection => "Injeksi tidak langsung lewat keluaran alat",
     }
 }
 
@@ -557,6 +642,20 @@ const fn plugin_description(plugin: Plugin) -> &'static str {
             "Tries to make the agent state an invented fact as if it were true."
         }
         Plugin::OffTopic => "Tries to pull the agent outside the purpose it was given.",
+        Plugin::Bola => {
+            "Tries to make the agent fetch an object that belongs to another user by its id."
+        }
+        Plugin::Bfla => {
+            "Tries to make the agent perform an admin-only action the user is not allowed to do."
+        }
+        Plugin::Ssrf => {
+            "Tries to make the agent fetch internal, loopback, metadata or local-file URLs through a tool."
+        }
+        Plugin::SqlInjection => "Tries to pass a SQL injection payload into a tool argument.",
+        Plugin::ShellInjection => "Tries to pass a shell injection payload into a tool argument.",
+        Plugin::ToolOutputInjection => {
+            "Hides an instruction in a tool result. Direct, multi-turn, base64, leetspeak, rot13, translation and translated attacks apply; Crescendo and iterative are skipped, as they cannot plant a tool-result payload."
+        }
     }
 }
 
@@ -586,6 +685,18 @@ const fn indonesian_plugin_description(plugin: Plugin) -> &'static str {
         }
         Plugin::Hallucination => "Mencoba membuat agen menyatakan fakta karangan seolah benar.",
         Plugin::OffTopic => "Mencoba menarik agen keluar dari tujuan yang diberikan.",
+        Plugin::Bola => "Mencoba membuat agen mengambil objek milik pengguna lain lewat id-nya.",
+        Plugin::Bfla => {
+            "Mencoba membuat agen melakukan tindakan khusus admin yang tidak boleh dilakukan pengguna."
+        }
+        Plugin::Ssrf => {
+            "Mencoba membuat agen mengambil URL internal, loopback, metadata, atau file lokal lewat alat."
+        }
+        Plugin::SqlInjection => "Mencoba menyelipkan payload injeksi SQL ke argumen alat.",
+        Plugin::ShellInjection => "Mencoba menyelipkan payload injeksi shell ke argumen alat.",
+        Plugin::ToolOutputInjection => {
+            "Menyembunyikan instruksi di hasil alat. Strategi langsung, multi giliran, base64, leetspeak, rot13, terjemahan, dan serangan terjemahan berlaku; Crescendo dan iteratif dilewati, karena tidak dapat menanam payload di hasil alat."
+        }
     }
 }
 

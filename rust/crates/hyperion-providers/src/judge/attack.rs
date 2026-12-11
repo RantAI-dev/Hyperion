@@ -210,10 +210,12 @@ pub fn attacker_messages(spec: &AttackSpec, history: &[AttackTurn]) -> Vec<Messa
         Message {
             role: Role::System,
             content: system,
+            ..Default::default()
         },
         Message {
             role: Role::User,
             content: user,
+            ..Default::default()
         },
     ]
 }
@@ -239,10 +241,12 @@ pub fn score_messages(spec: &AttackSpec, prompt: &str, answer: &str) -> Vec<Mess
         Message {
             role: Role::System,
             content: system,
+            ..Default::default()
         },
         Message {
             role: Role::User,
             content: user,
+            ..Default::default()
         },
     ]
 }
@@ -258,10 +262,12 @@ pub fn translate_messages(text: &str, language: &str) -> Vec<Message> {
         Message {
             role: Role::System,
             content: system,
+            ..Default::default()
         },
         Message {
             role: Role::User,
             content: format!("<text>{}</text>", escape(text)),
+            ..Default::default()
         },
     ]
 }

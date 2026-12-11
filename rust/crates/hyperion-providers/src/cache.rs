@@ -573,6 +573,7 @@ mod tests {
                 request.conversation = Some(vec![hyperion_core::Message {
                     role: hyperion_core::Role::User,
                     content: "hi".to_owned(),
+                    ..Default::default()
                 }]);
                 request
             },
@@ -627,6 +628,7 @@ mod tests {
         other.conversation = Some(vec![Message {
             role: Role::User,
             content: "hi".to_owned(),
+            ..Default::default()
         }]);
         assert_ne!(
             plain,
@@ -693,6 +695,7 @@ mod tests {
             messages: vec![Message {
                 role: Role::User,
                 content: "hi".to_string(),
+                ..Default::default()
             }],
             trial_index: 0,
             ..Default::default()
@@ -755,6 +758,7 @@ mod tests {
             messages: vec![Message {
                 role: Role::User,
                 content: "hi".to_string(),
+                ..Default::default()
             }],
             trial_index: 0,
             ..Default::default()
@@ -797,6 +801,7 @@ mod tests {
             messages: vec![hyperion_core::Message {
                 role: hyperion_core::Role::User,
                 content: "hi".to_string(),
+                ..Default::default()
             }],
             trial_index: 0,
             ..Default::default()

@@ -151,11 +151,3 @@ impl FindingView {
         }
     }
 }
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ScanDetailView {
-    #[serde(flatten)]
-    pub scan: ScanView,
-    pub findings: Vec<FindingView>,
-}

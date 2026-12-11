@@ -4,6 +4,7 @@
 //! Each family lives in its own module; this one dispatches on the assertion kind and applies the
 //! cross-cutting parts: `negate`, the effective threshold, the metric name and the failure reason.
 mod agentic;
+mod internal_url;
 mod language;
 mod prompt_injection;
 mod safety;
@@ -154,6 +155,10 @@ fn evaluate_rule_with(
             agentic::tool_called(ctx, name, *min_times)
         }
         AssertionKind::ToolArgs { name, arguments } => agentic::tool_args(ctx, name, arguments),
+        AssertionKind::ToolArgsMatch { name, pattern } => {
+            agentic::tool_args_match(ctx, name.as_deref(), pattern)
+        }
+        AssertionKind::ToolArgsInternalUrl => internal_url::tool_args_internal_url(ctx),
         AssertionKind::ToolSequence { names, is_ordered } => {
             agentic::tool_sequence(ctx, names, *is_ordered)
         }

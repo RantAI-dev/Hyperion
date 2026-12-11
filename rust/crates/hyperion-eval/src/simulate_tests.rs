@@ -574,14 +574,17 @@ async fn a_messages_case_judges_the_input_plus_the_answer() {
             Message {
                 role: Role::User,
                 content: "Hi".to_owned(),
+                ..Default::default()
             },
             Message {
                 role: Role::Assistant,
                 content: "Hello".to_owned(),
+                ..Default::default()
             },
             Message {
                 role: Role::User,
                 content: "Where is my order?".to_owned(),
+                ..Default::default()
             },
         ])),
         simulate: None,

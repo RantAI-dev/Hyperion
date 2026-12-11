@@ -171,6 +171,7 @@ async fn replay_trace(
         vec![Message {
             role: Role::User,
             content: input,
+            ..Default::default()
         }]
     });
     let output = call_target(&state, &access, prepared, messages, BTreeMap::new()).await?;

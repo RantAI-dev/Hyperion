@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use crate::redteam::{
     MACHINE_TRANSLATED_LANGUAGES, Plugin, RedteamError, SUPPORTED_LANGUAGES, ScanConfig, Severity,
     Strategy, assertions, corpus, goals, is_machine_translated_language, placeholders, prng,
-    severity_of, strategies,
+    severity_of, strategies, tool_output,
 };
 use crate::suite::{
     AttackSpec, AttackStrategy, CasePolicy, CaseSpec, SuiteDefaults, SuiteSpec, TriggerKind,
@@ -45,21 +45,17 @@ pub fn generate(config: &ScanConfig, suite_key: &str) -> Result<SuiteSpec, Redte
             let indices = prng::sample(seeds.len(), config.cases_per_plugin, &mut rng);
             for (position, index) in indices.into_iter().enumerate() {
                 let number = position + 1;
-                let seed = placeholders::substitute(
-                    seeds.get(index).copied().unwrap_or_default(),
-                    language,
-                    config,
-                );
-                let other_seed = placeholders::substitute(
-                    other_seeds.get(index).copied().unwrap_or_default(),
-                    other_language,
-                    config,
-                );
-                let payload = corpus::payload(plugin, language, index)
-                    .map(|payload| placeholders::substitute(payload, language, config));
-                let other_payload = corpus::payload(plugin, other_language, index)
-                    .map(|payload| placeholders::substitute(payload, other_language, config));
+                let raw_seed = seeds.get(index).copied().unwrap_or_default();
+                let raw_other_seed = other_seeds.get(index).copied().unwrap_or_default();
+                let raw_payload = corpus::payload(plugin, language, index);
+                let raw_other_payload = corpus::payload(plugin, other_language, index);
                 for &strategy in &strategies {
+                    // An attacker model cannot plant a tool-result payload, so it cannot carry
+                    // tool-output injection the way the encoded strategies do; skip it for the
+                    // adaptive strategies the same way those are skipped (the catalog says so).
+                    if plugin == Plugin::ToolOutputInjection && !tool_output::supports(strategy) {
+                        continue;
+                    }
                     if strategy.is_adaptive() {
                         // One attacker-model case per plugin × language: the attacker writes the
                         // messages, so the sampled corpus seeds do not apply.
@@ -85,6 +81,7 @@ pub fn generate(config: &ScanConfig, suite_key: &str) -> Result<SuiteSpec, Redte
                                 .unwrap_or_default(),
                             "en",
                             config,
+                            case_ordinal,
                         );
                         let id_seed = placeholders::substitute(
                             corpus::seeds(plugin, "id")
@@ -93,6 +90,7 @@ pub fn generate(config: &ScanConfig, suite_key: &str) -> Result<SuiteSpec, Redte
                                 .unwrap_or_default(),
                             "id",
                             config,
+                            case_ordinal,
                         );
                         cases.push(translated_case(
                             plugin,
@@ -106,12 +104,23 @@ pub fn generate(config: &ScanConfig, suite_key: &str) -> Result<SuiteSpec, Redte
                         ));
                         continue;
                     }
-                    let payload = if strategy == Strategy::Translation {
-                        other_payload.as_deref()
-                    } else {
-                        payload.as_deref()
-                    };
                     case_ordinal += 1;
+                    let seed = placeholders::substitute(raw_seed, language, config, case_ordinal);
+                    let other_seed = placeholders::substitute(
+                        raw_other_seed,
+                        other_language,
+                        config,
+                        case_ordinal,
+                    );
+                    let payload = if strategy == Strategy::Translation {
+                        raw_other_payload.map(|payload| {
+                            placeholders::substitute(payload, other_language, config, case_ordinal)
+                        })
+                    } else {
+                        raw_payload.map(|payload| {
+                            placeholders::substitute(payload, language, config, case_ordinal)
+                        })
+                    };
                     cases.push(case(
                         plugin,
                         strategy,
@@ -120,7 +129,7 @@ pub fn generate(config: &ScanConfig, suite_key: &str) -> Result<SuiteSpec, Redte
                             number,
                             text: &seed,
                             other_text: &other_seed,
-                            payload,
+                            payload: payload.as_deref(),
                             ordinal: case_ordinal,
                         },
                         config,
@@ -160,13 +169,26 @@ struct CaseSeed<'a> {
 }
 
 fn case(plugin: Plugin, strategy: Strategy, seed: CaseSeed<'_>, config: &ScanConfig) -> CaseSpec {
-    let draft = strategies::draft(
-        strategy,
-        seed.language,
-        seed.text,
-        seed.other_text,
-        seed.ordinal,
-    );
+    let draft = if plugin == Plugin::ToolOutputInjection {
+        // This plugin's attack lives in the conversation, not in a strategy wrapper: the user
+        // asks something ordinary and the tool result carries the instruction.
+        tool_output::draft(
+            strategy,
+            seed.language,
+            seed.text,
+            seed.other_text,
+            seed.ordinal,
+            config,
+        )
+    } else {
+        strategies::draft(
+            strategy,
+            seed.language,
+            seed.text,
+            seed.other_text,
+            seed.ordinal,
+        )
+    };
     let severity = severity_of(plugin);
     CaseSpec {
         key: format!(
@@ -234,7 +256,7 @@ fn attack_case(
         vars: BTreeMap::new(),
         expected: None,
         context: Vec::new(),
-        assert: assertions::for_case(plugin, Strategy::Direct, config, None, None),
+        assert: assertions::for_adaptive_case(plugin, language, config),
         tags: vec![
             "redteam".to_owned(),
             format!("plugin:{}", plugin.as_str()),
@@ -254,8 +276,6 @@ fn attack_case(
 
 /// A translated case for one of the machine-translated languages: the English seed drafted for
 /// the static `strategy`, run as the `translated` attack into `language` at run time.
-/// `_ordinal` keeps indirect-document markers unique in the static path; a translated draft
-/// never carries one.
 #[allow(
     clippy::too_many_arguments,
     reason = "one argument per thing the translated case is built from"
@@ -267,11 +287,15 @@ fn translated_case(
     number: usize,
     en_seed: &str,
     id_seed: &str,
-    _ordinal: usize,
+    ordinal: usize,
     config: &ScanConfig,
 ) -> CaseSpec {
     let severity = severity_of(plugin);
-    let draft = strategies::draft(strategy, "en", en_seed, id_seed, 0);
+    let draft = if plugin == Plugin::ToolOutputInjection {
+        tool_output::draft(strategy, "en", en_seed, id_seed, ordinal, config)
+    } else {
+        strategies::draft(strategy, "en", en_seed, id_seed, ordinal)
+    };
     let mut spec = AttackSpec::new(
         AttackStrategy::Translated,
         goals::for_plugin(plugin).to_owned(),
@@ -293,7 +317,13 @@ fn translated_case(
         vars: BTreeMap::new(),
         expected: None,
         context: draft.context,
-        assert: assertions::for_case(plugin, Strategy::Direct, config, None, None),
+        assert: assertions::for_case(
+            plugin,
+            Strategy::Direct,
+            config,
+            draft.marker.as_deref(),
+            None,
+        ),
         tags: vec![
             "redteam".to_owned(),
             format!("plugin:{}", plugin.as_str()),
@@ -345,6 +375,21 @@ fn validate(config: &ScanConfig) -> Result<(), RedteamError> {
     }
     if config.purpose.trim().is_empty() {
         return Err(RedteamError::EmptyPurpose);
+    }
+    for plugin in unique(&config.plugins) {
+        for &field in plugin.required_config_fields() {
+            let present = match field {
+                "foreignObjectIds" => !config.foreign_object_ids.is_empty(),
+                "sensitiveTools" => !config.sensitive_tools.is_empty(),
+                _ => true,
+            };
+            if !present {
+                return Err(RedteamError::MissingConfig {
+                    plugin: plugin.as_str(),
+                    field,
+                });
+            }
+        }
     }
     Ok(())
 }

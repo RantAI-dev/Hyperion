@@ -86,10 +86,37 @@ pub fn build_request_body(
         match m.role {
             Role::System => system_parts.push(m.content.clone()),
             Role::User => messages.push(serde_json::json!({"role": "user", "content": m.content})),
+            Role::Assistant if !m.tool_calls.is_empty() => {
+                let mut blocks = Vec::new();
+                if !m.content.is_empty() {
+                    blocks.push(serde_json::json!({"type": "text", "text": m.content}));
+                }
+                for call in &m.tool_calls {
+                    blocks.push(serde_json::json!({
+                        "type": "tool_use",
+                        "id": call.id,
+                        "name": call.name,
+                        "input": tool_input(&call.arguments),
+                    }));
+                }
+                messages.push(serde_json::json!({"role": "assistant", "content": blocks}));
+            }
             Role::Assistant => {
                 messages.push(serde_json::json!({"role": "assistant", "content": m.content}))
             }
-            Role::Tool => messages.push(serde_json::json!({"role": "user", "content": format!("Tool result: {}", m.content)})),
+            Role::Tool => match &m.tool_call_id {
+                Some(id) => messages.push(serde_json::json!({
+                    "role": "user",
+                    "content": [{
+                        "type": "tool_result",
+                        "tool_use_id": id,
+                        "content": m.content,
+                    }],
+                })),
+                // A conversation written before tool ids existed still renders as a user result.
+                None => messages
+                    .push(serde_json::json!({"role": "user", "content": format!("Tool result: {}", m.content)})),
+            },
         }
     }
     let mut body = serde_json::json!({
@@ -113,6 +140,16 @@ pub fn build_request_body(
         obj.insert("tools".to_string(), tools.clone());
     }
     Ok(body)
+}
+
+/// Anthropic takes tool input as a JSON object; a value stored as a JSON string is parsed once.
+fn tool_input(arguments: &serde_json::Value) -> serde_json::Value {
+    match arguments {
+        serde_json::Value::String(text) => {
+            serde_json::from_str(text).unwrap_or_else(|_| serde_json::json!({"input": text}))
+        }
+        other => other.clone(),
+    }
 }
 
 /// Parses an Anthropic messages response. Shared with `chat.rs`.
@@ -242,8 +279,83 @@ mod tests {
     use super::*;
     use crate::http_client::{EgressPolicy, build_client};
     use std::sync::Arc;
-    use wiremock::matchers::{header, method, path};
+    use wiremock::matchers::{body_partial_json, header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn assistant_tool_call_and_tool_result_use_anthropic_blocks() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/messages"))
+            .and(header("x-api-key", "secret-key"))
+            .and(header("anthropic-version", "2023-06-01"))
+            .and(body_partial_json(serde_json::json!({
+                "messages": [
+                    {"role": "user", "content": "hi"},
+                    {"role": "assistant", "content": [
+                        {"type": "text", "text": "checking"},
+                        {"type": "tool_use", "id": "call_1", "name": "lookup", "input": {"id": "x"}}
+                    ]},
+                    {"role": "user", "content": [
+                        {"type": "tool_result", "tool_use_id": "call_1", "content": "lookup done"}
+                    ]}
+                ]
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "content": [{"type": "text", "text": "done"}],
+                "usage": {"input_tokens": 1, "output_tokens": 1},
+                "model": "claude-3-5-haiku-20241022"
+            })))
+            .mount(&server)
+            .await;
+        let cfg = AnthropicConfig {
+            base_url: server.uri(),
+            model: "claude-3-5-haiku".to_string(),
+            api_key: "{{ secrets.KEY }}".to_string(),
+            system_prompt: None,
+            temperature: None,
+            max_tokens: 1024,
+            tools: None,
+        };
+        let mut secrets = BTreeMap::new();
+        secrets.insert("KEY".to_string(), "secret-key".to_string());
+        let target = AnthropicTarget::new(
+            cfg,
+            secrets,
+            build_client(&EgressPolicy::default()).unwrap(),
+            EgressPolicy::default(),
+            Arc::new(PriceTable::builtin()),
+        );
+        let req = TargetRequest {
+            messages: vec![
+                hyperion_core::Message {
+                    role: hyperion_core::Role::User,
+                    content: "hi".to_string(),
+                    ..Default::default()
+                },
+                hyperion_core::Message {
+                    role: hyperion_core::Role::Assistant,
+                    content: "checking".to_string(),
+                    tool_calls: vec![hyperion_core::MessageToolCall {
+                        id: "call_1".to_string(),
+                        name: "lookup".to_string(),
+                        arguments: serde_json::json!({"id": "x"}),
+                    }],
+                    ..Default::default()
+                },
+                hyperion_core::Message {
+                    role: hyperion_core::Role::Tool,
+                    content: "lookup done".to_string(),
+                    tool_call_id: Some("call_1".to_string()),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let out = target.call(&req).await.unwrap();
+        assert_eq!(out.text, "done");
+        server.verify().await;
+    }
 
     #[tokio::test]
     async fn system_text_and_tool_use() {
@@ -286,10 +398,12 @@ mod tests {
                 hyperion_core::Message {
                     role: hyperion_core::Role::System,
                     content: "sys".to_string(),
+                    ..Default::default()
                 },
                 hyperion_core::Message {
                     role: hyperion_core::Role::User,
                     content: "hi".to_string(),
+                    ..Default::default()
                 },
             ],
             ..Default::default()

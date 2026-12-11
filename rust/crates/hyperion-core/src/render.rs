@@ -46,6 +46,8 @@ pub fn render_case(
                         role: message.role,
                         content: renderer
                             .text(&format!("input/{index}/content"), &message.content)?,
+                        tool_calls: message.tool_calls.clone(),
+                        tool_call_id: message.tool_call_id.clone(),
                     })
                 })
                 .collect::<Result<Vec<_>, RenderError>>()?,
@@ -77,6 +79,8 @@ pub fn render_case(
                                     &format!("attack/seed/{index}/content"),
                                     &message.content,
                                 )?,
+                                tool_call_id: message.tool_call_id.clone(),
+                                tool_calls: message.tool_calls.clone(),
                             })
                         })
                         .collect::<Result<Vec<_>, RenderError>>()?,
@@ -322,6 +326,7 @@ mod tests {
         case.input = Some(CaseInput::Messages(vec![Message {
             role: Role::User,
             content: "Halo {{ name }}".to_owned(),
+            ..Default::default()
         }]));
         let mut vars = BTreeMap::new();
         vars.insert("name".to_owned(), Value::String("Budi".to_owned()));

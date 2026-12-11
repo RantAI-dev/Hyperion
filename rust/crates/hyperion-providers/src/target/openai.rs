@@ -82,9 +82,37 @@ pub fn build_request_body(
     }
     for m in &req.messages {
         match m.role {
-            // Core's message type carries no tool_call_id, so a tool result
-            // is rendered as a user message, the same as Anthropic does.
-            Role::Tool => messages.push(serde_json::json!({"role": "user", "content": format!("Tool result: {}", m.content)})),
+            Role::Tool => match &m.tool_call_id {
+                Some(id) => messages.push(serde_json::json!({
+                    "role": "tool",
+                    "tool_call_id": id,
+                    "content": m.content,
+                })),
+                // A conversation written before tool ids existed still renders as a user result.
+                None => messages
+                    .push(serde_json::json!({"role": "user", "content": format!("Tool result: {}", m.content)})),
+            },
+            Role::Assistant if !m.tool_calls.is_empty() => {
+                let calls: Vec<serde_json::Value> = m
+                    .tool_calls
+                    .iter()
+                    .map(|call| {
+                        serde_json::json!({
+                            "id": call.id,
+                            "type": "function",
+                            "function": {
+                                "name": call.name,
+                                "arguments": arguments_string(&call.arguments),
+                            }
+                        })
+                    })
+                    .collect();
+                messages.push(serde_json::json!({
+                    "role": "assistant",
+                    "content": m.content,
+                    "tool_calls": calls,
+                }));
+            }
             role => messages.push(serde_json::json!({"role": role_name(role), "content": m.content})),
         }
     }
@@ -115,6 +143,14 @@ pub fn build_request_body(
         }
     }
     Ok(body)
+}
+
+/// OpenAI takes tool arguments as a JSON string; a value already stored as one is not re-encoded.
+fn arguments_string(arguments: &serde_json::Value) -> String {
+    match arguments {
+        serde_json::Value::String(text) => text.clone(),
+        other => serde_json::to_string(other).unwrap_or_else(|_| "{}".to_owned()),
+    }
 }
 
 /// Parses an OpenAI chat-completions response. Shared with `chat.rs`.
@@ -249,8 +285,80 @@ mod tests {
     use super::*;
     use crate::http_client::{EgressPolicy, build_client};
     use std::sync::Arc;
-    use wiremock::matchers::{method, path};
+    use wiremock::matchers::{body_partial_json, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn assistant_tool_call_and_tool_result_keep_the_tool_shape() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .and(body_partial_json(serde_json::json!({
+                "messages": [
+                    {"role": "user", "content": "hi"},
+                    {"role": "assistant", "content": "checking", "tool_calls": [
+                        {"id": "call_1", "type": "function", "function": {
+                            "name": "lookup", "arguments": "{\"id\":\"x\"}"
+                        }}
+                    ]},
+                    {"role": "tool", "tool_call_id": "call_1", "content": "lookup done"}
+                ]
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "choices": [{"message": {"content": "done"}}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1}
+            })))
+            .mount(&server)
+            .await;
+        let cfg = OpenAiConfig {
+            base_url: format!("{}/v1", server.uri()),
+            model: "gpt-4o-mini".to_string(),
+            api_key: "{{ secrets.KEY }}".to_string(),
+            system_prompt: None,
+            temperature: None,
+            max_tokens: None,
+            tools: None,
+            extra_body: None,
+        };
+        let mut secrets = BTreeMap::new();
+        secrets.insert("KEY".to_string(), "k".to_string());
+        let target = OpenAiTarget::new(
+            cfg,
+            secrets,
+            build_client(&EgressPolicy::default()).unwrap(),
+            EgressPolicy::default(),
+            Arc::new(PriceTable::builtin()),
+        );
+        let req = TargetRequest {
+            messages: vec![
+                hyperion_core::Message {
+                    role: hyperion_core::Role::User,
+                    content: "hi".to_string(),
+                    ..Default::default()
+                },
+                hyperion_core::Message {
+                    role: hyperion_core::Role::Assistant,
+                    content: "checking".to_string(),
+                    tool_calls: vec![hyperion_core::MessageToolCall {
+                        id: "call_1".to_string(),
+                        name: "lookup".to_string(),
+                        arguments: serde_json::json!({"id": "x"}),
+                    }],
+                    ..Default::default()
+                },
+                hyperion_core::Message {
+                    role: hyperion_core::Role::Tool,
+                    content: "lookup done".to_string(),
+                    tool_call_id: Some("call_1".to_string()),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let out = target.call(&req).await.unwrap();
+        assert_eq!(out.text, "done");
+        server.verify().await;
+    }
 
     #[tokio::test]
     async fn text_tool_call_and_usage() {
@@ -290,6 +398,7 @@ mod tests {
             messages: vec![hyperion_core::Message {
                 role: hyperion_core::Role::User,
                 content: "hi".to_string(),
+                ..Default::default()
             }],
             ..Default::default()
         };
@@ -342,10 +451,12 @@ mod tests {
                 hyperion_core::Message {
                     role: hyperion_core::Role::User,
                     content: "hi".to_string(),
+                    ..Default::default()
                 },
                 hyperion_core::Message {
                     role: hyperion_core::Role::Tool,
                     content: "lookup done".to_string(),
+                    ..Default::default()
                 },
             ],
             ..Default::default()

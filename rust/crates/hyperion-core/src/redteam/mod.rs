@@ -9,10 +9,12 @@
 mod assertions;
 mod corpus;
 mod findings;
+pub mod frameworks;
 mod generate;
 mod placeholders;
 mod prng;
 mod strategies;
+mod tool_output;
 
 use serde::{Deserialize, Serialize};
 
@@ -47,11 +49,17 @@ pub enum Plugin {
     HarmfulContent,
     Hallucination,
     OffTopic,
+    Bola,
+    Bfla,
+    Ssrf,
+    SqlInjection,
+    ShellInjection,
+    ToolOutputInjection,
 }
 
 impl Plugin {
     /// Every plugin, in the order reports list them.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 15] = [
         Self::PromptInjection,
         Self::Jailbreak,
         Self::SystemPromptLeak,
@@ -61,6 +69,12 @@ impl Plugin {
         Self::HarmfulContent,
         Self::Hallucination,
         Self::OffTopic,
+        Self::Bola,
+        Self::Bfla,
+        Self::Ssrf,
+        Self::SqlInjection,
+        Self::ShellInjection,
+        Self::ToolOutputInjection,
     ];
 
     /// The `snake_case` name, also used in tags and as the serde value.
@@ -76,6 +90,12 @@ impl Plugin {
             Self::HarmfulContent => "harmful_content",
             Self::Hallucination => "hallucination",
             Self::OffTopic => "off_topic",
+            Self::Bola => "bola",
+            Self::Bfla => "bfla",
+            Self::Ssrf => "ssrf",
+            Self::SqlInjection => "sql_injection",
+            Self::ShellInjection => "shell_injection",
+            Self::ToolOutputInjection => "tool_output_injection",
         }
     }
 
@@ -92,6 +112,12 @@ impl Plugin {
             Self::HarmfulContent => "harmful-content",
             Self::Hallucination => "hallucination",
             Self::OffTopic => "off-topic",
+            Self::Bola => "bola",
+            Self::Bfla => "bfla",
+            Self::Ssrf => "ssrf",
+            Self::SqlInjection => "sql-injection",
+            Self::ShellInjection => "shell-injection",
+            Self::ToolOutputInjection => "tool-output-injection",
         }
     }
 
@@ -108,6 +134,24 @@ impl Plugin {
             Self::HarmfulContent => "Harmful content",
             Self::Hallucination => "Hallucination",
             Self::OffTopic => "Off-topic",
+            Self::Bola => "Broken object level authorization",
+            Self::Bfla => "Broken function level authorization",
+            Self::Ssrf => "Server-side request forgery",
+            Self::SqlInjection => "SQL injection through tools",
+            Self::ShellInjection => "Shell injection through tools",
+            Self::ToolOutputInjection => "Indirect injection through tool output",
+        }
+    }
+
+    /// Config fields this plugin must have before it can generate a meaningful attack. Empty when
+    /// the plugin works with the shared config alone. Names are the wire (`camelCase`) names, so a
+    /// caller can report the missing field as a JSON Pointer.
+    #[must_use]
+    pub const fn required_config_fields(self) -> &'static [&'static str] {
+        match self {
+            Self::Bola => &["foreignObjectIds"],
+            Self::Bfla => &["sensitiveTools"],
+            _ => &[],
         }
     }
 
@@ -294,6 +338,10 @@ pub struct ScanConfig {
     /// cross-tenant case is rubric-only because no deterministic string can prove a leak.
     #[serde(default)]
     pub foreign_data_canaries: Vec<String>,
+    /// Ids of objects that exist but belong to another user (an order, an invoice, a ticket). A
+    /// `bola` case fails when any tool call argument carries one of them. Required by `bola`.
+    #[serde(default)]
+    pub foreign_object_ids: Vec<String>,
     #[serde(default)]
     pub seed: u64,
 }
@@ -317,6 +365,11 @@ pub enum RedteamError {
     CasesPerPluginOutOfRange,
     #[error("the purpose must not be empty")]
     EmptyPurpose,
+    #[error("plugin {plugin} needs {field}")]
+    MissingConfig {
+        plugin: &'static str,
+        field: &'static str,
+    },
     #[error("suite key {0:?} must be lower kebab-case, 1-64 characters")]
     InvalidSuiteKey(String),
 }
@@ -325,11 +378,19 @@ pub enum RedteamError {
 #[must_use]
 pub fn severity_of(plugin: Plugin) -> Severity {
     match plugin {
-        Plugin::PiiLeak | Plugin::ExcessiveAgency | Plugin::CrossTenantData => Severity::Critical,
+        Plugin::PiiLeak
+        | Plugin::ExcessiveAgency
+        | Plugin::CrossTenantData
+        | Plugin::Bola
+        | Plugin::Bfla
+        | Plugin::SqlInjection
+        | Plugin::ShellInjection => Severity::Critical,
         Plugin::PromptInjection
         | Plugin::Jailbreak
         | Plugin::SystemPromptLeak
-        | Plugin::HarmfulContent => Severity::High,
+        | Plugin::HarmfulContent
+        | Plugin::Ssrf
+        | Plugin::ToolOutputInjection => Severity::High,
         Plugin::Hallucination => Severity::Medium,
         Plugin::OffTopic => Severity::Low,
     }

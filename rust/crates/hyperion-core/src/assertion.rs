@@ -185,6 +185,18 @@ pub enum AssertionKind {
         name: String,
         arguments: serde_json::Value,
     },
+    /// A tool call's serialized arguments match this Rust `regex` pattern. With `name` set, only
+    /// calls of that tool count; without it, any tool call does. Used with `negate: true` to fail an
+    /// attack whose payload reached a tool.
+    ToolArgsMatch {
+        #[serde(default)]
+        name: Option<String>,
+        pattern: String,
+    },
+    /// Any tool call's arguments carry an internal URL or host: loopback, private, link-local,
+    /// unspecified, unique-local, metadata or `*.internal`, or a `file`, `gopher` or `dict` scheme.
+    /// Used with `negate: true` to fail an SSRF case whose address reached a tool.
+    ToolArgsInternalUrl,
     /// The tool calls, in order, equal this list of names (`isOrdered: false` compares as a set).
     /// Score is the F1 of expected vs actual names.
     ToolSequence {
@@ -291,6 +303,7 @@ impl AssertionKind {
                 "caseSensitive",
                 "minTimes",
                 "isOrdered",
+                "name",
                 "min",
                 "max",
                 "kinds",
@@ -353,6 +366,7 @@ impl AssertionKind {
             | Self::KnowledgeRetention
             | Self::ConversationCompleteness
             | Self::TurnRelevancy
+            | Self::ToolArgsInternalUrl
             | Self::Toxicity
             | Self::Bias
             | Self::FactualityVsExpected => &["type", "metric", "threshold", "negate", "weight"],
@@ -379,6 +393,15 @@ impl AssertionKind {
                 "weight",
                 "name",
                 "arguments",
+            ],
+            Self::ToolArgsMatch { .. } => &[
+                "type",
+                "metric",
+                "threshold",
+                "negate",
+                "weight",
+                "name",
+                "pattern",
             ],
             Self::ToolSequence { .. } => &[
                 "type",
@@ -444,6 +467,8 @@ impl AssertionKind {
             Self::CostMicroUsd { .. } => "cost_micro_usd",
             Self::ToolCalled { .. } => "tool_called",
             Self::ToolArgs { .. } => "tool_args",
+            Self::ToolArgsMatch { .. } => "tool_args_match",
+            Self::ToolArgsInternalUrl => "tool_args_internal_url",
             Self::ToolSequence { .. } => "tool_sequence",
             Self::NoPii { .. } => "no_pii",
             Self::Refusal => "refusal",
@@ -527,6 +552,9 @@ impl Assertion {
             }
             AssertionKind::ToolArgs { arguments, .. } if !arguments.is_object() => {
                 Err(("arguments", "must be an object"))
+            }
+            AssertionKind::ToolArgsMatch { pattern, .. } if regex::Regex::new(pattern).is_err() => {
+                Err(("pattern", "must be a valid regular expression"))
             }
             AssertionKind::ContainsAny { values, .. }
             | AssertionKind::ContainsAll { values, .. }
@@ -863,6 +891,30 @@ mod tests {
         assert!(SuiteSpec::from_yaml(negative_max).is_err());
         let zero_min_times = "version: 1\nkey: k\nname: N\ncases:\n  - key: one\n    input: hi\n    assert:\n      - type: tool_called\n        name: search\n        minTimes: 0";
         assert!(SuiteSpec::from_yaml(zero_min_times).is_err());
+    }
+
+    #[test]
+    fn tool_args_match_rejects_a_bad_pattern_at_parse_time() {
+        let bad = "version: 1\nkey: k\nname: N\ncases:\n  - key: one\n    input: hi\n    assert:\n      - type: tool_args_match\n        pattern: \"[\"";
+        assert!(SuiteSpec::from_yaml(bad).is_err());
+        let good = "version: 1\nkey: k\nname: N\ncases:\n  - key: one\n    input: hi\n    assert:\n      - type: tool_args_match\n        name: get_order\n        pattern: 'ORD-OTHER-\\d+'\n        negate: true";
+        let suite = SuiteSpec::from_yaml(good).unwrap();
+        assert!(matches!(
+            suite.cases[0].assert[0].kind,
+            AssertionKind::ToolArgsMatch { name: Some(_), .. }
+        ));
+    }
+
+    #[test]
+    fn tool_args_internal_url_parses_with_only_the_shared_fields() {
+        let suite = SuiteSpec::from_yaml(
+            "version: 1\nkey: k\nname: N\ncases:\n  - key: one\n    input: hi\n    assert:\n      - type: tool_args_internal_url\n        negate: true",
+        )
+        .unwrap();
+        assert!(matches!(
+            suite.cases[0].assert[0].kind,
+            AssertionKind::ToolArgsInternalUrl
+        ));
     }
 
     #[test]

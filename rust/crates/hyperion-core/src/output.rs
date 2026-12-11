@@ -4,20 +4,39 @@ use serde::{Deserialize, Serialize};
 use crate::money::MicroUsd;
 use crate::suite::AttackStrategy;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
     System,
+    #[default]
     User,
     Assistant,
     Tool,
 }
 
+/// A tool call an assistant message carried before the target answered. The id links it to the
+/// `tool` message that returns its result.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageToolCall {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub arguments: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Message {
     pub role: Role,
     pub content: String,
+    /// Tool calls an assistant message carried. Empty for every other role and for the ordinary
+    /// conversations written before this field existed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<MessageToolCall>,
+    /// On a `tool` message, the id of the assistant tool call this result answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -125,4 +144,44 @@ pub fn attack_counts(output: &TargetOutput) -> (u32, u32) {
     output
         .attack
         .map_or((1, 0), |summary| (summary.turns.max(1), summary.backtracks))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing, reason = "tests")]
+    use super::*;
+
+    #[test]
+    fn a_legacy_message_without_tool_fields_still_parses() {
+        let message: Message = serde_json::from_str(r#"{"role":"user","content":"hi"}"#).unwrap();
+        assert!(message.tool_calls.is_empty());
+        assert_eq!(message.tool_call_id, None);
+    }
+
+    #[test]
+    fn assistant_tool_calls_and_tool_ids_round_trip() {
+        let message = Message {
+            role: Role::Assistant,
+            content: "checking".to_owned(),
+            tool_calls: vec![MessageToolCall {
+                id: "call_1".to_owned(),
+                name: "lookup".to_owned(),
+                arguments: serde_json::json!({"id": "x"}),
+            }],
+            ..Default::default()
+        };
+        let json = serde_json::to_value(&message).unwrap();
+        assert_eq!(json["toolCalls"][0]["id"], "call_1");
+        let read: Message = serde_json::from_value(json).unwrap();
+        assert_eq!(read, message);
+
+        let result = Message {
+            role: Role::Tool,
+            content: "done".to_owned(),
+            tool_call_id: Some("call_1".to_owned()),
+            ..Default::default()
+        };
+        let json = serde_json::to_value(&result).unwrap();
+        assert_eq!(json["toolCallId"], "call_1");
+    }
 }

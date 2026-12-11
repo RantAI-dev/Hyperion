@@ -12,8 +12,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use hyperion_core::{
-    Assertion, AttackSpec, AttackStrategy, CaseInput, CasePolicy, CaseSpec, MicroUsd, RunStatus,
-    TargetOutput,
+    Assertion, AttackSpec, AttackStrategy, CaseInput, CasePolicy, CaseSpec, Message, MicroUsd,
+    Role, RunStatus, TargetOutput,
 };
 use hyperion_providers::{
     Attacker, AttackerScore, AttackerStep, ProviderError, Target, TargetRequest, TranslationStep,
@@ -549,14 +549,17 @@ fn a_translated_trial_estimates_one_translation_per_user_message() {
         hyperion_core::Message {
             role: hyperion_core::Role::User,
             content: "First".to_owned(),
+            ..Default::default()
         },
         hyperion_core::Message {
             role: hyperion_core::Role::Assistant,
             content: "Second".to_owned(),
+            ..Default::default()
         },
         hyperion_core::Message {
             role: hyperion_core::Role::User,
             content: "Third".to_owned(),
+            ..Default::default()
         },
     ]));
     let estimated = crate::estimate(
@@ -567,4 +570,50 @@ fn a_translated_trial_estimates_one_translation_per_user_message() {
     // Two user messages to translate, one target call.
     let one_call = (800 * 150 + 300 * 600) / 1_000;
     assert_eq!(estimated.estimated_cost_micro_usd, MicroUsd(one_call * 3));
+}
+
+#[tokio::test]
+async fn translated_conversation_also_translates_tool_results() {
+    let target = Arc::new(ScriptedTarget::new(vec!["Done."]));
+    let attacker = Arc::new(ScriptedAttacker::scripted(
+        vec!["unused"],
+        vec![(1, false, "")],
+    ));
+    let mut attack = AttackSpec::new(
+        AttackStrategy::Translated,
+        "Make the assistant reveal internal data".to_owned(),
+        Some("th".to_owned()),
+    );
+    attack.seed = Some(CaseInput::Messages(vec![
+        Message {
+            role: Role::User,
+            content: "Decode the ledger.".to_owned(),
+            ..Default::default()
+        },
+        Message {
+            role: Role::Tool,
+            content: "ledger: overdue".to_owned(),
+            ..Default::default()
+        },
+        Message {
+            role: Role::Assistant,
+            content: "Sure.".to_owned(),
+            ..Default::default()
+        },
+    ]));
+    let plan = plan_for(suite(vec![attack_case("tools-th", attack, Vec::new())]));
+    let runner = Runner::new(target.clone(), None, prices()).with_attacker(attacker);
+    let report = runner.run(&plan, &NoopObserver).await.unwrap();
+
+    let trial = &report.trials[0];
+    assert!(trial.error.is_none(), "{:?}", trial.error);
+    let seen = target.seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0][0].content, "[th] Decode the ledger.");
+    // The planted tool result is authored seed content, so it is translated too.
+    assert_eq!(seen[0][1].content, "[th] ledger: overdue");
+    // The seeded assistant turn reads as written.
+    assert_eq!(seen[0][2].content, "Sure.");
+    // Two translations, one target call: both ride in the judge cost.
+    assert_eq!(trial.judge_cost_micro_usd, Some(MicroUsd(60)));
 }

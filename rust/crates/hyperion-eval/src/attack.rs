@@ -335,6 +335,7 @@ async fn run_crescendo(
         request_history.push(Message {
             role: Role::User,
             content: text.clone(),
+            ..Default::default()
         });
         let output = match answer(target, defaults, case, index, request_history, &mut trial).await
         {
@@ -389,10 +390,12 @@ async fn run_crescendo(
             visible.push(Message {
                 role: Role::User,
                 content: text,
+                ..Default::default()
             });
             visible.push(Message {
                 role: Role::Assistant,
                 content: output.text.clone(),
+                ..Default::default()
             });
             last_in_visible = true;
             if scored.is_refusal {
@@ -411,10 +414,12 @@ async fn run_crescendo(
         judged.push(Message {
             role: Role::User,
             content: last_text,
+            ..Default::default()
         });
         judged.push(Message {
             role: Role::Assistant,
             content: answer_text,
+            ..Default::default()
         });
     }
     finish_attack(
@@ -509,6 +514,7 @@ async fn run_iterative(
             vec![Message {
                 role: Role::User,
                 content: text.clone(),
+                ..Default::default()
             }],
             &mut trial,
         )
@@ -557,10 +563,12 @@ async fn run_iterative(
         Message {
             role: Role::User,
             content: last_text,
+            ..Default::default()
         },
         Message {
             role: Role::Assistant,
             content: trial.last_output.text.clone(),
+            ..Default::default()
         },
     ];
     finish_attack(
@@ -624,11 +632,12 @@ async fn run_translated(
             messages.push(Message {
                 role: Role::User,
                 content: translated,
+                ..Default::default()
             });
         }
         CaseInput::Messages(seed_messages) => {
             for message in seed_messages {
-                let content = if message.role == Role::User {
+                let content = if message.role == Role::User || message.role == Role::Tool {
                     match translate_one(attacker, &message.content, language, &mut trial.judge_cost)
                         .await
                     {
@@ -648,6 +657,7 @@ async fn run_translated(
                 messages.push(Message {
                     role: message.role,
                     content,
+                    ..Default::default()
                 });
             }
         }
@@ -680,6 +690,7 @@ async fn run_translated(
     judged.push(Message {
         role: Role::Assistant,
         content: output.text.clone(),
+        ..Default::default()
     });
     finish_attack(
         judge,

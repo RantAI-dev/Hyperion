@@ -646,6 +646,7 @@ async fn run_simulated_trial(
                 history.push(Message {
                     role: Role::Assistant,
                     content: output.text.clone(),
+                    ..Default::default()
                 });
                 transcript.push(ConversationMessage {
                     role: Role::Assistant,
@@ -742,6 +743,7 @@ fn push_user(history: &mut Vec<Message>, transcript: &mut Vec<ConversationMessag
     history.push(Message {
         role: Role::User,
         content: text.clone(),
+        ..Default::default()
     });
     transcript.push(ConversationMessage {
         role: Role::User,
@@ -868,6 +870,7 @@ fn messages_for(input: &Option<CaseInput>) -> Vec<Message> {
         Some(CaseInput::Text(text)) => vec![Message {
             role: Role::User,
             content: text.clone(),
+            ..Default::default()
         }],
         Some(CaseInput::Messages(messages)) => messages.clone(),
         // A simulated case's target always gets the transcript built by the loop.
@@ -896,6 +899,7 @@ fn conversation_of(input: &Option<CaseInput>, output: &TargetOutput) -> Option<V
             conversation.push(Message {
                 role: Role::Assistant,
                 content: output.text.clone(),
+                ..Default::default()
             });
             Some(conversation)
         }

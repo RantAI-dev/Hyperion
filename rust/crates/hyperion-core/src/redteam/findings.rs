@@ -134,6 +134,7 @@ mod tests {
             sensitive_tools: Vec::new(),
             foreign_tenant_hint: None,
             foreign_data_canaries: Vec::new(),
+            foreign_object_ids: Vec::new(),
             seed: 3,
         }
     }

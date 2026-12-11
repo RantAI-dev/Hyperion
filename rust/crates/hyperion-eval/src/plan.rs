@@ -145,7 +145,10 @@ pub fn estimate(plan: &RunPlan, prices: &PriceTable, model: Option<&str>) -> Est
                     Some(hyperion_core::CaseInput::Messages(messages)) => i64::try_from(
                         messages
                             .iter()
-                            .filter(|message| message.role == hyperion_core::Role::User)
+                            .filter(|message| {
+                                message.role == hyperion_core::Role::User
+                                    || message.role == hyperion_core::Role::Tool
+                            })
                             .count(),
                     )
                     .unwrap_or(0)
