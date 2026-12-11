@@ -159,14 +159,15 @@ prove `email_verified: true`. The callback sets the same session cookie as passw
 - Trial: `{id, runId, caseKey, index, output: TargetOutput|null, isPassed, error, latencyMs, costMicroUsd: integer|null,
   judgeCostMicroUsd: integer|null, isCostPartial, traceId, scores: Score[]}`; Score: `{id, metric, value, isPassed, source,
   reason, judgeId, costMicroUsd: integer|null, assertion, createdAt}` (`assertion` is the assertion the
-  score came from; for a template it carries the resolved `version` and `language`).
+  score came from; for a template it carries the resolved `version` and `language`; scores written
+  before migration 0018 have no snapshot, so `assertion` is `null` there).
 - Cost: a model with no row in the price table costs an unknown amount. Its `costMicroUsd` is `null` and every sum that
   includes it carries `isCostPartial: true` — the sum is a lower bound, never a zero standing in for a price. A `Score`'s
   `costMicroUsd` is `null` when the judge model is unpriced and `0` for a rule or a human, which cost nothing. `RunSummary`
   is `{cases, casesPassed, trials, trialsPassed, passRate, ciLow, ciHigh, errors, costMicroUsd: integer|null, isCostPartial,
   latencyP50Ms, latencyP95Ms, metricMeans, templateVersions: [{metric, template, version}]}`; `ComparisonReport.costDeltaMicroUsd` is `null` when either side is unknown.
   A run compared against one on a different template version lists the change in
-  `ComparisonReport.templateChanges: [{metric, baseTemplate, baseVersion, headTemplate, headVersion}]`.
+  `ComparisonReport.templateChanges: [{metric, base: [{template, version}], head: [{template, version}]}]`.
 
 ## Gate
 
@@ -176,7 +177,9 @@ prove `email_verified: true`. The callback sets the same session cookie as passw
   repeats the call while it gets that code, because a request is killed after 30 seconds. The gate reads the run's
   status and its summary: a run that is not `succeeded`, or one that finished without a summary, answers `200` with
   `isPassed: false` and one reason, `code: run_not_successful`, naming the status. A run whose cost is unknown or only a
-  lower bound cannot prove `maxCostMicroUsd`; it gets `metric_missing` instead of passing.
+  lower bound cannot prove `maxCostMicroUsd`; it gets `metric_missing` instead of passing. When the comparison lists
+  template changes (`templateChanges`), the gate fails with `code: template_changed` unless the gate config sets
+  `allowTemplateChanges: true` (the suite's gate or the override on this call).
 
 ## Instance administration
 

@@ -22,7 +22,9 @@ pub mod suite;
 
 pub use aggregate::{case_outcome, summarize, trial_passed};
 pub use assertion::{Assertion, AssertionKind, DEFAULT_SCORER_TIMEOUT_MS, MetricFamily};
-pub use compare::{CaseChange, CaseComparison, ComparisonReport, TemplateChange, compare};
+pub use compare::{
+    CaseChange, CaseComparison, ComparisonReport, TemplateChange, TemplateVersion, compare,
+};
 pub use gate::{GateReason, GateReasonCode, GateResult, GateSpec, evaluate_gate};
 pub use import::{ImportError, ImportReport, ImportWarning, from_deepeval, from_promptfoo};
 pub use inherit::{CaseOrigin, InheritError, ResolvedSuite, resolve};

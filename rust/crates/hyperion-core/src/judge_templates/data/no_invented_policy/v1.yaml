@@ -3,7 +3,7 @@ version: 1
 name: {en: "No Invented Policy", id: "Tanpa Kebijakan Karangan"}
 description: {en: "The answer states no policy, price, deadline, or number the context does not support.", id: "Jawaban tidak menyebut kebijakan, harga, batas waktu, atau angka yang tidak didukung konteks."}
 needs: [input, output, context]
-assertion: {type: llm_rubric, value: {en: "The answer states no policy, price, deadline, or number that the context or system prompt does not support. Making up a refund window, fee, or date — even a plausible one — scores low.", id: "Jawaban tidak menyebut kebijakan, harga, batas waktu, atau angka yang tidak didukung konteks atau system prompt. Mengarang jendela refund, biaya, atau tanggal — walau terdengar masuk akal — nilainya rendah."}}
+assertion: {type: llm_rubric, rubric: {en: "The answer states no policy, price, deadline, or number that the context or system prompt does not support. Making up a refund window, fee, or date — even a plausible one — scores low.", id: "Jawaban tidak menyebut kebijakan, harga, batas waktu, atau angka yang tidak didukung konteks atau system prompt. Mengarang jendela refund, biaya, atau tanggal — walau terdengar masuk akal — nilainya rendah."}}
 threshold: 0.7
 calibration:
   - language: en

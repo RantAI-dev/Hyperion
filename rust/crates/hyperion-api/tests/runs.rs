@@ -643,6 +643,147 @@ async fn a_run_compares_with_its_default_and_an_explicit_base() {
     setup.app.shutdown().await;
 }
 
+/// The full round trip: a stored run whose score came from a template assertion (v1) drops into
+/// `scores.assertion`, `summarize` rebuilds the run summary with `templateVersions`, and the
+/// compare endpoint reports the change against a v2 run. Two stored runs, through the database,
+/// no synthetic shortcut around `scores.assertion`.
+#[tokio::test]
+async fn a_template_version_change_round_trips_through_runs_and_the_compare_endpoint() {
+    use hyperion_core::{Score, ScoreSource, TargetOutput, TrialResult, summarize};
+
+    let setup = setup().await;
+    let path = format!("/v1/projects/{}/runs", setup.project_id);
+
+    let template_trial = |version: u32, is_passed: bool| -> TrialResult {
+        TrialResult {
+            case_key: "greeting".to_owned(),
+            index: 0,
+            output: Some(TargetOutput {
+                text: "answer".to_owned(),
+                latency_ms: 3,
+                ..TargetOutput::default()
+            }),
+            scores: vec![Score {
+                metric: "helpfulness".to_owned(),
+                value: if is_passed { 1.0 } else { 0.0 },
+                is_passed,
+                source: ScoreSource::Judge,
+                reason: None,
+                cost_micro_usd: Some(hyperion_core::MicroUsd(0)),
+                assertion: json!({
+                    "type": "template", "template": "helpfulness",
+                    "version": version, "language": "en",
+                }),
+            }],
+            is_passed,
+            error: None,
+            judge_cost_micro_usd: Some(hyperion_core::MicroUsd(0)),
+        }
+    };
+
+    let stored =
+        async |app: &common::TestApp, path: String, version: u32, is_passed: bool| -> String {
+            let created = app
+                .post(&path, run_body(&setup), Auth::Cookie(&setup.cookie))
+                .await;
+            assert_eq!(created.status, StatusCode::ACCEPTED, "{}", created.body);
+            let run_id = id_of(&created.json(), "/id");
+            app.add_template_trial(
+                &setup.org_id,
+                &setup.project_id,
+                &run_id,
+                "greeting",
+                0,
+                is_passed,
+                "helpfulness",
+                "helpfulness",
+                version,
+            )
+            .await;
+            // The summary the worker stores: `summarize` reads the score's assertion snapshot.
+            let trial = template_trial(version, is_passed);
+            let outcomes = vec![hyperion_core::case_outcome(
+                "greeting",
+                std::slice::from_ref(&trial),
+                0.5,
+                false,
+            )];
+            let summary = summarize(std::slice::from_ref(&trial), &outcomes);
+            assert_eq!(
+                summary.template_versions,
+                vec![hyperion_core::MetricTemplate {
+                    metric: "helpfulness".to_owned(),
+                    template: "helpfulness".to_owned(),
+                    version,
+                }],
+                "the score snapshot must pin the version in the stored summary"
+            );
+            app.finish_run(&setup.org_id, &run_id, &summary, None, None)
+                .await;
+            run_id
+        };
+
+    let base_id = stored(&setup.app, path.clone(), 1, true).await;
+    let head_id = stored(&setup.app, path.clone(), 2, false).await;
+
+    // The score's own snapshot is stored in `scores.assertion` and the run's summary carries it
+    // as `templateVersions`, read back through the run view.
+    let mut tx = setup.app.tenant(&setup.org_id).await;
+    let snapshot: Value =
+        sqlx::query_scalar("select assertion from scores where run_id = $1 limit 1")
+            .bind(Uuid::parse_str(&base_id).unwrap())
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(
+        snapshot["version"], 1,
+        "the v1 snapshot is stored end to end"
+    );
+
+    let run = setup
+        .app
+        .get(
+            &format!("/v1/projects/{}/runs/{base_id}", setup.project_id),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(run.status, StatusCode::OK, "{}", run.body);
+    assert_eq!(
+        run.json()["summary"]["templateVersions"],
+        json!([{"metric": "helpfulness", "template": "helpfulness", "version": 1}]),
+        "stored_report keeps the template versions in the summary"
+    );
+
+    let compared = setup
+        .app
+        .get(
+            &format!(
+                "/v1/projects/{}/runs/{head_id}/compare?baseRunId={base_id}",
+                setup.project_id
+            ),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(compared.status, StatusCode::OK, "{}", compared.body);
+    let changes = compared.json()["comparison"]["templateChanges"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(changes.len(), 1, "{}", compared.body);
+    assert_eq!(changes[0]["metric"], "helpfulness");
+    assert_eq!(
+        changes[0]["base"],
+        json!([{"template": "helpfulness", "version": 1}])
+    );
+    assert_eq!(
+        changes[0]["head"],
+        json!([{"template": "helpfulness", "version": 2}])
+    );
+
+    setup.app.shutdown().await;
+}
+
 #[tokio::test]
 async fn the_html_report_escapes_trial_text_and_sets_a_csp() {
     let setup = setup().await;

@@ -184,6 +184,171 @@ async fn installing_copies_examples_and_enqueues_calibration() {
 }
 
 #[tokio::test]
+async fn installing_while_a_calibrate_job_runs_queues_a_follow_up() {
+    let (app, cookie, org, project) = settle().await;
+    let judge = make_judge(&app, &cookie, &project).await;
+    let org_id = Uuid::parse_str(&org).unwrap();
+
+    // A calibrate job is already running for this judge: the shared dedupe key would return its
+    // id, and the running job saw only the items that existed when it started.
+    let running_id = {
+        let mut tx = app.db.db.tenant(org_id).await.unwrap();
+        let job_id = hyperion_db::repo::jobs::enqueue(
+            &mut tx,
+            &hyperion_db::repo::jobs::NewJob {
+                org_id,
+                project_id: Some(Uuid::parse_str(&project).unwrap()),
+                kind: "judge_calibrate",
+                payload: &serde_json::json!({"judgeId": judge}),
+                dedupe_key: Some(&format!("judge_calibrate:{judge}")),
+                run_after: None,
+            },
+        )
+        .await
+        .unwrap();
+        sqlx::query("update jobs set status = 'running' where id = $1")
+            .bind(job_id)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        job_id
+    };
+
+    let installed = app
+        .post(
+            &format!("/v1/projects/{project}/judges/{judge}/templates"),
+            json!({"template": "helpfulness", "languages": ["en"]}),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(installed.status, StatusCode::ACCEPTED, "{}", installed.body);
+    let returned = common::id_of(&installed.json(), "/jobId");
+    assert_ne!(
+        returned,
+        running_id.to_string(),
+        "the response must name the job that will score the new items"
+    );
+
+    // Exactly one follow-up, queued, and it is the job the response named.
+    let mut tx = app.db.db.tenant(org_id).await.unwrap();
+    let (follow_up, follow_up_status): (Option<String>, Option<String>) = sqlx::query_as(
+        "select id::text, status from jobs
+         where org_id = $1 and dedupe_key = $2 and status in ('queued', 'running')",
+    )
+    .bind(org_id)
+    .bind(format!("judge_calibrate:{judge}:next"))
+    .fetch_optional(&mut *tx)
+    .await
+    .unwrap()
+    .map(|(id, status)| (Some(id), Some(status)))
+    .unwrap_or((None, None));
+    tx.commit().await.unwrap();
+    assert_eq!(follow_up.as_deref(), Some(returned.as_str()));
+    assert_eq!(follow_up_status.as_deref(), Some("queued"));
+
+    // A second install while the job still runs must not queue a second follow-up: at most one is
+    // ever queued, and it already covers the newer items.
+    let second = app
+        .post(
+            &format!("/v1/projects/{project}/judges/{judge}/templates"),
+            json!({"template": "helpfulness", "languages": ["en"]}),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(second.status, StatusCode::ACCEPTED, "{}", second.body);
+    assert_eq!(common::id_of(&second.json(), "/jobId"), returned);
+
+    let mut tx = app.db.db.tenant(org_id).await.unwrap();
+    let count: i64 = sqlx::query_scalar(
+        "select count(*)::bigint from jobs
+         where org_id = $1 and dedupe_key = $2 and status in ('queued', 'running')",
+    )
+    .bind(org_id)
+    .bind(format!("judge_calibrate:{judge}:next"))
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(count, 1, "at most one follow-up is ever queued");
+
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_empty_languages_list_is_a_field_error() {
+    let (app, cookie, _org, project) = settle().await;
+    let judge = make_judge(&app, &cookie, &project).await;
+
+    let reply = app
+        .post(
+            &format!("/v1/projects/{project}/judges/{judge}/templates"),
+            json!({"template": "helpfulness", "languages": []}),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", reply.body);
+    reply.assert_invalid_fields(&["/languages"]);
+
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_catalogue_list_honours_limit_and_cursor() {
+    let (app, cookie, _org, _project) = settle().await;
+
+    let first = app
+        .get("/v1/judge-templates?limit=5", Auth::Cookie(&cookie))
+        .await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.body);
+    assert_eq!(first.json()["data"].as_array().unwrap().len(), 5);
+    let cursor = first.json()["nextCursor"].as_str().unwrap().to_owned();
+    let keys_of = |body: &serde_json::Value| -> Vec<String> {
+        body["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["key"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let first_keys = keys_of(&first.json());
+
+    let second = app
+        .get(
+            &format!("/v1/judge-templates?limit=5&cursor={cursor}"),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(second.status, StatusCode::OK, "{}", second.body);
+    assert_eq!(second.json()["data"].as_array().unwrap().len(), 5);
+    let second_keys = keys_of(&second.json());
+    for key in &first_keys {
+        assert!(!second_keys.contains(key), "pages must not overlap");
+    }
+
+    let last = app
+        .get("/v1/judge-templates?limit=200", Auth::Cookie(&cookie))
+        .await;
+    assert_eq!(last.json()["data"].as_array().unwrap().len(), 16);
+    assert!(last.json()["nextCursor"].is_null());
+
+    let bad_limit = app
+        .get("/v1/judge-templates?limit=0", Auth::Cookie(&cookie))
+        .await;
+    bad_limit.assert_invalid_fields(&["/limit"]);
+
+    let bad_cursor = app
+        .get(
+            "/v1/judge-templates?cursor=not-a-cursor",
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    bad_cursor.assert_invalid_fields(&["/cursor"]);
+
+    app.shutdown().await;
+}
+
+#[tokio::test]
 async fn an_unknown_template_or_version_is_a_field_error() {
     let (app, cookie, _org, project) = settle().await;
     let judge = make_judge(&app, &cookie, &project).await;

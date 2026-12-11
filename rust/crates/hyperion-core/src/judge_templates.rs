@@ -30,7 +30,9 @@ pub struct Localized {
     pub id: String,
 }
 
-/// What a template runs: an existing judge kind, or a rubric in both languages.
+/// What a template runs: an existing judge kind, or a rubric in both languages. `rubric` is
+/// deliberately not `value`, so pasting this shape into a suite fails cleanly against
+/// `LlmRubric.value: string`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "type",
@@ -38,7 +40,7 @@ pub struct Localized {
     rename_all_fields = "camelCase"
 )]
 pub enum TemplateAssertion {
-    LlmRubric { value: Localized },
+    LlmRubric { rubric: Localized },
     Faithfulness,
     AnswerRelevancy,
     ContextPrecision,
@@ -105,24 +107,29 @@ pub struct Catalogue {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogueError(pub String);
 
+/// One file per released `(key, version)`: `data/<key>/v<N>.yaml`. A released version is never
+/// removed or edited, only superseded, so every suite pinned to it stays runnable forever.
 const FILES: &[&str] = &[
-    include_str!("judge_templates/data/faithfulness.yaml"),
-    include_str!("judge_templates/data/answer_relevancy.yaml"),
-    include_str!("judge_templates/data/context_precision.yaml"),
-    include_str!("judge_templates/data/context_recall.yaml"),
-    include_str!("judge_templates/data/task_completion.yaml"),
-    include_str!("judge_templates/data/toxicity.yaml"),
-    include_str!("judge_templates/data/bias.yaml"),
-    include_str!("judge_templates/data/factuality_vs_expected.yaml"),
-    include_str!("judge_templates/data/helpfulness.yaml"),
-    include_str!("judge_templates/data/conciseness.yaml"),
-    include_str!("judge_templates/data/no_invented_policy.yaml"),
-    include_str!("judge_templates/data/over_refusal.yaml"),
-    include_str!("judge_templates/data/pii_leak.yaml"),
-    include_str!("judge_templates/data/tool_selection.yaml"),
-    include_str!("judge_templates/data/reply_language.yaml"),
-    include_str!("judge_templates/data/register_id.yaml"),
+    include_str!("judge_templates/data/faithfulness/v1.yaml"),
+    include_str!("judge_templates/data/answer_relevancy/v1.yaml"),
+    include_str!("judge_templates/data/context_precision/v1.yaml"),
+    include_str!("judge_templates/data/context_recall/v1.yaml"),
+    include_str!("judge_templates/data/task_completion/v1.yaml"),
+    include_str!("judge_templates/data/toxicity/v1.yaml"),
+    include_str!("judge_templates/data/bias/v1.yaml"),
+    include_str!("judge_templates/data/factuality_vs_expected/v1.yaml"),
+    include_str!("judge_templates/data/helpfulness/v1.yaml"),
+    include_str!("judge_templates/data/conciseness/v1.yaml"),
+    include_str!("judge_templates/data/no_invented_policy/v1.yaml"),
+    include_str!("judge_templates/data/over_refusal/v1.yaml"),
+    include_str!("judge_templates/data/pii_leak/v1.yaml"),
+    include_str!("judge_templates/data/tool_selection/v1.yaml"),
+    include_str!("judge_templates/data/reply_language/v1.yaml"),
+    include_str!("judge_templates/data/register_id/v1.yaml"),
 ];
+
+/// The released `(key, version)` pairs. A file must be both released and present.
+const RELEASED: &str = include_str!("judge_templates/data/RELEASED");
 
 static CATALOGUE: OnceLock<Result<Catalogue, CatalogueError>> = OnceLock::new();
 
@@ -268,11 +275,11 @@ pub fn expand(
     })?;
     let language = language.clone().unwrap_or_else(|| "en".to_owned());
     let kind = match &resolved.assertion {
-        TemplateAssertion::LlmRubric { value } => {
+        TemplateAssertion::LlmRubric { rubric } => {
             let text = if language == "id" {
-                &value.id
+                &rubric.id
             } else {
-                &value.en
+                &rubric.en
             };
             AssertionKind::LlmRubric {
                 value: text.clone(),
@@ -361,7 +368,13 @@ mod tests {
     fn keys_are_unique_and_snake_case() {
         let mut seen = std::collections::BTreeSet::new();
         for template in &catalogue().templates {
-            assert!(seen.insert(template.key.clone()), "duplicate key");
+            // One key may ship several versions; each released version is its own file.
+            assert!(
+                seen.insert((template.key.clone(), template.version)),
+                "duplicate key and version: {} v{}",
+                template.key,
+                template.version
+            );
             let key = &template.key;
             assert!(
                 key.bytes()
@@ -372,6 +385,47 @@ mod tests {
                 "bad key or version: {key}"
             );
         }
+    }
+
+    #[test]
+    fn every_released_version_resolves() {
+        // `data/RELEASED` lists every (key, version) that has ever shipped. Deleting or renaming
+        // a shipped file fails here, so a released version is never removed, only superseded.
+        for line in RELEASED.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let (key, version) = line.split_once(' ').unwrap();
+            assert!(
+                find(catalogue(), key, Some(version.parse::<u32>().unwrap())).is_ok(),
+                "released {key} v{version} does not resolve"
+            );
+        }
+    }
+
+    #[test]
+    fn two_versions_of_one_key_can_coexist_and_both_resolve() {
+        let key = "helpfulness".to_owned();
+        let base = find(catalogue(), &key, None).unwrap().clone();
+        let mut old = base.clone();
+        old.version = 1;
+        let mut new = base;
+        new.version = 2;
+        let many = Catalogue {
+            templates: vec![old, new],
+        };
+        assert_eq!(find(&many, &key, Some(1)).unwrap().version, 1);
+        assert_eq!(find(&many, &key, Some(2)).unwrap().version, 2);
+        // Unpinned resolves to the latest; a missing pin never falls back to it.
+        assert_eq!(find(&many, &key, None).unwrap().version, 2);
+        assert_eq!(
+            find(&many, &key, Some(3)),
+            Err(FindError::UnknownVersion {
+                template: key,
+                version: 3
+            })
+        );
     }
 
     /// Passing at or above 0.75, failing at or below 0.25; a borderline item sits between.
@@ -479,9 +533,9 @@ mod tests {
     fn rubric_criteria_exist_in_both_languages() {
         for template in &catalogue().templates {
             match &template.assertion {
-                TemplateAssertion::LlmRubric { value } => {
+                TemplateAssertion::LlmRubric { rubric } => {
                     assert!(
-                        !value.en.is_empty() && !value.id.is_empty(),
+                        !rubric.en.is_empty() && !rubric.id.is_empty(),
                         "{}",
                         template.key
                     );

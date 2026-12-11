@@ -215,6 +215,176 @@ async fn calibration_items_round_trip_and_calibrate_enqueues_a_job() {
 }
 
 #[tokio::test]
+async fn a_bad_calibration_assertion_is_refused_at_the_assertion_path() {
+    let app = TestApp::new().await;
+    let (cookie, signup) = app.signup("owner@example.com", "Acme").await;
+    let org = common::id_of(&signup, "/org/id");
+    let project = project(&app, &cookie, &org).await;
+    let judge = app
+        .post(
+            &format!("/v1/projects/{project}/judges"),
+            json!({
+                "key": "grader",
+                "name": "Grader",
+                "provider": "openai",
+                "model": "gpt-4o-mini",
+                "config": {}
+            }),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    let judge_id = common::id_of(&judge.json(), "/id");
+    let path = format!("/v1/projects/{project}/judges/{judge_id}/calibration-items");
+
+    // Any JSON object used to pass here; a bad template reference broke the whole calibrate job.
+    let bad_template = app
+        .post(
+            &path,
+            json!({
+                "assertion": {"type": "template", "template": "nope"},
+                "input": "hi",
+                "output": "hello",
+                "humanValue": 0.9
+            }),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(
+        bad_template.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        bad_template.body
+    );
+    bad_template.assert_invalid_fields(&["/assertion/0/template"]);
+
+    let bad_version = app
+        .post(
+            &path,
+            json!({
+                "assertion": {"type": "template", "template": "helpfulness", "version": 99},
+                "input": "hi",
+                "output": "hello",
+                "humanValue": 0.9
+            }),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    bad_version.assert_invalid_fields(&["/assertion/0/version"]);
+
+    let not_an_assertion = app
+        .post(
+            &path,
+            json!({
+                "assertion": {"type": "not_a_rule"},
+                "input": "hi",
+                "output": "hello",
+                "humanValue": 0.9
+            }),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    not_an_assertion.assert_invalid_fields(&["/assertion"]);
+
+    // A valid template assertion stores fine, pinned or not.
+    let good = app
+        .post(
+            &path,
+            json!({
+                "assertion": {"type": "template", "template": "helpfulness"},
+                "input": "hi",
+                "output": "hello",
+                "humanValue": 0.9
+            }),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(good.status, StatusCode::CREATED, "{}", good.body);
+    let good_id = common::id_of(&good.json(), "/id");
+
+    // Patching a hand-made item to a bad assertion is refused too.
+    let bad_patch = app
+        .patch(
+            &format!("{path}/{good_id}"),
+            json!({"assertion": {"type": "template", "template": "nope"}}),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    bad_patch.assert_invalid_fields(&["/assertion/0/template"]);
+
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_template_items_assertion_cannot_be_patched_but_its_tool_calls_can() {
+    let app = TestApp::new().await;
+    let (cookie, signup) = app.signup("owner@example.com", "Acme").await;
+    let org = common::id_of(&signup, "/org/id");
+    let project = project(&app, &cookie, &org).await;
+    let judge = app
+        .post(
+            &format!("/v1/projects/{project}/judges"),
+            json!({
+                "key": "grader",
+                "name": "Grader",
+                "provider": "openai",
+                "model": "gpt-4o-mini",
+                "config": {}
+            }),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    let judge_id = common::id_of(&judge.json(), "/id");
+
+    let installed = app
+        .post(
+            &format!("/v1/projects/{project}/judges/{judge_id}/templates"),
+            json!({"template": "tool_selection", "languages": ["en"]}),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(installed.status, StatusCode::ACCEPTED, "{}", installed.body);
+    let items = app
+        .get(
+            &format!("/v1/projects/{project}/judges/{judge_id}/calibration-items"),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    let first = items.json()["data"][0].clone();
+    let item_id = common::id_of(&first, "/id");
+    let path = format!("/v1/projects/{project}/judges/{judge_id}/calibration-items/{item_id}");
+
+    // An item copied from a template keeps the template's assertion.
+    let refused = app
+        .patch(
+            &path,
+            json!({"assertion": {"type": "template", "template": "helpfulness"}}),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
+    refused.assert_invalid_fields(&["/assertion"]);
+
+    // Its tool calls can be patched back: a GET-ed item is PATCH-able.
+    let patched = app
+        .patch(
+            &path,
+            json!({"toolCalls": [{"name": "lookup", "arguments": {}}]}),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(patched.status, StatusCode::OK, "{}", patched.body);
+    assert_eq!(patched.json()["toolCalls"][0]["name"], "lookup");
+
+    // Tool calls are a list; anything else is a field error.
+    let bad_calls = app
+        .patch(&path, json!({"toolCalls": {}}), Auth::Cookie(&cookie))
+        .await;
+    bad_calls.assert_invalid_fields(&["/toolCalls"]);
+
+    app.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_calibration_value_outside_the_unit_range_is_refused() {
     let app = TestApp::new().await;
     let (cookie, signup) = app.signup("owner@example.com", "Acme").await;

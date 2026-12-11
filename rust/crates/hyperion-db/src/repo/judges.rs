@@ -334,6 +334,7 @@ pub struct CalibrationUpdate<'a> {
     pub context: &'a Value,
     pub expected: Option<&'a str>,
     pub human_value: f64,
+    pub tool_calls: &'a Value,
 }
 
 /// Replaces a calibration item's labelled fields.
@@ -349,7 +350,7 @@ pub async fn update_calibration_item(
     let item = sqlx::query_as::<_, CalibrationItem>(
         "update judge_calibration_items
          set assertion = $3, input = $4, output = $5, context = $6, expected = $7,
-             human_value = $8
+             human_value = $8, tool_calls = $9
          where org_id = $1 and id = $2 returning *",
     )
     .bind(org_id)
@@ -360,10 +361,35 @@ pub async fn update_calibration_item(
     .bind(update.context)
     .bind(update.expected)
     .bind(update.human_value)
+    .bind(update.tool_calls)
     .fetch_optional(&mut *conn)
     .await?
     .ok_or(DbError::NotFound)?;
     Ok(item)
+}
+
+/// Stores a per-item calibration error, so one bad item never fails the whole job. A stale
+/// verdict is cleared: an error is the item's latest judge answer.
+///
+/// # Errors
+/// A driver error.
+pub async fn set_item_error(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    item_id: Uuid,
+    message: &str,
+) -> Result<(), DbError> {
+    sqlx::query(
+        "update judge_calibration_items
+         set judge_value = null, judge_reason = $3
+         where org_id = $1 and id = $2",
+    )
+    .bind(org_id)
+    .bind(item_id)
+    .bind(message)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
 }
 
 /// Deletes a calibration item; true when one was there.

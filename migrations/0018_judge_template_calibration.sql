@@ -10,6 +10,15 @@ alter table judge_calibration_items
     (template_key is null and template_version is null and language is null and ordinal is null)
     or
     (template_key is not null and template_version is not null and language is not null and ordinal is not null)
+  ),
+  add constraint chk_judge_calibration_items_template_values check (
+    template_version is null or template_version >= 1
+  ),
+  add constraint chk_judge_calibration_items_template_ordinal check (
+    ordinal is null or ordinal >= 0
+  ),
+  add constraint chk_judge_calibration_items_template_language check (
+    language is null or language in ('en', 'id')
   );
 
 -- Installing the same template twice inserts nothing the second time.

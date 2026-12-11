@@ -42,17 +42,23 @@ pub struct CaseComparison {
     pub metric_deltas: Vec<(String, f64)>,
 }
 
-/// One metric whose judge template changed between the two runs. The metric name and the
+/// One template a metric comes from, with its resolved version.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TemplateVersion {
+    pub template: String,
+    pub version: u32,
+}
+
+/// One metric whose judge template set changed between the two runs. The metric name and the
 /// deltas alone would compare the runs silently, so a version change is listed here, sorted by
-/// metric name.
+/// metric name. Each side lists every `(template, version)` the metric maps to in that run.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TemplateChange {
     pub metric: String,
-    pub base_template: String,
-    pub base_version: u32,
-    pub head_template: String,
-    pub head_version: u32,
+    pub base: Vec<TemplateVersion>,
+    pub head: Vec<TemplateVersion>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -141,29 +147,39 @@ pub fn compare(
     }
 }
 
-/// Metrics present in both summaries whose template version differs from the base, sorted by
-/// metric name. A metric that only exists on one side has no counterpart to compare against, so
-/// it is left to the metric deltas and case changes like any other metric change.
+/// Metrics present in both summaries whose template set differs from the base, sorted by metric
+/// name. A metric that only exists on one side has no counterpart to compare against, so it is
+/// left to the metric deltas and case changes like any other metric change.
 fn template_changes(base_summary: &RunSummary, head_summary: &RunSummary) -> Vec<TemplateChange> {
-    let base: BTreeMap<&str, &crate::run::MetricTemplate> = base_summary
-        .template_versions
-        .iter()
-        .map(|entry| (entry.metric.as_str(), entry))
-        .collect();
+    fn by_metric(summary: &RunSummary) -> BTreeMap<String, Vec<TemplateVersion>> {
+        let mut map: BTreeMap<String, Vec<TemplateVersion>> = BTreeMap::new();
+        for entry in &summary.template_versions {
+            map.entry(entry.metric.clone())
+                .or_default()
+                .push(TemplateVersion {
+                    template: entry.template.clone(),
+                    version: entry.version,
+                });
+        }
+        for versions in map.values_mut() {
+            versions.sort();
+        }
+        map
+    }
+    let base = by_metric(base_summary);
+    let head = by_metric(head_summary);
     let mut changes = Vec::new();
-    for head in &head_summary.template_versions {
-        let Some(base) = base.get(head.metric.as_str()) else {
+    for (metric, head_versions) in head {
+        let Some(base_versions) = base.get(&metric) else {
             continue;
         };
-        if base.template == head.template && base.version == head.version {
+        if base_versions == &head_versions {
             continue;
         }
         changes.push(TemplateChange {
-            metric: head.metric.clone(),
-            base_template: base.template.clone(),
-            base_version: base.version,
-            head_template: head.template.clone(),
-            head_version: head.version,
+            metric,
+            base: base_versions.clone(),
+            head: head_versions,
         });
     }
     changes.sort_by(|left, right| left.metric.cmp(&right.metric));
@@ -328,8 +344,47 @@ mod tests {
         let report = compare(&base, &case, &head, &case);
         assert_eq!(report.template_changes.len(), 1);
         assert_eq!(report.template_changes[0].metric, "helpfulness");
-        assert_eq!(report.template_changes[0].base_version, 1);
-        assert_eq!(report.template_changes[0].head_version, 2);
+        assert_eq!(
+            report.template_changes[0].base,
+            vec![TemplateVersion {
+                template: "helpfulness".to_owned(),
+                version: 1
+            }]
+        );
+        assert_eq!(
+            report.template_changes[0].head,
+            vec![TemplateVersion {
+                template: "helpfulness".to_owned(),
+                version: 2
+            }]
+        );
+    }
+
+    #[test]
+    fn a_metric_mapped_to_two_templates_in_one_run_is_flagged() {
+        let mut base = summary(1.0, 100, 100);
+        base.template_versions = vec![crate::run::MetricTemplate {
+            metric: "anticipation".to_owned(),
+            template: "helpfulness".to_owned(),
+            version: 1,
+        }];
+        let mut head = summary(1.0, 100, 100);
+        head.template_versions = vec![
+            crate::run::MetricTemplate {
+                metric: "anticipation".to_owned(),
+                template: "helpfulness".to_owned(),
+                version: 1,
+            },
+            crate::run::MetricTemplate {
+                metric: "anticipation".to_owned(),
+                template: "register_id".to_owned(),
+                version: 1,
+            },
+        ];
+        let case = vec![outcome("a", 1.0, true)];
+        let report = compare(&base, &case, &head, &case);
+        assert_eq!(report.template_changes.len(), 1);
+        assert_eq!(report.template_changes[0].head.len(), 2);
     }
 
     #[test]

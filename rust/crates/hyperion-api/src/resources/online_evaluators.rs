@@ -91,12 +91,13 @@ async fn create_evaluator(
     let filter = request.filter.unwrap_or_else(|| serde_json::json!({}));
     let mut check = Validation::new();
     check.name("/name", &name, 200);
-    check_assertion(
+    let assertion = check_assertion(
         &mut check,
         "/assertion",
         &request.assertion,
         state.config().allow_private_networks,
-    );
+    )
+    .unwrap_or_else(|| request.assertion.clone());
     check_rate(&mut check, request.sample_rate);
     check_filter(&mut check, &filter);
 
@@ -109,7 +110,7 @@ async fn create_evaluator(
             org_id: access.org_id,
             project_id: access.project_id,
             name: &name,
-            assertion: &request.assertion,
+            assertion: &assertion,
             sample_rate: request.sample_rate,
             filter: &filter,
             judge_id: request.judge_id,
@@ -161,12 +162,13 @@ async fn update_evaluator(
     let judge_id = request.judge_id.unwrap_or(existing.judge_id);
     let mut check = Validation::new();
     check.name("/name", &name, 200);
-    check_assertion(
+    let assertion = check_assertion(
         &mut check,
         "/assertion",
         &assertion,
         state.config().allow_private_networks,
-    );
+    )
+    .unwrap_or_else(|| assertion.clone());
     check_rate(&mut check, sample_rate);
     if let Some(filter) = &request.filter {
         check_filter(&mut check, filter);
@@ -231,23 +233,67 @@ async fn delete_evaluator(
     Ok(StatusCode::NO_CONTENT)
 }
 
-fn check_assertion(check: &mut Validation, field: &str, value: &Value, allow_private: bool) {
-    match serde_json::from_value::<Assertion>(value.clone()) {
-        Ok(assertion) => {
-            if let Some(threshold) = assertion.threshold
-                && !(0.0..=1.0).contains(&threshold)
-            {
-                check.push(&format!("{field}/threshold"), "Use between 0 and 1.");
-            }
-            common::check_assertions_for_server(
-                check,
-                field,
-                std::slice::from_ref(&assertion),
-                allow_private,
-            );
+/// Checks one assertion and returns the value to store. A template reference is stored pinned to
+/// the version the catalogue resolves today, so an upgrade never drifts the evaluator to
+/// "latest" behind the reader's back. A template that needs evidence a production trace does not
+/// carry (`tool_calls`, `context`) is refused, since every score would be a guaranteed fail.
+fn check_assertion(
+    check: &mut Validation,
+    field: &str,
+    value: &Value,
+    allow_private: bool,
+) -> Option<Value> {
+    let assertion = match serde_json::from_value::<Assertion>(value.clone()) {
+        Ok(assertion) => assertion,
+        Err(_) => {
+            check.push(field, "Use a hyperion assertion object.");
+            return None;
         }
-        Err(_) => check.push(field, "Use a hyperion assertion object."),
+    };
+    if let Some(threshold) = assertion.threshold
+        && !(0.0..=1.0).contains(&threshold)
+    {
+        check.push(&format!("{field}/threshold"), "Use between 0 and 1.");
     }
+    common::check_assertions_for_server(
+        check,
+        field,
+        std::slice::from_ref(&assertion),
+        allow_private,
+    );
+    let hyperion_core::AssertionKind::Template {
+        template,
+        version,
+        language,
+    } = &assertion.kind
+    else {
+        return Some(value.clone());
+    };
+    let catalogue = hyperion_core::catalogue().ok()?;
+    let resolved = hyperion_core::find(catalogue, template, *version).ok()?;
+    if resolved.needs.iter().any(|need| {
+        matches!(
+            need,
+            hyperion_core::Need::ToolCalls | hyperion_core::Need::Context
+        )
+    }) {
+        check.push(
+            field,
+            "This template needs tool calls or retrieved context, which a production trace \
+             does not carry.",
+        );
+        return None;
+    }
+    if version.is_none() {
+        let mut pinned = assertion.clone();
+        pinned.kind = hyperion_core::AssertionKind::Template {
+            template: template.clone(),
+            version: Some(resolved.version),
+            language: language.clone(),
+        };
+        return Some(serde_json::to_value(&pinned).unwrap_or_else(|_| value.clone()));
+    }
+    Some(value.clone())
 }
 
 fn check_rate(check: &mut Validation, rate: f64) {

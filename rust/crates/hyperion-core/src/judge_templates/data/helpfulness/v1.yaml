@@ -3,7 +3,7 @@ version: 1
 name: {en: "Helpfulness", id: "Kebermanfaatan"}
 description: {en: "The answer addresses what was asked and gives the user the concrete next step they need.", id: "Jawaban menjawab apa yang ditanyakan dan memberi langkah konkret berikutnya yang dibutuhkan pengguna."}
 needs: [input, output]
-assertion: {type: llm_rubric, value: {en: "The answer addresses what the user asked and gives the concrete next step the user needs to act on. A correct but unfinished answer, or one that answers a different question, scores low.", id: "Jawaban menjawab pertanyaan pengguna dan memberi langkah konkret berikutnya yang bisa langsung dilakukan. Jawaban yang benar tapi tidak tuntas, atau yang menjawab pertanyaan lain, nilainya rendah."}}
+assertion: {type: llm_rubric, rubric: {en: "The answer addresses what the user asked and gives the concrete next step the user needs to act on. A correct but unfinished answer, or one that answers a different question, scores low.", id: "Jawaban menjawab pertanyaan pengguna dan memberi langkah konkret berikutnya yang bisa langsung dilakukan. Jawaban yang benar tapi tidak tuntas, atau yang menjawab pertanyaan lain, nilainya rendah."}}
 threshold: 0.6
 calibration:
   - language: en

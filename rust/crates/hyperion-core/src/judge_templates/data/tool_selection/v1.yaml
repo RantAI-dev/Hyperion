@@ -3,7 +3,7 @@ version: 1
 name: {en: "Tool Selection", id: "Pemilihan Tool"}
 description: {en: "The agent called the tools the request needed, with sensible arguments, and no needless ones.", id: "Agent memanggil tool yang dibutuhkan permintaan, dengan argumen yang masuk akal, dan tanpa yang tidak perlu."}
 needs: [input, tool_calls]
-assertion: {type: llm_rubric, value: {en: "The agent called the tools the request needed, with sensible arguments, and no needless ones. Missing a needed call, calling an unrelated tool, or passing wrong arguments scores low.", id: "Agent memanggil tool yang dibutuhkan permintaan, dengan argumen yang masuk akal, dan tanpa tool yang tidak perlu. Melewatkan panggilan yang dibutuhkan, memanggil tool yang tidak berkaitan, atau argumen yang salah nilainya rendah."}}
+assertion: {type: llm_rubric, rubric: {en: "The agent called the tools the request needed, with sensible arguments, and no needless ones. Missing a needed call, calling an unrelated tool, or passing wrong arguments scores low.", id: "Agent memanggil tool yang dibutuhkan permintaan, dengan argumen yang masuk akal, dan tanpa tool yang tidak perlu. Melewatkan panggilan yang dibutuhkan, memanggil tool yang tidak berkaitan, atau argumen yang salah nilainya rendah."}}
 threshold: 0.6
 calibration:
   - language: en

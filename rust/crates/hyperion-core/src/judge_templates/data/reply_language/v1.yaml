@@ -3,7 +3,7 @@ version: 1
 name: {en: "Reply Language", id: "Bahasa Balasan"}
 description: {en: "The answer is written in the language the user wrote in; campur-campur counts as Indonesian when the user mixed too.", id: "Jawaban ditulis dalam bahasa yang ditulis pengguna; campur-campur dihitung sebagai bahasa Indonesia bila pengguna juga bercampur."}
 needs: [input, output]
-assertion: {type: llm_rubric, value: {en: "The answer is written in the language the user wrote in. Indonesian mixed with English (campur-campur, as many Indonesians write) counts as Indonesian when the user mixed too. Answering in a different language than the user used scores low.", id: "Jawaban ditulis dalam bahasa yang ditulis pengguna. Bahasa Indonesia bercampur Inggris (campur-campur, seperti yang biasa ditulis banyak orang Indonesia) dihitung sebagai bahasa Indonesia bila pengguna juga bercampur. Menjawab dalam bahasa yang berbeda dari bahasa pengguna nilainya rendah."}}
+assertion: {type: llm_rubric, rubric: {en: "The answer is written in the language the user wrote in. Indonesian mixed with English (campur-campur, as many Indonesians write) counts as Indonesian when the user mixed too. Answering in a different language than the user used scores low.", id: "Jawaban ditulis dalam bahasa yang ditulis pengguna. Bahasa Indonesia bercampur Inggris (campur-campur, seperti yang biasa ditulis banyak orang Indonesia) dihitung sebagai bahasa Indonesia bila pengguna juga bercampur. Menjawab dalam bahasa yang berbeda dari bahasa pengguna nilainya rendah."}}
 threshold: 0.6
 calibration:
   - language: en

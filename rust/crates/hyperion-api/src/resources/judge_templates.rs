@@ -9,7 +9,7 @@ use serde::Deserialize;
 
 use crate::auth::Caller;
 use crate::error::{ApiResult, AppError};
-use crate::extract::{List, PathParams, QueryParams};
+use crate::extract::{List, PaginationQuery, PathParams, QueryParams};
 use crate::state::AppState;
 
 pub fn routes() -> Router<AppState> {
@@ -70,17 +70,47 @@ impl From<&Template> for TemplateListItemView {
     }
 }
 
-async fn list_templates(_caller: Caller) -> ApiResult<Json<List<TemplateListItemView>>> {
+/// The catalogue in a fixed order, `?limit=&cursor=` like every list. The cursor is the offset
+/// into that order as a string: the catalogue has no `created_at`, so the keyset cursors other
+/// lists use cannot apply to sixteen read-only entries.
+async fn list_templates(
+    _caller: Caller,
+    QueryParams(page): QueryParams<PaginationQuery>,
+) -> ApiResult<Json<List<TemplateListItemView>>> {
+    // A shipped file only fails its parse in the catalogue tests, which the gate runs; `catalogue`
+    // returning an error here means a corrupt build, so 500 with no detail is the right answer.
     let catalogue = hyperion_core::catalogue().map_err(|_| AppError::internal())?;
-    let data = catalogue
+    let limit = match page.limit {
+        None => 50,
+        Some(limit) if limit < 1 => {
+            return Err(AppError::field("/limit", "Use 1 to 200."));
+        }
+        Some(limit) => limit.min(200),
+    };
+    let offset = match &page.cursor {
+        None => 0,
+        Some(cursor) => cursor.parse::<usize>().map_err(|_| {
+            AppError::field("/cursor", "Use the nextCursor of a previous response.")
+        })?,
+    };
+    let all: Vec<TemplateListItemView> = catalogue
         .templates
         .iter()
         .map(TemplateListItemView::from)
         .collect();
-    Ok(Json(List {
-        data,
-        next_cursor: None,
-    }))
+    let total = all.len();
+    let end = offset.saturating_add(limit as usize).min(total);
+    let data: Vec<TemplateListItemView> = if offset < total {
+        all[offset..end].to_vec()
+    } else {
+        Vec::new()
+    };
+    let next_cursor = if end < total {
+        Some(end.to_string())
+    } else {
+        None
+    };
+    Ok(Json(List { data, next_cursor }))
 }
 
 #[derive(Debug, Deserialize)]

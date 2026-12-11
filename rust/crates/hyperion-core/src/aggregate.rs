@@ -120,8 +120,9 @@ pub fn summarize(trials: &[TrialResult], outcomes: &[CaseOutcome]) -> RunSummary
     }
 }
 
-/// The resolved template version behind each metric, read from the scores' assertion
-/// snapshots. One metric comes from one assertion, so the first score of a metric wins.
+/// The resolved template versions behind each metric, read from the scores' assertion snapshots.
+/// A metric may come from more than one template within one run, so the set of
+/// `(metric, template, version)` is kept, not just the first.
 fn template_versions(trials: &[TrialResult]) -> Vec<MetricTemplate> {
     let mut seen = BTreeMap::new();
     for trial in trials {
@@ -139,17 +140,17 @@ fn template_versions(trials: &[TrialResult]) -> Vec<MetricTemplate> {
                 .and_then(|version| version.as_u64())
                 .unwrap_or(0);
             let version = u32::try_from(version).unwrap_or(0);
-            seen.entry(score.metric.clone())
-                .or_insert((template.to_owned(), version));
+            seen.insert(
+                (score.metric.clone(), template.to_owned(), version),
+                MetricTemplate {
+                    metric: score.metric.clone(),
+                    template: template.to_owned(),
+                    version,
+                },
+            );
         }
     }
-    seen.into_iter()
-        .map(|(metric, (template, version))| MetricTemplate {
-            metric,
-            template,
-            version,
-        })
-        .collect()
+    seen.into_values().collect()
 }
 
 fn count(value: usize) -> u32 {
@@ -334,6 +335,30 @@ mod tests {
                 version: 1,
             }]
         );
+    }
+
+    #[test]
+    fn summarize_keeps_every_template_per_metric() {
+        let first = Score {
+            metric: "anticipation".to_owned(),
+            assertion: serde_json::json!({
+                "type": "template", "template": "helpfulness", "version": 1, "language": "en",
+            }),
+            ..score("anticipation", 1.0, true)
+        };
+        let second = Score {
+            metric: "anticipation".to_owned(),
+            assertion: serde_json::json!({
+                "type": "template", "template": "register_id", "version": 1, "language": "id",
+            }),
+            ..score("anticipation", 1.0, true)
+        };
+        let trials = vec![trial("c", 0, vec![first, second], true)];
+        let outcomes = vec![case_outcome("c", &trials, 1.0, false)];
+        let summary = summarize(&trials, &outcomes);
+        assert_eq!(summary.template_versions.len(), 2);
+        assert_eq!(summary.template_versions[0].template, "helpfulness");
+        assert_eq!(summary.template_versions[1].template, "register_id");
     }
 
     #[test]

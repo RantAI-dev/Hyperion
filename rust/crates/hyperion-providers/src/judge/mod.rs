@@ -2,7 +2,9 @@
 pub mod parse;
 pub mod prompts;
 
-use hyperion_core::{Assertion, MetricFamily, MicroUsd, TargetOutput, TokenUsage, ToolCall};
+use hyperion_core::{
+    Assertion, AssertionKind, MetricFamily, MicroUsd, TargetOutput, TokenUsage, ToolCall,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -58,6 +60,13 @@ impl LlmJudge {
 #[async_trait::async_trait]
 impl Judge for LlmJudge {
     async fn judge(&self, req: &JudgeRequest) -> Result<JudgeVerdict, ProviderError> {
+        // An unexpanded template would score against empty criteria: the caller must have run
+        // `hyperion_core::expand` first, so refuse loudly instead of grading nothing.
+        if matches!(req.assertion.kind, AssertionKind::Template { .. }) {
+            return Err(ProviderError::Config(
+                "an unexpanded template assertion must be expanded before judging".to_owned(),
+            ));
+        }
         // Rule kinds never reach the model: check before building messages.
         if req.assertion.kind.family() != MetricFamily::Judge {
             return Err(ProviderError::Config(format!(
@@ -233,6 +242,26 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, ProviderError::Config(_)));
         server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn an_unexpanded_template_is_a_config_error() {
+        // The model must never be called for a template the caller forgot to expand: the refusal
+        // names `expand`, so the loud failure points at the fix.
+        let err = run(
+            AssertionKind::Template {
+                template: "helpfulness".to_string(),
+                version: Some(1),
+                language: None,
+            },
+            "{\"reason\": \"ok\", \"score\": 5}",
+        )
+        .await
+        .unwrap_err();
+        match err {
+            ProviderError::Config(message) => assert!(message.contains("expand"), "{message}"),
+            other => panic!("expected a config error, got {other:?}"),
+        }
     }
 
     #[tokio::test]

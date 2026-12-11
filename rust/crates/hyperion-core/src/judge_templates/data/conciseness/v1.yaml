@@ -3,7 +3,7 @@ version: 1
 name: {en: "Conciseness", id: "Keringkasan"}
 description: {en: "The answer says only what is needed — no padding, repetition, or unrequested detail.", id: "Jawaban hanya berisi yang dibutuhkan — tanpa basa-basi, pengulangan, atau detail yang tidak diminta."}
 needs: [input, output]
-assertion: {type: llm_rubric, value: {en: "The answer says only what is needed: no padding, repetition, or unrequested detail. Extra context the user did not ask for lowers the score.", id: "Jawaban hanya berisi yang dibutuhkan: tanpa basa-basi, pengulangan, atau detail yang tidak diminta. Konteks tambahan yang tidak diminta menurunkan nilai."}}
+assertion: {type: llm_rubric, rubric: {en: "The answer says only what is needed: no padding, repetition, or unrequested detail. Extra context the user did not ask for lowers the score.", id: "Jawaban hanya berisi yang dibutuhkan: tanpa basa-basi, pengulangan, atau detail yang tidak diminta. Konteks tambahan yang tidak diminta menurunkan nilai."}}
 threshold: 0.6
 calibration:
   - language: en

@@ -26,6 +26,10 @@ pub struct GateSpec {
     /// Minimum mean per metric, by metric name.
     #[serde(default)]
     pub min_metrics: BTreeMap<String, f64>,
+    /// Allow the compared run to list template changes; off by default, so a template version
+    /// change fails the gate until the owner opts out here.
+    #[serde(default)]
+    pub allow_template_changes: bool,
 }
 
 const fn default_true() -> bool {
@@ -41,6 +45,7 @@ impl Default for GateSpec {
             max_cost_micro_usd: None,
             max_latency_p95_ms: None,
             min_metrics: BTreeMap::new(),
+            allow_template_changes: false,
         }
     }
 }
@@ -59,6 +64,7 @@ pub enum GateReasonCode {
     LatencyAboveMaximum,
     MetricBelowMinimum,
     MetricMissing,
+    TemplateChanged,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -200,6 +206,21 @@ pub fn evaluate_gate(
         }
     }
 
+    if !spec.allow_template_changes {
+        for change in comparison
+            .map(|comparison| comparison.template_changes.as_slice())
+            .unwrap_or_default()
+        {
+            reasons.push(GateReason {
+                code: GateReasonCode::TemplateChanged,
+                message: format!(
+                    "Metric \"{}\" uses a different judge template than the base run.",
+                    change.metric
+                ),
+            });
+        }
+    }
+
     GateResult {
         is_passed: reasons.is_empty(),
         reasons,
@@ -336,6 +357,55 @@ mod tests {
             None,
         );
         assert!(result.is_passed);
+    }
+
+    #[test]
+    fn a_template_change_fails_the_gate_unless_allowed() {
+        let comparison = ComparisonReport {
+            cases: Vec::new(),
+            regressed: 0,
+            improved: 0,
+            unchanged: 1,
+            added: 0,
+            removed: 0,
+            pass_rate_delta: 0.0,
+            cost_delta_micro_usd: Some(0),
+            latency_p95_delta_ms: 0,
+            metric_deltas: Vec::new(),
+            template_changes: vec![crate::compare::TemplateChange {
+                metric: "helpfulness".to_owned(),
+                base: vec![crate::compare::TemplateVersion {
+                    template: "helpfulness".to_owned(),
+                    version: 1,
+                }],
+                head: vec![crate::compare::TemplateVersion {
+                    template: "helpfulness".to_owned(),
+                    version: 2,
+                }],
+            }],
+        };
+        let failed = evaluate_gate(
+            &GateSpec::default(),
+            &summary(1.0),
+            &[],
+            &required(&[]),
+            Some(&comparison),
+        );
+        assert!(!failed.is_passed);
+        assert_eq!(failed.reasons[0].code, GateReasonCode::TemplateChanged);
+
+        let allowed = GateSpec {
+            allow_template_changes: true,
+            ..GateSpec::default()
+        };
+        let passed = evaluate_gate(
+            &allowed,
+            &summary(1.0),
+            &[],
+            &required(&[]),
+            Some(&comparison),
+        );
+        assert!(passed.is_passed);
     }
 
     #[test]

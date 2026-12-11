@@ -35,6 +35,8 @@ export interface GateSpec {
   maxCostMicroUsd?: number | null;
   maxLatencyP95Ms?: number | null;
   minMetrics?: Record<string, number>;
+  /** Pass even when the comparison lists template changes (off by default). */
+  allowTemplateChanges?: boolean;
 }
 
 export type SuiteLevel = "platform" | "org" | "agent";

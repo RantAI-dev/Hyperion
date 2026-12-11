@@ -8,7 +8,8 @@ competitors ships a judge written for Indonesian.
 A template is not a new kind of judge model: the project's `judges` row (provider and model) is
 what runs it. Browse them with `GET /v1/judge-templates`, install them into a judge with
 `POST /v1/projects/{projectId}/judges/{judgeId}/templates`, or use one in a suite with the
-`template` assertion (`docs/suites.md`).
+`template` assertion (`docs/suites.md`). A released version is never removed or edited, only
+superseded by a new one, so every suite and judge pinned to it keeps running.
 
 ## The catalogue
 
@@ -45,7 +46,7 @@ Install a template into a judge and calibrate: `POST …/judges/{judgeId}/templa
 - `n`, `accuracy`: share of items where the judge's pass/fail (at or above 0.5) matches the
   human label's.
 - `cohenKappa`: agreement beyond chance. 1.0 is perfect agreement, 0.0 is what chance gives; a
-  single-class item set has no spread, so the correlation is null.
+  single-class item set has no spread, so `pearson` is null and `cohenKappa` is reported as 0.
 - `pearson`: correlation of the raw scores; null when either side has no spread.
 - `byLanguage: {en, id}`: the same numbers per language.
 

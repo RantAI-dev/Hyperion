@@ -7,6 +7,7 @@ use hyperion_db::models::ops::ClaimedJob;
 use hyperion_db::repo::judges;
 use hyperion_providers::JudgeRequest;
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use crate::error::JobError;
 use crate::payloads;
@@ -43,21 +44,44 @@ pub async fn handle(worker: &Worker, job: &ClaimedJob) -> Result<(), JobError> {
         worker.prices().await?,
     )?;
 
-    let mut values: Vec<(f64, String)> = Vec::with_capacity(items.len());
-    for item in &items {
-        values.push(score_item(&adapter, item).await?);
+    // One bad item never fails the whole job: its own error is recorded and the rest still score.
+    // A retryable failure (a judge call that could not reach the model) still stops the job, so
+    // the loop retries it unchanged instead of writing partial scores the user would not trust.
+    let mut scored: Vec<CalibrationItem> = Vec::new();
+    let mut values: Vec<(f64, String)> = Vec::new();
+    let mut failures: Vec<(Uuid, String)> = Vec::new();
+    for item in items {
+        match score_item(&adapter, &item).await {
+            Ok((value, reason)) => {
+                scored.push(item);
+                values.push((value, reason));
+            }
+            Err(error) if !error.retryable => {
+                let message = error
+                    .detail
+                    .clone()
+                    .unwrap_or_else(|| error.code.to_owned());
+                failures.push((item.id, message));
+            }
+            Err(error) => return Err(error),
+        }
     }
-    let pairs: Vec<(f64, f64)> = items
+    let pairs: Vec<(f64, f64)> = scored
         .iter()
         .zip(&values)
         .map(|(item, value)| (item.human_value, value.0))
         .collect();
-    let agreement = agreement(&items, &pairs);
+    let agreement = agreement(&scored, &pairs);
 
     let mut tx = worker.db.tenant(org_id).await.map_err(JobError::from)?;
     super::eval_run::check_lease(&mut tx, job, worker).await?;
-    for (item, value) in items.iter().zip(&values) {
+    for (item, value) in scored.iter().zip(&values) {
         judges::set_item_score(&mut tx, org_id, item.id, value.0, &value.1)
+            .await
+            .map_err(JobError::from)?;
+    }
+    for (item_id, message) in &failures {
+        judges::set_item_error(&mut tx, org_id, *item_id, message)
             .await
             .map_err(JobError::from)?;
     }
