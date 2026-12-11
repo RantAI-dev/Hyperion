@@ -1,6 +1,8 @@
 import { Http, type HttpOptions, HyperionError, sleep } from "./http";
 import type {
   ComparisonReport,
+  EndUser,
+  EndUserDetail,
   Feedback,
   GateResult,
   GuardDecision,
@@ -12,6 +14,7 @@ import type {
   Target,
   TargetVersion,
   TraceDetail,
+  UserListOptions,
   VersionQuality,
 } from "./types";
 
@@ -192,6 +195,23 @@ export class Hyperion {
   readonly traces = {
     get: (traceId: string) =>
       this.http.request<TraceDetail>("GET", this.project(`/traces/${seg(traceId)}`)),
+  };
+
+  readonly users = {
+    /** Every end user of the project, newest activity first unless `sort` says otherwise. */
+    list: (options: UserListOptions = {}) =>
+      this.paginate<EndUser>("/users", {
+        from: options.from,
+        to: options.to,
+        q: options.q,
+        sort: options.sort,
+        limit: options.limit,
+      }),
+    /** One end user with their 20 newest sessions. */
+    get: (externalUserId: string, options: { from?: string; to?: string } = {}) =>
+      this.http.request<EndUserDetail>("GET", this.project(`/users/${seg(externalUserId)}`), {
+        query: { from: options.from, to: options.to },
+      }),
   };
 
   readonly feedback = {

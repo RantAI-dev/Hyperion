@@ -10,7 +10,7 @@ from typing import Any
 from urllib.parse import quote
 
 from hyperion.http import AsyncHttp, HyperionError
-from hyperion.types import Page, Run, Suite, Target
+from hyperion.types import EndUser, Page, Run, Suite, Target
 
 
 def _env(name: str) -> str | None:
@@ -171,6 +171,39 @@ class AsyncTraces:
         return self._client._http.request("GET", self._client._project(f"/traces/{_seg(trace_id)}"))
 
 
+class AsyncUsers:
+    def __init__(self, client: AsyncHyperion) -> None:
+        self._client = client
+
+    async def list(
+        self,
+        from_: str | None = None,
+        to: str | None = None,
+        q: str | None = None,
+        sort: str | None = None,
+        limit: int | None = None,
+    ) -> AsyncIterator[EndUser]:
+        query = {
+            "from": from_,
+            "to": to,
+            "q": q,
+            "sort": sort,
+            "limit": limit,
+        }
+        async for item in self._client._paginate(
+            "/users", {key: value for key, value in query.items() if value is not None}
+        ):
+            yield item
+
+    def get(self, external_user_id: str, from_: str | None = None, to: str | None = None) -> Any:
+        query = {"from": from_, "to": to}
+        return self._client._http.request(
+            "GET",
+            self._client._project(f"/users/{_seg(external_user_id)}"),
+            query={key: value for key, value in query.items() if value is not None},
+        )
+
+
 class AsyncFeedbacks:
     def __init__(self, client: AsyncHyperion) -> None:
         self._client = client
@@ -300,6 +333,10 @@ class AsyncHyperion:
     @property
     def traces(self) -> AsyncTraces:
         return AsyncTraces(self)
+
+    @property
+    def users(self) -> AsyncUsers:
+        return AsyncUsers(self)
 
     @property
     def feedback(self) -> AsyncFeedbacks:

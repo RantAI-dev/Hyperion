@@ -152,7 +152,8 @@ prove `email_verified: true`. The callback sets the same session cookie as passw
   createdAt, suite: {key, name}, target: {key, name}, targetVersion: {version, label}|null}`.
 - Trial: `{id, runId, caseKey, index, output: TargetOutput|null, isPassed, error, latencyMs, costMicroUsd: integer|null,
   judgeCostMicroUsd: integer|null, isCostPartial, traceId, scores: Score[]}`; Score: `{id, metric, value, isPassed, source,
-  reason, judgeId, costMicroUsd: integer|null, createdAt}`.
+  reason, sessionId: string|null, judgeId, costMicroUsd: integer|null, createdAt}`. A session score sets `sessionId` and
+  has no trace; a trace score leaves it `null`.
 - Cost: a model with no row in the price table costs an unknown amount. Its `costMicroUsd` is `null` and every sum that
   includes it carries `isCostPartial: true` — the sum is a lower bound, never a zero standing in for a price. A `Score`'s
   `costMicroUsd` is `null` when the judge model is unpriced and `0` for a rule or a human, which cost nothing. `RunSummary`
@@ -187,19 +188,52 @@ prove `email_verified: true`. The callback sets the same session cookie as passw
   `[REDACTED:<kind>]`. Empty or missing `kinds` stores the text unchanged.
 - `GET /v1/projects/{p}/traces` (`sessionId`, `targetKey`, `status`, `q`, `from`, `to`, `hasFeedback`) paged
 - `GET …/traces/{traceId}` → Trace with `spans: Span[]` (flat, with `parentSpanId`), `scores`, `feedback`
-- `GET …/sessions` paged `{sessionId, traceCount, firstAt, lastAt, externalUserId}` · `GET …/sessions/{sessionId}` → traces in order
+- `GET …/sessions` paged `{sessionId, traceCount, firstAt, lastAt, externalUserId, scoreSummary: {count, passed}|null}`;
+  `GET …/sessions/{sessionId}` → `{data: Trace[], nextCursor: null, scores: Score[]}`, traces in order and the
+  conversation's scores. `scoreSummary` is `null` when the session has none.
 - `POST …/traces/{traceId}/cases` `{suiteId, key?, assert?}` → `201 Case` with `sourceTraceId`
 - `POST /v1/projects/{p}/feedback` `{traceId, value: 1|-1, comment?, externalUserId?}` → `201 Feedback`; a `-1`
   also queues an annotation item in the project's default queue.
-- `GET/POST …/online-evaluators`, `PATCH/DELETE …/online-evaluators/{id}` `{name, assertion, sampleRate, filter, judgeId?, isEnabled}`;
-  `filter` accepts exactly `targetKey` (string), `environment` (string) and `tags` (array of strings, all must match);
-  any other key or type is `400 invalid_request`
+- `GET/POST …/online-evaluators`, `PATCH/DELETE …/online-evaluators/{id}`
+  `{name, assertion, sampleRate, filter, judgeId?, scope?, sessionIdleMinutes?, isEnabled}`. `scope` is `trace`
+  (default; score each sampled trace) or `session` (score the whole conversation once it has been idle). `sessionIdleMinutes`
+  is 5–1440, defaults to 30, and is `400` at `/sessionIdleMinutes` when it is out of range or sent with `scope: "trace"`;
+  an unknown `scope` is `400` at `/scope`. `filter` accepts exactly `targetKey` (string), `environment` (string) and `tags`
+  (array of strings, all must match); any other key or type is `400 invalid_request`.
+  A trace evaluator is sampled once per trace. A session evaluator is sampled once per session, deterministically from the
+  session id, so a session is either always or never scored by it. The worker finds ready sessions on its schedule, builds
+  the conversation from the session's traces in start order (each trace's `input` as a user message, `output` as an
+  assistant message), and scores it with the assertion: rule assertions read the last assistant message and judge
+  assertions get the whole conversation. One score is kept per (evaluator, session); when new traces arrive and the session
+  is idle again the score is replaced. A session longer than the most recent 200 traces is scored on that part and the
+  score's `reason` says it was truncated. Session scores count for `online_pass_rate` and `online_metric:<metric>` in the
+  window of their `createdAt`.
 - Trace: `{id, traceId, sessionId, externalUserId, name, targetKey, targetVersion, environment, status, input, output,
   model, tokensInput, tokensOutput, costMicroUsd: integer|null, isCostPartial, spanCount, tags, metadata, runId, startedAt,
   endedAt, durationMs}`. `model` is the model of the span that carried the most tokens, so an agent root span with no
   model of its own still names the model its child chat span called.
 - Span: `{spanId, parentSpanId, name, kind, operation, model, provider, status, statusMessage, input, output,
   tokensInput, tokensOutput, costMicroUsd: integer|null, attributes, events, startedAt, endedAt, durationMs}`.
+
+## End users
+
+The people behind a project's traces, grouped by the `externalUserId` the app sent. A trace without that id is not a user.
+
+- `GET /v1/projects/{p}/users` (`from`, `to`, `q`, `sort`, `limit`, `cursor`) paged. The window defaults to the last
+  30 days and may span at most 90; a wider or backwards window is `400 invalid_request` at `from`. `q` is a prefix of
+  the external id (not a pattern, at most 200 characters). `sort` is `last_seen` (default), `cost`, `traces` or
+  `negative_feedback`, each breaking ties on the external id; the cursor is opaque and only valid for the sort it was
+  issued for (`400` at `cursor` otherwise).
+- Each item is `{externalUserId, traceCount, sessionCount, errorCount, firstSeenAt, lastSeenAt, costMicroUsd,
+  isCostPartial, tokensInput, tokensOutput, feedback: {positive, negative}, scores: {count, passed}}`, all over the
+  window. Traces with no price make `costMicroUsd` a lower bound (`isCostPartial: true`); `costMicroUsd` is `null` when
+  none could be priced. `scores` counts the scores written on the user's traces and on their sessions, and `feedback` the thumbs up and down.
+- `GET /v1/projects/{p}/users/{externalUserId}` → the same aggregate over an optional `from`/`to`, plus
+  `recentSessions`: the 20 newest sessions the user took part in, in the sessions-list shape at most the window. The id
+  is URL-encoded in the path. A project that has never seen the id is `404 not_found`; a known user with no activity in
+  the window returns zeros with `null` timestamps and cost.
+- Both need project read. An embed token may read them with the `trace` view; when it names a `target`, only that
+  target's traces are aggregated and a user with no traces there is `404`.
 
 ## Guard
 
@@ -329,6 +363,9 @@ Host pages load `GET /embed/hyperion.js` (one ES module, served by the server wi
 | `<hyperion-run-diff>` | `run` | `run_diff` | `GET …/runs/{runId}` |
 | `<hyperion-trace>` | `trace` (trace id) | `trace` | `GET …/traces/{traceId}` |
 | `<hyperion-feedback>` | `trace` | `feedback` permission | `POST …/feedback` |
+
+The end-user routes `GET …/users` and `…/users/{externalUserId}` also serve the `trace` view, filtered to the token's
+`target`.
 
 Every element also takes `token`, `base-url` (defaults to the script's origin) and `locale` (`en` or `id`;
 defaults to the nearest `lang` attribute, then the browser). The project comes from the token. Set the

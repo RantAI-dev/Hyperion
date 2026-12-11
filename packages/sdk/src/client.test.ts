@@ -43,6 +43,36 @@ describe("Hyperion", () => {
     expect(calls[1]?.url).toContain("cursor=c1");
   });
 
+  test("users.list pages a filtered sort and users.get encodes the id", async () => {
+    const { calls, fetcher } = fakeFetch([
+      Response.json({ data: [{ externalUserId: "user-a" }], nextCursor: "c1" }),
+      Response.json({ data: [{ externalUserId: "user-b" }], nextCursor: null }),
+      Response.json({
+        externalUserId: "user-a",
+        recentSessions: [],
+      }),
+    ]);
+    const ids: string[] = [];
+    for await (const user of client(fetcher).users.list({
+      sort: "negative_feedback",
+      q: "user-a",
+      limit: 1,
+      from: "2026-01-01T00:00:00.000Z",
+    })) {
+      ids.push(user.externalUserId);
+    }
+    expect(ids).toEqual(["user-a", "user-b"]);
+    expect(calls[0]?.url).toContain("/v1/projects/p1/users?");
+    expect(calls[0]?.url).toContain("sort=negative_feedback");
+    expect(calls[0]?.url).toContain("q=user-a");
+    expect(calls[0]?.url).toContain("limit=1");
+    expect(calls[1]?.url).toContain("cursor=c1");
+
+    const detail = await client(fetcher).users.get("a b/c");
+    expect(detail.externalUserId).toBe("user-a");
+    expect(calls[2]?.url).toBe("https://h.example/v1/projects/p1/users/a%20b%2Fc");
+  });
+
   test("runs.wait polls until the run is no longer queued or running", async () => {
     const { calls, fetcher } = fakeFetch([
       Response.json(run("queued")),

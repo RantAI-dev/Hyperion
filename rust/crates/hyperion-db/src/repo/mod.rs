@@ -7,6 +7,7 @@ pub mod audit;
 pub mod cases;
 pub mod datasets;
 pub mod embed_keys;
+pub mod end_users;
 pub mod feedback;
 pub mod guard_policies;
 pub mod idempotency;

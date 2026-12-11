@@ -697,14 +697,27 @@ pub async fn sessions(
         None => (None, None),
     };
     let rows = sqlx::query_as::<_, TraceSession>(
-        "select session_id, count(*)::bigint as trace_count,
-                min(started_at) as first_at, max(started_at) as last_at,
-                (array_agg(external_user_id order by started_at desc))[1] as external_user_id
-         from traces
-         where org_id = $1 and project_id = $2 and session_id is not null
-         group by session_id
-         having ($3::timestamptz is null or (max(started_at), session_id) < ($3, $4::text))
-         order by max(started_at) desc, session_id desc
+        "with grouped as (
+           select session_id, count(*)::bigint as trace_count,
+                  min(started_at) as first_at, max(started_at) as last_at,
+                  (array_agg(external_user_id order by started_at desc))[1] as external_user_id
+           from traces
+           where org_id = $1 and project_id = $2 and session_id is not null
+           group by session_id
+         ),
+         scored as (
+           select session_id, count(*)::bigint as score_count,
+                  count(*) filter (where is_passed)::bigint as score_passed
+           from scores
+           where org_id = $1 and project_id = $2 and session_id is not null
+             and online_evaluator_id is not null
+           group by session_id
+         )
+         select g.session_id, g.trace_count, g.first_at, g.last_at, g.external_user_id,
+                s.score_count, s.score_passed
+         from grouped g left join scored s on s.session_id = g.session_id
+         where ($3::timestamptz is null or (g.last_at, g.session_id) < ($3, $4::text))
+         order by g.last_at desc, g.session_id desc
          limit $5",
     )
     .bind(org_id)
@@ -726,6 +739,70 @@ pub async fn sessions(
         None
     };
     Ok((rows, next))
+}
+
+/// What one user's recent sessions are narrowed to.
+#[derive(Debug, Clone, Copy)]
+pub struct UserSessionFilters<'a> {
+    pub external_user_id: &'a str,
+    pub from: DateTime<Utc>,
+    pub to: DateTime<Utc>,
+    pub target_key: Option<&'a str>,
+}
+
+/// The newest sessions one external user took part in inside a window, for that user's detail.
+/// The session shape still describes the whole session, not only the traces inside the window.
+///
+/// # Errors
+/// A driver error.
+pub async fn sessions_for_user(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    project_id: Uuid,
+    filters: &UserSessionFilters<'_>,
+    limit: i64,
+) -> Result<Vec<TraceSession>, DbError> {
+    let rows = sqlx::query_as::<_, TraceSession>(
+        "with mine as (
+           select distinct session_id
+           from traces
+           where org_id = $1 and project_id = $2 and session_id is not null
+             and external_user_id = $3 and started_at >= $4 and started_at < $5
+             and ($7::text is null or target_key = $7)
+         ),
+         grouped as (
+           select t.session_id, count(*)::bigint as trace_count,
+                  min(t.started_at) as first_at, max(t.started_at) as last_at,
+                  (array_agg(t.external_user_id order by t.started_at desc))[1] as external_user_id
+           from traces t join mine m on m.session_id = t.session_id
+           where t.org_id = $1 and t.project_id = $2
+             and ($7::text is null or t.target_key = $7)
+           group by t.session_id
+         ),
+         scored as (
+           select session_id, count(*)::bigint as score_count,
+                  count(*) filter (where is_passed)::bigint as score_passed
+           from scores
+           where org_id = $1 and project_id = $2 and session_id is not null
+             and online_evaluator_id is not null
+           group by session_id
+         )
+         select g.session_id, g.trace_count, g.first_at, g.last_at, g.external_user_id,
+                s.score_count, s.score_passed
+         from grouped g left join scored s on s.session_id = g.session_id
+         order by g.last_at desc, g.session_id desc
+         limit $6",
+    )
+    .bind(org_id)
+    .bind(project_id)
+    .bind(filters.external_user_id)
+    .bind(filters.from)
+    .bind(filters.to)
+    .bind(limit)
+    .bind(filters.target_key)
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(rows)
 }
 
 /// Every trace of a session, oldest first.

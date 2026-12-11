@@ -126,6 +126,8 @@ pub struct ScoreView {
     pub is_passed: bool,
     pub source: String,
     pub reason: Option<String>,
+    /// Set on a session score; a session score has no trace.
+    pub session_id: Option<String>,
     pub judge_id: Option<Uuid>,
     /// `null` when the judge's model has no price row; 0 for a rule or a human verdict.
     pub cost_micro_usd: Option<i64>,
@@ -142,6 +144,7 @@ impl From<hyperion_db::models::run::ScoreRecord> for ScoreView {
             is_passed: score.is_passed,
             source: score.source,
             reason: score.reason,
+            session_id: score.session_id,
             judge_id: score.judge_id,
             cost_micro_usd: score.cost_micro_usd,
             created_at: score.created_at,

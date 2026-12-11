@@ -20,6 +20,10 @@ pub struct OnlineEvaluatorView {
     pub assertion: Value,
     pub sample_rate: f64,
     pub filter: Value,
+    /// `trace` or `session`.
+    pub scope: String,
+    /// Minutes without a new trace before a session evaluator runs; ignored for `trace`.
+    pub session_idle_minutes: i32,
     pub judge_id: Option<Uuid>,
     pub is_enabled: bool,
     #[serde(serialize_with = "hyperion_db::time::serialize")]
@@ -37,6 +41,8 @@ impl From<OnlineEvaluator> for OnlineEvaluatorView {
             assertion: evaluator.assertion,
             sample_rate: evaluator.sample_rate,
             filter: evaluator.filter,
+            scope: evaluator.scope,
+            session_idle_minutes: evaluator.session_idle_minutes,
             judge_id: evaluator.judge_id,
             is_enabled: evaluator.is_enabled,
             created_at: evaluator.created_at,

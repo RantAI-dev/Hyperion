@@ -13,6 +13,8 @@ pub struct NewScore<'a> {
     pub run_id: Option<Uuid>,
     pub trial_id: Option<Uuid>,
     pub trace_id: Option<&'a str>,
+    /// Set on a session score; such a score has no `trace_id`.
+    pub session_id: Option<&'a str>,
     pub span_id: Option<&'a str>,
     pub metric: &'a str,
     pub value: f64,
@@ -34,9 +36,9 @@ pub struct NewScore<'a> {
 pub async fn insert(conn: &mut PgConnection, new: &NewScore<'_>) -> Result<ScoreRecord, DbError> {
     let score = sqlx::query_as::<_, ScoreRecord>(
         "insert into scores
-           (id, org_id, project_id, run_id, trial_id, trace_id, span_id, metric, value,
+           (id, org_id, project_id, run_id, trial_id, trace_id, session_id, span_id, metric, value,
             is_passed, source, reason, judge_id, user_id, online_evaluator_id, cost_micro_usd)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
          returning *",
     )
     .bind(Uuid::now_v7())
@@ -45,6 +47,7 @@ pub async fn insert(conn: &mut PgConnection, new: &NewScore<'_>) -> Result<Score
     .bind(new.run_id)
     .bind(new.trial_id)
     .bind(new.trace_id)
+    .bind(new.session_id)
     .bind(new.span_id)
     .bind(new.metric)
     .bind(new.value)
@@ -71,9 +74,9 @@ pub async fn insert_if_absent(
 ) -> Result<bool, DbError> {
     let inserted = sqlx::query_scalar::<_, Uuid>(
         "insert into scores
-           (id, org_id, project_id, run_id, trial_id, trace_id, span_id, metric, value,
+           (id, org_id, project_id, run_id, trial_id, trace_id, session_id, span_id, metric, value,
             is_passed, source, reason, judge_id, user_id, online_evaluator_id, cost_micro_usd)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
          on conflict (online_evaluator_id, trace_id, metric)
            where online_evaluator_id is not null
          do nothing
@@ -85,6 +88,7 @@ pub async fn insert_if_absent(
     .bind(new.run_id)
     .bind(new.trial_id)
     .bind(new.trace_id)
+    .bind(new.session_id)
     .bind(new.span_id)
     .bind(new.metric)
     .bind(new.value)
@@ -98,6 +102,55 @@ pub async fn insert_if_absent(
     .fetch_optional(&mut *conn)
     .await?;
     Ok(inserted.is_some())
+}
+
+/// Stores a session score, replacing the one the same evaluator wrote on this session before, so a
+/// conversation that grew keeps one verdict rather than a stack of them.
+///
+/// # Errors
+/// A driver error.
+pub async fn upsert_session(
+    conn: &mut PgConnection,
+    new: &NewScore<'_>,
+) -> Result<ScoreRecord, DbError> {
+    let score = sqlx::query_as::<_, ScoreRecord>(
+        "insert into scores
+           (id, org_id, project_id, run_id, trial_id, trace_id, session_id, span_id, metric, value,
+            is_passed, source, reason, judge_id, user_id, online_evaluator_id, cost_micro_usd)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+         on conflict (online_evaluator_id, session_id)
+           where online_evaluator_id is not null and session_id is not null
+         do update set
+           metric = excluded.metric,
+           value = excluded.value,
+           is_passed = excluded.is_passed,
+           source = excluded.source,
+           reason = excluded.reason,
+           judge_id = excluded.judge_id,
+           cost_micro_usd = excluded.cost_micro_usd,
+           updated_at = now()
+         returning *",
+    )
+    .bind(Uuid::now_v7())
+    .bind(new.org_id)
+    .bind(new.project_id)
+    .bind(new.run_id)
+    .bind(new.trial_id)
+    .bind(new.trace_id)
+    .bind(new.session_id)
+    .bind(new.span_id)
+    .bind(new.metric)
+    .bind(new.value)
+    .bind(new.is_passed)
+    .bind(source_str(new.source))
+    .bind(new.reason)
+    .bind(new.judge_id)
+    .bind(new.user_id)
+    .bind(new.online_evaluator_id)
+    .bind(new.cost_micro_usd)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(score)
 }
 
 /// Every score on a production trace, oldest first.
@@ -114,6 +167,29 @@ pub async fn list_for_trace(
     )
     .bind(org_id)
     .bind(trace_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(scores)
+}
+
+/// Every score on a production session, oldest first.
+///
+/// # Errors
+/// A driver error.
+pub async fn list_for_session(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    project_id: Uuid,
+    session_id: &str,
+) -> Result<Vec<ScoreRecord>, DbError> {
+    let scores = sqlx::query_as::<_, ScoreRecord>(
+        "select * from scores
+         where org_id = $1 and project_id = $2 and session_id = $3
+         order by created_at, id",
+    )
+    .bind(org_id)
+    .bind(project_id)
+    .bind(session_id)
     .fetch_all(&mut *conn)
     .await?;
     Ok(scores)

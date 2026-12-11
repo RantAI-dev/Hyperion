@@ -301,6 +301,7 @@ async fn a_retried_trial_and_online_score_are_written_once() {
         run_id: None,
         trial_id: None,
         trace_id: Some("trace"),
+        session_id: None,
         span_id: None,
         metric: "contains",
         value: 1.0,

@@ -40,6 +40,7 @@ pub mod suites;
 pub mod target_versions;
 pub mod targets;
 pub mod traces;
+pub mod users;
 pub mod webhooks;
 
 use axum::Router;
@@ -79,6 +80,7 @@ pub fn router() -> Router<AppState> {
         .merge(reports::routes())
         .merge(otlp::routes())
         .merge(traces::routes())
+        .merge(users::routes())
         .merge(feedback::routes())
         .merge(online_evaluators::routes())
         .merge(redteam::routes())

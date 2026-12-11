@@ -246,3 +246,38 @@ def test_env_fallback():
         del os.environ["HYPERION_URL"]
         del os.environ["HYPERION_API_KEY"]
         del os.environ["HYPERION_PROJECT"]
+
+
+def test_users_list_filters_and_get_encodes_the_id():
+    urls: list[str] = []
+    seq = [
+        httpx.Response(
+            200,
+            json={"data": [{"externalUserId": "user-a"}], "nextCursor": "c1"},
+        ),
+        httpx.Response(
+            200,
+            json={"data": [{"externalUserId": "user-b"}], "nextCursor": None},
+        ),
+        httpx.Response(200, json={"externalUserId": "user-a", "recentSessions": []}),
+    ]
+
+    def handler(req):
+        urls.append(str(req.url))
+        return seq.pop(0)
+
+    c = client_with(httpx.MockTransport(handler))
+    ids = [
+        user["externalUserId"]
+        for user in c.users.list(from_="2026-01-01T00:00:00.000Z", q="user-a", sort="cost", limit=1)
+    ]
+    assert ids == ["user-a", "user-b"]
+    assert "/v1/projects/p1/users?" in urls[0]
+    assert "sort=cost" in urls[0]
+    assert "q=user-a" in urls[0]
+    assert "limit=1" in urls[0]
+    assert "cursor=c1" in urls[1]
+
+    detail = c.users.get("a b/c")
+    assert detail["externalUserId"] == "user-a"
+    assert urls[2].endswith("/v1/projects/p1/users/a%20b%2Fc")

@@ -534,6 +534,7 @@ async fn trials_scores_and_cancelling_a_runs_jobs() {
                 run_id: None,
                 trial_id: None,
                 trace_id: Some("trace-9"),
+                session_id: None,
                 span_id: None,
                 metric: "toxicity",
                 value: 0.0,

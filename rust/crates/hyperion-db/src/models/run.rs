@@ -79,6 +79,8 @@ pub struct ScoreRecord {
     pub run_id: Option<Uuid>,
     pub trial_id: Option<Uuid>,
     pub trace_id: Option<String>,
+    /// Set on a session score, which has no `trace_id`.
+    pub session_id: Option<String>,
     pub span_id: Option<String>,
     pub metric: String,
     pub value: f64,

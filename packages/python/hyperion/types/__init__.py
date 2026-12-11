@@ -74,7 +74,16 @@ from hyperion.types.suites import (
     SuiteDetail,
 )
 from hyperion.types.targets import Target, TargetVersion, VersionQuality, VersionRunQuality
-from hyperion.types.traces import Feedback, SessionRow, Span, Trace, TraceDetail
+from hyperion.types.traces import (
+    EndUser,
+    EndUserDetail,
+    Feedback,
+    SessionDetail,
+    SessionRow,
+    Span,
+    Trace,
+    TraceDetail,
+)
 
 __all__ = [
     "Id",
@@ -130,6 +139,9 @@ __all__ = [
     "Feedback",
     "TraceDetail",
     "SessionRow",
+    "SessionDetail",
+    "EndUser",
+    "EndUserDetail",
     "GuardPolicy",
     "GuardViolation",
     "GuardDecision",

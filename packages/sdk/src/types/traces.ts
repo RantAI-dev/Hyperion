@@ -75,4 +75,45 @@ export interface SessionRow {
   firstAt: Instant;
   lastAt: Instant;
   externalUserId: string | null;
+  /** Session-level online scores; `null` when the session has none. */
+  scoreSummary: { count: number; passed: number } | null;
+}
+
+export interface SessionDetail {
+  data: Trace[];
+  nextCursor: string | null;
+  scores: Score[];
+}
+
+// ---- End users ------------------------------------------------------------------------------------
+
+export type UserSort = "last_seen" | "cost" | "traces" | "negative_feedback";
+
+export interface EndUser {
+  externalUserId: string;
+  traceCount: number;
+  sessionCount: number;
+  errorCount: number;
+  firstSeenAt: Instant | null;
+  lastSeenAt: Instant | null;
+  /** `null` when no trace in the window could be priced. */
+  costMicroUsd: number | null;
+  isCostPartial: boolean;
+  tokensInput: number;
+  tokensOutput: number;
+  feedback: { positive: number; negative: number };
+  scores: { count: number; passed: number };
+}
+
+export interface EndUserDetail extends EndUser {
+  recentSessions: SessionRow[];
+}
+
+export interface UserListOptions {
+  from?: string;
+  to?: string;
+  /** A prefix of the external user id. */
+  q?: string;
+  sort?: UserSort;
+  limit?: number;
 }

@@ -46,6 +46,10 @@ struct NewEvaluatorRequest {
     #[serde(default)]
     judge_id: Option<Uuid>,
     #[serde(default)]
+    scope: Option<String>,
+    #[serde(default)]
+    session_idle_minutes: Option<i32>,
+    #[serde(default)]
     is_enabled: Option<bool>,
 }
 
@@ -63,6 +67,10 @@ struct EvaluatorPatch {
     /// `Some(None)` clears the judge; an absent key leaves it alone.
     #[serde(default, deserialize_with = "common::double_option")]
     judge_id: Option<Option<Uuid>>,
+    #[serde(default)]
+    scope: Option<String>,
+    #[serde(default)]
+    session_idle_minutes: Option<i32>,
     #[serde(default)]
     is_enabled: Option<bool>,
 }
@@ -89,11 +97,19 @@ async fn create_evaluator(
     access.require(Need::Write)?;
     let name = request.name.trim().to_owned();
     let filter = request.filter.unwrap_or_else(|| serde_json::json!({}));
+    let scope = request.scope.as_deref().unwrap_or("trace").to_owned();
+    let session_idle_minutes = request.session_idle_minutes.unwrap_or(30);
     let mut check = Validation::new();
     check.name("/name", &name, 200);
     check_assertion(&mut check, "/assertion", &request.assertion);
     check_rate(&mut check, request.sample_rate);
     check_filter(&mut check, &filter);
+    check_scope(
+        &mut check,
+        &scope,
+        request.session_idle_minutes.is_some(),
+        session_idle_minutes,
+    );
 
     let mut tx = state.db().tenant(access.org_id).await?;
     check_judge(&mut tx, &access, &mut check, request.judge_id).await?;
@@ -108,6 +124,8 @@ async fn create_evaluator(
             sample_rate: request.sample_rate,
             filter: &filter,
             judge_id: request.judge_id,
+            scope: &scope,
+            session_idle_minutes,
             is_enabled: request.is_enabled.unwrap_or(true),
         },
     )
@@ -122,7 +140,7 @@ async fn create_evaluator(
         "online_evaluator.created",
         "online_evaluator",
         Some(&row.id.to_string()),
-        &serde_json::json!({"name": row.name}),
+        &serde_json::json!({"name": row.name, "scope": row.scope}),
     )
     .await?;
     Ok((StatusCode::CREATED, Json(OnlineEvaluatorView::from(row))))
@@ -153,6 +171,13 @@ async fn update_evaluator(
         .filter
         .clone()
         .unwrap_or_else(|| existing.filter.clone());
+    let scope = request
+        .scope
+        .clone()
+        .unwrap_or_else(|| existing.scope.clone());
+    let session_idle_minutes = request
+        .session_idle_minutes
+        .unwrap_or(existing.session_idle_minutes);
     let judge_id = request.judge_id.unwrap_or(existing.judge_id);
     let mut check = Validation::new();
     check.name("/name", &name, 200);
@@ -161,6 +186,12 @@ async fn update_evaluator(
     if let Some(filter) = &request.filter {
         check_filter(&mut check, filter);
     }
+    check_scope(
+        &mut check,
+        &scope,
+        request.session_idle_minutes.is_some(),
+        session_idle_minutes,
+    );
     check_judge(&mut tx, &access, &mut check, judge_id).await?;
     check.finish()?;
 
@@ -174,6 +205,8 @@ async fn update_evaluator(
             sample_rate: Some(sample_rate),
             filter: Some(&filter),
             judge_id: request.judge_id,
+            scope: Some(&scope),
+            session_idle_minutes: Some(session_idle_minutes),
             is_enabled: request.is_enabled,
         },
     )
@@ -188,7 +221,7 @@ async fn update_evaluator(
         "online_evaluator.updated",
         "online_evaluator",
         Some(&row.id.to_string()),
-        &serde_json::json!({"isEnabled": row.is_enabled}),
+        &serde_json::json!({"isEnabled": row.is_enabled, "scope": row.scope}),
     )
     .await?;
     Ok(Json(OnlineEvaluatorView::from(row)))
@@ -237,6 +270,21 @@ fn check_assertion(check: &mut Validation, field: &str, value: &Value) {
 fn check_rate(check: &mut Validation, rate: f64) {
     if !(0.0..=1.0).contains(&rate) {
         check.push("/sampleRate", "Use between 0 and 1.");
+    }
+}
+
+/// `trace` or `session`; the idle window belongs to a session evaluator only and is 5–1440 minutes.
+fn check_scope(check: &mut Validation, scope: &str, idle_given: bool, session_idle_minutes: i32) {
+    if !matches!(scope, "trace" | "session") {
+        check.push("/scope", "Use trace or session.");
+    }
+    if idle_given && scope != "session" {
+        check.push(
+            "/sessionIdleMinutes",
+            "Only a session evaluator has an idle window.",
+        );
+    } else if !(5..=1440).contains(&session_idle_minutes) {
+        check.push("/sessionIdleMinutes", "Use between 5 and 1440 minutes.");
     }
 }
 

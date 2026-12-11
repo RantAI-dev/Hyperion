@@ -28,28 +28,46 @@ use crate::worker::Worker;
 use super::eval_run::{check_lease, secrets_for};
 
 /// One evaluator's verdict, ready to store.
-struct Scored {
-    evaluator_id: Uuid,
-    score: Score,
-    judge_id: Option<Uuid>,
-    cost_micro_usd: Option<i64>,
+pub(super) struct Scored {
+    pub evaluator_id: Uuid,
+    pub score: Score,
+    pub judge_id: Option<Uuid>,
+    pub cost_micro_usd: Option<i64>,
 }
 
-/// Handles one `online_eval` job.
+/// Handles one `online_eval` job: a single trace, or a whole session once it is idle.
 ///
 /// # Errors
-/// `not_found` when the trace is not this tenant's; a transient error when a judge call failed
-/// after the scores before it were written; a lease-lost outcome when another worker owns the job.
+/// What the trace or session scorer refused.
 pub async fn handle(worker: &Worker, job: &ClaimedJob) -> Result<(), JobError> {
     let payload = payloads::online_eval(&job.payload)?;
+    match (payload.trace_row_id, payload.session_id) {
+        (Some(trace_row_id), None) => handle_trace(worker, job, trace_row_id).await,
+        (None, Some(session_id)) => super::session_eval::handle(worker, job, &session_id).await,
+        _ => Err(JobError::broken(
+            "the online_eval payload names exactly one trace or session",
+        )),
+    }
+}
+
+/// Scores one production trace with every matching trace-scoped evaluator.
+async fn handle_trace(
+    worker: &Worker,
+    job: &ClaimedJob,
+    trace_row_id: Uuid,
+) -> Result<(), JobError> {
     let org_id = job.org_id;
 
-    let (trace, evaluators, secrets, default_judge, chosen) = read(worker, org_id, payload).await?;
+    let (trace, evaluators, secrets, default_judge, chosen) =
+        read(worker, org_id, trace_row_id).await?;
     let output = output_for(&trace);
     let case = case_for(&trace);
     let mut failure: Option<JobError> = None;
     let mut scored: Vec<Scored> = Vec::new();
     for evaluator in evaluators {
+        if evaluator.scope != "trace" {
+            continue;
+        }
         if !matches_filter(&evaluator.filter, &trace) {
             continue;
         }
@@ -68,7 +86,15 @@ pub async fn handle(worker: &Worker, job: &ClaimedJob) -> Result<(), JobError> {
             .and_then(Option::as_ref)
             .or(default_judge.as_ref());
         let result = if assertion.kind.family() == MetricFamily::Judge {
-            score_with_judge(worker, judge, &secrets, &trace, &output, &assertion).await
+            score_with_judge(
+                worker,
+                judge,
+                &secrets,
+                trace.input.as_deref().unwrap_or_default(),
+                &output,
+                &assertion,
+            )
+            .await
         } else {
             evaluate_rule(
                 &assertion,
@@ -103,6 +129,7 @@ pub async fn handle(worker: &Worker, job: &ClaimedJob) -> Result<(), JobError> {
             run_id: None,
             trial_id: None,
             trace_id: Some(&trace.trace_id),
+            session_id: None,
             span_id: None,
             metric: &done.score.metric,
             value: done.score.value,
@@ -129,7 +156,7 @@ pub async fn handle(worker: &Worker, job: &ClaimedJob) -> Result<(), JobError> {
 async fn read(
     worker: &Worker,
     org_id: Uuid,
-    payload: payloads::OnlineEval,
+    trace_row_id: Uuid,
 ) -> Result<
     (
         Trace,
@@ -141,7 +168,7 @@ async fn read(
     JobError,
 > {
     let mut tx = worker.db.tenant(org_id).await.map_err(JobError::from)?;
-    let trace = traces::get(&mut tx, org_id, payload.trace_row_id)
+    let trace = traces::get(&mut tx, org_id, trace_row_id)
         .await
         .map_err(JobError::from)?
         .ok_or_else(JobError::not_found)?;
@@ -199,7 +226,7 @@ fn case_for(trace: &Trace) -> CaseSpec {
 }
 
 /// `{ targetKey?, environment?, tags? }`; every present field must match.
-fn matches_filter(filter: &serde_json::Value, trace: &Trace) -> bool {
+pub(super) fn matches_filter(filter: &serde_json::Value, trace: &Trace) -> bool {
     if let Some(target) = filter.get("targetKey").and_then(serde_json::Value::as_str)
         && trace.target_key.as_deref() != Some(target)
     {
@@ -222,8 +249,9 @@ fn matches_filter(filter: &serde_json::Value, trace: &Trace) -> bool {
     true
 }
 
-/// sha256 of `(evaluatorId, traceId)` mapped to `0.0..1.0`; the same pair always decides the same.
-fn sampled(evaluator: &OnlineEvaluator, trace_id: &str) -> bool {
+/// sha256 of `(evaluatorId, subjectId)` mapped to `0.0..1.0`; the same pair always decides the same.
+/// A trace evaluator uses the trace id, a session evaluator the session id.
+pub(super) fn sampled(evaluator: &OnlineEvaluator, subject_id: &str) -> bool {
     if evaluator.sample_rate >= 1.0 {
         return true;
     }
@@ -233,7 +261,7 @@ fn sampled(evaluator: &OnlineEvaluator, trace_id: &str) -> bool {
     let mut hasher = Sha256::new();
     hasher.update(evaluator.id.as_bytes());
     hasher.update(b":");
-    hasher.update(trace_id.as_bytes());
+    hasher.update(subject_id.as_bytes());
     let digest = hasher.finalize();
     let mut bytes = [0_u8; 8];
     if let Some(head) = digest.get(..8) {
@@ -249,11 +277,11 @@ fn sampled(evaluator: &OnlineEvaluator, trace_id: &str) -> bool {
     fraction < evaluator.sample_rate
 }
 
-async fn score_with_judge(
+pub(super) async fn score_with_judge(
     worker: &Worker,
     judge_row: Option<&Judge>,
     secrets: &Resolver,
-    trace: &Trace,
+    input: &str,
     output: &TargetOutput,
     assertion: &hyperion_core::Assertion,
 ) -> Result<(Score, Option<Uuid>, Option<i64>), JobError> {
@@ -281,7 +309,7 @@ async fn score_with_judge(
     let verdict = judge
         .judge(&JudgeRequest {
             assertion: assertion.clone(),
-            input: trace.input.clone().unwrap_or_default(),
+            input: input.to_owned(),
             output: output.clone(),
             expected: None,
             context: Vec::new(),

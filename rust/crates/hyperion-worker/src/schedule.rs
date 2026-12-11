@@ -9,7 +9,7 @@ use std::time::Duration;
 use chrono::Utc;
 use hyperion_db::Db;
 use hyperion_db::models::monitor::Slo;
-use hyperion_db::repo::{jobs, monitors, orgs, projects, traces};
+use hyperion_db::repo::{jobs, monitors, online_evaluators, orgs, projects, traces};
 use serde_json::json;
 
 use crate::config::WorkerConfig;
@@ -63,7 +63,48 @@ pub async fn requeue_and_evaluate(db: &Db, config: &WorkerConfig) -> Result<usiz
             tracing::error!(job_id = %job.id, kind = %job.kind, error = %error, "could not close a job the requeue gave up on");
         }
     }
+    if let Err(error) = enqueue_due_sessions(db).await {
+        // A session that cannot be queued this minute is still due next minute; one broken project
+        // must not hold back the monitors below.
+        tracing::warn!(error = %error, "could not queue a due session");
+    }
     evaluate_slos(db, config).await
+}
+
+/// Queues one `online_eval` job for every session that a session evaluator is due on. The dedupe
+/// key keeps a session that is still queued or running from being queued twice; once it has been
+/// scored it is not due again until a newer trace arrives.
+///
+/// # Errors
+/// A driver error from the evaluator list or the job queue.
+pub async fn enqueue_due_sessions(db: &Db) -> Result<usize, JobError> {
+    let mut system = db.system().await?;
+    let project_list = online_evaluators::projects_with_session_evaluators(&mut system).await?;
+    system.commit().await?;
+
+    let mut queued = 0;
+    for (org_id, project_id) in project_list {
+        let mut tx = db.tenant(org_id).await?;
+        let sessions = online_evaluators::due_sessions(&mut tx, org_id, project_id).await?;
+        for session_id in &sessions {
+            let dedupe = format!("online_eval:session:{project_id}:{session_id}");
+            jobs::enqueue(
+                &mut tx,
+                &jobs::NewJob {
+                    org_id,
+                    project_id: Some(project_id),
+                    kind: "online_eval",
+                    payload: &json!({"sessionId": session_id}),
+                    dedupe_key: Some(&dedupe),
+                    run_after: None,
+                },
+            )
+            .await?;
+            queued += 1;
+        }
+        tx.commit().await?;
+    }
+    Ok(queued)
 }
 
 /// Evaluates every enabled SLO whose last evaluation is older than the due interval.

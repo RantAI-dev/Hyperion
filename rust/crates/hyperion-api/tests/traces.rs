@@ -1265,6 +1265,203 @@ async fn an_online_evaluator_judge_is_cleared_by_null_and_kept_when_absent() {
 }
 
 #[tokio::test]
+async fn session_online_evaluators_validate_scope_and_idle_window() {
+    let setup = setup().await;
+    let path = format!("/v1/projects/{}/online-evaluators", setup.project_id);
+
+    let bad_scope = setup
+        .app
+        .post(
+            &path,
+            json!({
+                "name": "quality",
+                "assertion": {"type": "contains", "value": "hi"},
+                "sampleRate": 0.5,
+                "scope": "everything"
+            }),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    bad_scope.assert_invalid_fields(&["/scope"]);
+
+    for idle in [4, 1441] {
+        let bad_idle = setup
+            .app
+            .post(
+                &path,
+                json!({
+                    "name": "quality",
+                    "assertion": {"type": "contains", "value": "hi"},
+                    "sampleRate": 0.5,
+                    "scope": "session",
+                    "sessionIdleMinutes": idle
+                }),
+                Auth::Cookie(&setup.cookie),
+            )
+            .await;
+        bad_idle.assert_invalid_fields(&["/sessionIdleMinutes"]);
+    }
+
+    let idle_on_trace = setup
+        .app
+        .post(
+            &path,
+            json!({
+                "name": "quality",
+                "assertion": {"type": "contains", "value": "hi"},
+                "sampleRate": 0.5,
+                "sessionIdleMinutes": 10
+            }),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    idle_on_trace.assert_invalid_fields(&["/sessionIdleMinutes"]);
+
+    let default = setup
+        .app
+        .post(
+            &path,
+            json!({
+                "name": "quality",
+                "assertion": {"type": "contains", "value": "hi"},
+                "sampleRate": 0.5
+            }),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(default.status, StatusCode::CREATED, "{}", default.body);
+    assert_eq!(default.json()["scope"], "trace");
+    assert_eq!(default.json()["sessionIdleMinutes"], 30);
+
+    let session = setup
+        .app
+        .post(
+            &path,
+            json!({
+                "name": "conversation",
+                "assertion": {"type": "contains", "value": "hi"},
+                "sampleRate": 0.5,
+                "scope": "session",
+                "sessionIdleMinutes": 5
+            }),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(session.status, StatusCode::CREATED, "{}", session.body);
+    let id = id_of(&session.json(), "/id");
+    assert_eq!(session.json()["scope"], "session");
+    assert_eq!(session.json()["sessionIdleMinutes"], 5);
+
+    let bad_patch = setup
+        .app
+        .patch(
+            &format!("{path}/{id}"),
+            json!({"sessionIdleMinutes": 3}),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    bad_patch.assert_invalid_fields(&["/sessionIdleMinutes"]);
+
+    let good_patch = setup
+        .app
+        .patch(
+            &format!("{path}/{id}"),
+            json!({"sessionIdleMinutes": 60}),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(good_patch.status, StatusCode::OK, "{}", good_patch.body);
+    assert_eq!(good_patch.json()["sessionIdleMinutes"], 60);
+
+    let trace_patch = setup
+        .app
+        .patch(
+            &format!("{path}/{id}"),
+            json!({"scope": "trace", "sessionIdleMinutes": 10}),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    trace_patch.assert_invalid_fields(&["/sessionIdleMinutes"]);
+
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn sessions_show_their_score_summary_and_a_detail_lists_the_scores() {
+    let setup = setup().await;
+    for trace_id in [
+        "6677889900aabbccddeeff0011223344",
+        "77889900aabbccddeeff001122334455",
+    ] {
+        assert_eq!(
+            export(&setup, trace_id, "chat", "hello").await.status,
+            StatusCode::OK
+        );
+    }
+    let evaluator = setup
+        .app
+        .post(
+            &format!("/v1/projects/{}/online-evaluators", setup.project_id),
+            json!({
+                "name": "conversation",
+                "assertion": {"type": "contains", "value": "hello"},
+                "sampleRate": 1.0,
+                "scope": "session",
+                "sessionIdleMinutes": 5
+            }),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(evaluator.status, StatusCode::CREATED, "{}", evaluator.body);
+    let evaluator_id = Uuid::parse_str(&id_of(&evaluator.json(), "/id")).unwrap();
+    let mut tx = setup.app.tenant(&setup.org_id).await;
+    sqlx::query(
+        "insert into scores
+           (id, org_id, project_id, session_id, metric, value, is_passed, source,
+            online_evaluator_id)
+         values ($1, $2, $3, 'sess-1', 'contains', 1.0, true, 'rule', $4)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(Uuid::parse_str(&setup.org_id).unwrap())
+    .bind(Uuid::parse_str(&setup.project_id).unwrap())
+    .bind(evaluator_id)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    let sessions = setup
+        .app
+        .get(
+            &format!("/v1/projects/{}/sessions", setup.project_id),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(sessions.status, StatusCode::OK, "{}", sessions.body);
+    let body = sessions.json();
+    assert_eq!(body["data"][0]["sessionId"], "sess-1");
+    assert_eq!(body["data"][0]["scoreSummary"]["count"], 1);
+    assert_eq!(body["data"][0]["scoreSummary"]["passed"], 1);
+
+    let detail = setup
+        .app
+        .get(
+            &format!("/v1/projects/{}/sessions/sess-1", setup.project_id),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(detail.status, StatusCode::OK, "{}", detail.body);
+    let body = detail.json();
+    assert_eq!(body["data"].as_array().unwrap().len(), 2);
+    assert_eq!(body["scores"].as_array().unwrap().len(), 1);
+    assert_eq!(body["scores"][0]["sessionId"], "sess-1");
+    assert_eq!(body["scores"][0]["metric"], "contains");
+    assert_eq!(body["scores"][0]["isPassed"], true);
+
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
 async fn the_trace_model_comes_from_the_model_span_and_an_unpriced_model_costs_nothing() {
     let setup = setup().await;
     let trace_id = "5566778899aabbccddeeff0011223344";

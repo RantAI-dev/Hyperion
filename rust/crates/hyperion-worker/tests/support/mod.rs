@@ -324,12 +324,26 @@ impl Fixture {
         sample_rate: f64,
         filter: Value,
     ) -> Uuid {
+        self.scoped_evaluator(assertion, sample_rate, filter, "trace", 30)
+            .await
+    }
+
+    /// One evaluator with an explicit scope; `idle` matters only for `session`.
+    pub async fn scoped_evaluator(
+        &self,
+        assertion: Value,
+        sample_rate: f64,
+        filter: Value,
+        scope: &str,
+        session_idle_minutes: i32,
+    ) -> Uuid {
         let id = Uuid::now_v7();
         let mut tx = self.db().tenant(self.org).await.unwrap();
         sqlx::query(
             "insert into online_evaluators
-               (id, org_id, project_id, name, assertion, sample_rate, filter)
-             values ($1, $2, $3, 'evaluator', $4, $5, $6)",
+               (id, org_id, project_id, name, assertion, sample_rate, filter, scope,
+                session_idle_minutes)
+             values ($1, $2, $3, 'evaluator', $4, $5, $6, $7, $8)",
         )
         .bind(id)
         .bind(self.org)
@@ -337,6 +351,43 @@ impl Fixture {
         .bind(&assertion)
         .bind(sample_rate)
         .bind(&filter)
+        .bind(scope)
+        .bind(session_idle_minutes)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        id
+    }
+
+    /// A trace in a conversation, with the start time the session idleness is measured from.
+    pub async fn session_trace(
+        &self,
+        trace_id: &str,
+        session_id: &str,
+        input: &str,
+        output: &str,
+        minutes_ago: i64,
+        target_key: Option<&str>,
+    ) -> Uuid {
+        let id = Uuid::now_v7();
+        let mut tx = self.db().tenant(self.org).await.unwrap();
+        sqlx::query(
+            "insert into traces
+               (id, org_id, project_id, trace_id, session_id, external_user_id, name, target_key,
+                status, input, output, duration_ms, started_at)
+             values ($1, $2, $3, $4, $5, 'user-1', 'turn', $6, 'ok', $7, $8, 120,
+                     now() - make_interval(mins => $9::int))",
+        )
+        .bind(id)
+        .bind(self.org)
+        .bind(self.project)
+        .bind(trace_id)
+        .bind(session_id)
+        .bind(target_key)
+        .bind(input)
+        .bind(output)
+        .bind(minutes_ago)
         .execute(&mut *tx)
         .await
         .unwrap();

@@ -254,6 +254,7 @@ async fn a_tenant_cannot_name_another_tenants_parent() {
                 run_id: None,
                 trial_id: Some(org_b.trial_id),
                 trace_id: None,
+                session_id: None,
                 span_id: None,
                 metric: "smuggled",
                 value: 1.0,
