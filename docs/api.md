@@ -294,8 +294,12 @@ policy here, then call it; a product team changes the checks without a deploy.
   `POST …/webhooks/{id}/test`.
   SLO body `{name, targetId?, indicator, comparator: "gte"|"lte", objective, windowMinutes, isEnabled}`. Indicators, computed
   over production traces of the window: `error_rate`, `negative_feedback_rate`, `latency_p95_ms`, `cost_per_trace_micro_usd`,
-  `online_pass_rate` (share of online-evaluator scores that passed), `online_metric:<metric>` (mean of one score, where
-  `<metric>` matches `^[a-z0-9][a-z0-9_.:-]{0,63}$`). `PATCH …/slos/{id}` keeps the target when `targetId` is absent and
+  `online_pass_rate` / `online_metric:<metric>`: production (on-trace) scores only — every
+  `online_evaluator_id` score plus every `source = 'code'` score with a `trace_id` (production code posts scores through
+  `POST …/scores`, source `code`). Offline eval-run trial scores are never counted, nor are human, rule or feedback
+  scores and unjudged/run-anchored `code` scores. `online_pass_rate` is the share of those scores that passed;
+  `online_metric:<metric>` is the mean of one production score named `<metric>` where `<metric>` matches
+  `^[a-z0-9][a-z0-9_.:-]{0,63}$`. `PATCH …/slos/{id}` keeps the target when `targetId` is absent and
   clears it with `"targetId": null`. `cost_per_trace_micro_usd` is the mean over the priced traces only; when the window
   holds a trace whose model has no price row, the SLO's `lastValue` and the alert's `value` are a lower bound and
   `isValuePartial` is `true`.

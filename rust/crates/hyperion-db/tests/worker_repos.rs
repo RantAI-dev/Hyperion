@@ -318,6 +318,76 @@ async fn code_scores_count_toward_the_online_indicators() {
 }
 
 #[tokio::test]
+async fn an_offline_trial_code_score_does_not_move_the_online_indicators() {
+    // Only scores on a trace are production signals. A code score from an eval-run trial
+    // (`run_id` set, `trace_id` null) must not drive online_pass_rate or online_metric:<m>.
+    let test = TestDb::new().await;
+    let (org, project) = seed_org(&test.db, "org").await;
+    let mut tx = tx(&test, org).await;
+    insert_trace(&mut tx, org, project, "t1", "ok", "1 minute").await;
+
+    // One production score: a pass. Without it the indicators are null.
+    let deps = run_deps(&mut tx, org, project).await;
+    // A trial so the offline score sits on a run, the way the eval worker writes its scores.
+    let trial = Uuid::now_v7();
+    sqlx::query("insert into trials (id, org_id, project_id, run_id, case_key, index, output, is_passed, cost_micro_usd, judge_cost_micro_usd)
+                 values ($1, $2, $3, $4, 'c', 0, '{}', true, 0, 0)")
+        .bind(trial)
+        .bind(org)
+        .bind(project)
+        .bind(deps.run)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+
+    // The offline code score: fails, and must not drag the rate down.
+    scores::insert(
+        &mut tx,
+        &scores::NewScore {
+            org_id: org,
+            project_id: project,
+            run_id: Some(deps.run),
+            trial_id: Some(trial),
+            trace_id: None,
+            span_id: None,
+            metric: "spawn_answer",
+            value: 0.0,
+            is_passed: false,
+            source: ScoreSource::Code,
+            reason: None,
+            judge_id: None,
+            user_id: None,
+            online_evaluator_id: None,
+            cost_micro_usd: Some(0),
+        },
+    )
+    .await
+    .unwrap();
+
+    let passed = traces::indicator(&mut tx, org, project, None, 60, "online_pass_rate")
+        .await
+        .unwrap();
+    assert_eq!(
+        passed.value, None,
+        "no production score yet, so no pass rate"
+    );
+    let metric = traces::indicator(
+        &mut tx,
+        org,
+        project,
+        None,
+        60,
+        "online_metric:spawn_answer",
+    )
+    .await
+    .unwrap();
+    assert_eq!(metric.value, None, "the trial score names no online metric");
+
+    tx.commit().await.unwrap();
+    test.drop_db().await;
+}
+
+#[tokio::test]
 async fn a_retried_trial_and_online_score_are_written_once() {
     let test = TestDb::new().await;
     let (org, project) = seed_org(&test.db, "org").await;

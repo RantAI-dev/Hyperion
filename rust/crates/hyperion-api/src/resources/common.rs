@@ -242,11 +242,16 @@ fn check_no_secrets_at(check: &mut Validation, field: &str, value: &Value) {
     }
 }
 
-/// What a server save allows in one assertion list: no `script` scorers (they run only in
-/// `hyperion eval run`), `http` scorer URLs inside the egress rule, and `http` scorer headers
-/// that name secrets by reference and nothing secret otherwise. Errors point at the assertion:
-/// `{field}/<i>` for a script scorer, `{field}/<i>/url` and `{field}/<i>/headers/…` for an
-/// `http` one. Append only: the caller still calls `finish` on its `check`.
+/// This is the choke point for every save of declarations that store assertions: case create
+/// and patch, suite create and patch defaults, `PUT …/source`, import, trace-to-case, dataset
+/// to-suite, and online evaluators. A new save path must call it or skip all of the rules below.
+/// Every assertion list passes one server-side check: the shape rules the YAML parser runs
+/// (threshold in `0.0..=1.0`, `timeoutMs` in 1000–30000, a non-empty `command` …), no `script`
+/// scorers (they run only in `hyperion eval run`), `http` scorer URLs inside the egress rule,
+/// and `http` scorer headers that name secrets by reference and nothing secret otherwise. Errors
+/// point at the assertion: `{field}/<i>` for a script scorer, `{field}/<i>/url`,
+/// `{field}/<i>/headers/…`, and `{field}/<i>/<shape field>` for a broken shape rule. Append
+/// only: the caller still calls `finish` on its `check`.
 pub fn check_assertions_for_server(
     check: &mut Validation,
     field: &str,
@@ -258,6 +263,17 @@ pub fn check_assertions_for_server(
         ..hyperion_providers::EgressPolicy::default()
     };
     for (index, assertion) in assertions.iter().enumerate() {
+        if let Some(threshold) = assertion.threshold
+            && !(0.0..=1.0).contains(&threshold)
+        {
+            check.push(
+                &format!("{field}/{index}/threshold"),
+                "Use between 0 and 1.",
+            );
+        }
+        if let Err((kind_field, message)) = assertion.validate_kind_shape() {
+            check.push(&format!("{field}/{index}/{kind_field}"), message);
+        }
         match &assertion.kind {
             hyperion_core::AssertionKind::Script { .. } => check.push(
                 &format!("{field}/{index}"),

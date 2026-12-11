@@ -91,8 +91,24 @@ impl ScriptScorer {
             };
             let read_stderr = async {
                 let mut buffer = Vec::new();
-                if let Some(reader) = stderr {
-                    let _ = reader.take(64 * 1024 + 1).read_to_end(&mut buffer).await;
+                if let Some(mut reader) = stderr {
+                    // Only the first 64 KiB is kept; the rest is drained so the child never blocks
+                    // on a full pipe (and a chatty script does not die of BrokenPipe before its
+                    // answer is read).
+                    let mut chunk = [0u8; 8 * 1024];
+                    loop {
+                        match reader.read(&mut chunk).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(read) => {
+                                let remaining = 64 * 1024usize.saturating_sub(buffer.len());
+                                if remaining > 0 {
+                                    buffer.extend_from_slice(
+                                        chunk.get(..read.min(remaining)).unwrap_or_default(),
+                                    );
+                                }
+                            }
+                        }
+                    }
                 }
                 Ok::<_, ()>(buffer)
             };
@@ -109,6 +125,11 @@ impl ScriptScorer {
                     return Err("The scorer did not answer before the timeout.".to_owned());
                 }
             };
+        // An answer over the cap fails on the cap, not on how the child died closing its stdout.
+        if stdout_buffer.len() > MAX_SCORER_ANSWER_BYTES {
+            kill_scorer(&mut child).await;
+            return Err("The scorer answer is over 64 KiB.".to_owned());
+        }
         let status = status.map_err(|_| "The scorer could not be read.".to_owned())?;
         if !status.success() {
             let excerpt = String::from_utf8_lossy(
@@ -136,26 +157,30 @@ impl ScriptScorer {
 /// Kills the scorer's whole process group, then waits, so a timed-out scorer's children do not
 /// outlive it and the spawned trait never blocks on a dead child.
 ///
-/// procps-ng's `kill` accepts no negative pid for a whole group, so each member is signalled too;
-/// the whole-group form covers systems (BSD, macOS) whose `kill` accepts it. Only the scorer's own
-/// group is touched: the kill runs when the child leads it (`process_group(0)`), which is checked
-/// first so a child that did not become the group leader is killed alone instead. Two rounds catch
-/// a grandchild spawned between the first probe and the kill.
+/// The child leads its own process group by construction (`process_group(0)` makes its group id
+/// equal to its pid), so `kill -s KILL -- -<pid>` reaches the leader and its grandchildren. The
+/// `--` matters on procps-ng `kill`, which otherwise reads `-<pid>` as an option and kills
+/// nothing while still exiting 0. When the group signal reports failure (an exotic `kill`, or
+/// nothing on the same group), each member found through /proc is signalled as a Linux fallback;
+/// away from Linux the fallback is empty and the group signal alone runs.
 #[cfg(unix)]
 async fn kill_scorer(child: &mut tokio::process::Child) {
-    if let Some(pid) = child.id()
-        && process_group_of(pid) == Some(pid)
-    {
-        let _ = std::process::Command::new("kill")
-            .arg("-9")
+    if let Some(pid) = child.id() {
+        let group = std::process::Command::new("kill")
+            .arg("-s")
+            .arg("KILL")
+            .arg("--")
             .arg(format!("-{pid}"))
             .status();
-        for _ in 0..2 {
-            for member in group_members(pid) {
-                let _ = std::process::Command::new("kill")
-                    .arg("-9")
-                    .arg(member.to_string())
-                    .status();
+        let delivered = group.map(|status| status.success()).unwrap_or(false);
+        if !delivered && process_group_of(pid) == Some(pid) {
+            for _ in 0..2 {
+                for member in group_members(pid) {
+                    let _ = std::process::Command::new("kill")
+                        .arg("-9")
+                        .arg(member.to_string())
+                        .status();
+                }
             }
         }
     }
@@ -281,6 +306,40 @@ mod tests {
             .unwrap_err();
         assert!(error.contains("exit code 3"), "{error}");
         assert!(error.contains("nope: nothing to say"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn an_oversized_stdout_fails_on_the_cap_not_the_traceback() {
+        // 1 MiB on stdout: the read caps at 64 KiB, the group dies, and the reason names the cap
+        // instead of the BrokenPipe that closing the pipe would otherwise cause.
+        let (dir, request) = request_with_script(
+            "import sys\nsys.stdout.write('x' * (1024 * 1024))\nsys.stdout.flush()\n",
+            None,
+        );
+        let error = ScriptScorer::new(dir.path().to_path_buf())
+            .score(&request)
+            .await
+            .unwrap_err();
+        assert!(error.contains("over 64 KiB"), "{error}");
+        assert!(!error.contains("BrokenPipe"), "{error}");
+        assert!(!error.contains("Traceback"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_chatty_stderr_is_drained_and_the_answer_still_scores() {
+        // 1 MiB on stderr must not block the child: it is drained, and the real answer scores.
+        let (dir, request) = request_with_script(
+            "import json, sys\n\
+             sys.stderr.write('x' * (1024 * 1024))\n\
+             sys.stderr.flush()\n\
+             print(json.dumps({\"score\": 0.7}))\n",
+            None,
+        );
+        let verdict = ScriptScorer::new(dir.path().to_path_buf())
+            .score(&request)
+            .await
+            .unwrap();
+        assert!((verdict.value - 0.7).abs() < 1e-9);
     }
 
     #[tokio::test]

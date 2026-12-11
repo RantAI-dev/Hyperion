@@ -337,6 +337,55 @@ const SCRIPT_SPEC: &str = r#"{
   "assert": [{"type": "script", "command": ["python3", "score.py"]}]
 }"#;
 
+async fn one_dataset(setup: &Setup, key: &str) -> String {
+    let reply = setup
+        .app
+        .post(
+            &format!("/v1/projects/{}/datasets", setup.project_id),
+            json!({"key": key, "name": key, "description": "a set"}),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
+    let dataset_id = id_of(&reply.json(), "/id");
+    let added = setup
+        .app
+        .post(
+            &format!(
+                "/v1/projects/{}/datasets/{dataset_id}/items",
+                setup.project_id
+            ),
+            json!({"items": [{"input": "one"}]}),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(added.status, StatusCode::OK, "{}", added.body);
+    dataset_id
+}
+
+const SCRIPT_ASSERTION: &str = r#"{"type": "script", "command": ["python3", "score.py"]}"#;
+
+#[tokio::test]
+async fn a_script_assertion_is_refused_on_dataset_to_suite() {
+    let setup = setup().await;
+    let suite_id = one_script_case(&setup).await;
+    let dataset_id = one_dataset(&setup, "support").await;
+
+    let reply = setup
+        .app
+        .post(
+            &format!(
+                "/v1/projects/{}/datasets/{dataset_id}/to-suite",
+                setup.project_id
+            ),
+            json!({"suiteId": suite_id, "assert": [serde_json::from_str::<Value>(SCRIPT_ASSERTION).unwrap()]}),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    reply.assert_invalid_fields(&["/assert/0"]);
+    setup.app.shutdown().await;
+}
+
 #[tokio::test]
 async fn a_script_assertion_is_refused_on_case_create() {
     let setup = setup().await;
@@ -433,6 +482,148 @@ async fn a_script_assertion_is_refused_on_suite_source_push() {
         )
         .await;
     reply.assert_invalid_fields(&["/cases/0/assert/0"]);
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_json_case_with_an_out_of_range_timeout_is_refused_like_yaml() {
+    // The YAML parser has always refused this; the JSON path must agree with it.
+    let setup = setup().await;
+    let suite_id = one_script_case(&setup).await;
+
+    let reply = setup
+        .app
+        .post(
+            &format!("/v1/projects/{}/suites/{suite_id}/cases", setup.project_id),
+            json!({"spec": {"key": "one", "input": "hi", "assert": [
+                {"type": "script", "command": ["python3"], "timeoutMs": 999}
+            ]}}),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    reply.assert_invalid_fields(&["/spec/assert/0/timeoutMs", "/spec/assert/0"]);
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_script_assertion_is_refused_in_suite_defaults_at_create_and_patch() {
+    let setup = setup().await;
+    let target_id = setup
+        .app
+        .create_target(&setup.cookie, &setup.project_id, "bot")
+        .await;
+
+    // Create: defaults carry the script assertion.
+    let created = setup
+        .app
+        .post(
+            &format!("/v1/projects/{}/suites", setup.project_id),
+            json!({
+                "targetId": target_id,
+                "level": "agent",
+                "key": "agent",
+                "name": "agent",
+                "defaults": {"assert": [serde_json::from_str::<Value>(SCRIPT_ASSERTION).unwrap()]},
+            }),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    created.assert_invalid_fields(&["/defaults/assert/0"]);
+
+    // Patch: same defaults, same refusal.
+    let suite_id = setup
+        .app
+        .create_suite(
+            &setup.cookie,
+            &setup.project_id,
+            "bot",
+            "agent",
+            Some(&target_id),
+            &["publish", "manual"],
+            None,
+        )
+        .await;
+    let patched = setup
+        .app
+        .patch(
+            &format!("/v1/projects/{}/suites/{suite_id}", setup.project_id),
+            json!({"defaults": {"assert": [serde_json::from_str::<Value>(SCRIPT_ASSERTION).unwrap()]}}),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    patched.assert_invalid_fields(&["/defaults/assert/0"]);
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_script_assertion_is_refused_at_trace_to_case() {
+    let setup = setup().await;
+    assert_eq!(ingest(&setup, TRACE_ID).await.status, StatusCode::OK);
+    let suite_id = one_script_case(&setup).await;
+
+    let reply = setup
+        .app
+        .post(
+            &format!(
+                "/v1/projects/{}/traces/{TRACE_ID}/cases",
+                setup.project_id
+            ),
+            json!({"suiteId": suite_id, "key": "from-trace", "assert": [serde_json::from_str::<Value>(SCRIPT_ASSERTION).unwrap()]}),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    reply.assert_invalid_fields(&["/assert/0"]);
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_script_assertion_is_refused_at_online_evaluators() {
+    let setup = setup().await;
+
+    let created = setup
+        .app
+        .post(
+            &format!("/v1/projects/{}/online-evaluators", setup.project_id),
+            json!({
+                "name": "prod-check",
+                "assertion": serde_json::from_str::<Value>(SCRIPT_ASSERTION).unwrap(),
+                "sampleRate": 1.0,
+                "filter": {},
+            }),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    created.assert_invalid_fields(&["/assertion/0"]);
+
+    let evaluator_id = id_of(
+        &setup
+            .app
+            .post(
+                &format!("/v1/projects/{}/online-evaluators", setup.project_id),
+                json!({
+                    "name": "prod-check",
+                    "assertion": {"type": "contains", "value": "hi"},
+                    "sampleRate": 1.0,
+                    "filter": {},
+                }),
+                Auth::Cookie(&setup.cookie),
+            )
+            .await
+            .json(),
+        "/id",
+    );
+    let patched = setup
+        .app
+        .patch(
+            &format!(
+                "/v1/projects/{}/online-evaluators/{evaluator_id}",
+                setup.project_id
+            ),
+            json!({"assertion": serde_json::from_str::<Value>(SCRIPT_ASSERTION).unwrap()}),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    patched.assert_invalid_fields(&["/assertion/0"]);
     setup.app.shutdown().await;
 }
 

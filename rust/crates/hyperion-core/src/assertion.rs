@@ -466,8 +466,9 @@ impl AssertionKind {
 
 impl Assertion {
     /// Checks shape constraints the JSON Schema carries too, so the schema and the parser reject
-    /// the same suites. Returns `(json-pointer-field, message)`.
-    pub(crate) fn validate_kind_shape(&self) -> Result<(), (&'static str, &'static str)> {
+    /// the same suites. Returns `(json-pointer-field, message)`. Pub so the server's write-path
+    /// check runs the same rules the YAML parser runs.
+    pub fn validate_kind_shape(&self) -> Result<(), (&'static str, &'static str)> {
         match &self.kind {
             AssertionKind::JsonSchema { schema } if !schema.is_object() => {
                 Err(("schema", "must be an object"))
@@ -523,13 +524,22 @@ impl Assertion {
     }
 
     /// The scorer's per-call timeout: `timeoutMs` when set, else
-    /// [`DEFAULT_SCORER_TIMEOUT_MS`]. Only the code kinds carry a timeout.
+    /// [`DEFAULT_SCORER_TIMEOUT_MS`]. Only the code kinds carry a timeout. Out-of-range values
+    /// (possible in a suite smuggled past validation) are clamped to the 1000–30000 range.
     #[must_use]
     pub const fn effective_timeout_ms(&self) -> u64 {
         match &self.kind {
             AssertionKind::Http { timeout_ms, .. } | AssertionKind::Script { timeout_ms, .. } => {
                 match timeout_ms {
-                    Some(timeout) => *timeout,
+                    Some(timeout) => {
+                        if *timeout < 1_000 {
+                            1_000
+                        } else if *timeout > 30_000 {
+                            30_000
+                        } else {
+                            *timeout
+                        }
+                    }
                     None => DEFAULT_SCORER_TIMEOUT_MS,
                 }
             }
@@ -805,6 +815,30 @@ mod tests {
         assert_eq!(assertion.effective_timeout_ms(), 10_000);
         assert_eq!(assertion.kind.family(), MetricFamily::Code);
         assert!(!assertion.kind.is_binary());
+    }
+
+    #[test]
+    fn an_out_of_range_timeout_is_clamped_where_it_is_used() {
+        // A suite smuggled past validation still scores: the runtime clamps to the 1000–30000 range.
+        let assertion = Assertion {
+            kind: AssertionKind::Script {
+                command: vec!["python3".to_owned()],
+                timeout_ms: Some(999),
+            },
+            metric: None,
+            threshold: None,
+            negate: false,
+            weight: None,
+        };
+        assert_eq!(assertion.effective_timeout_ms(), 1000);
+        let assertion = Assertion {
+            kind: AssertionKind::Script {
+                command: vec!["python3".to_owned()],
+                timeout_ms: Some(99_999),
+            },
+            ..assertion
+        };
+        assert_eq!(assertion.effective_timeout_ms(), 30_000);
     }
 
     #[test]

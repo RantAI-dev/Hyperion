@@ -21,7 +21,7 @@ use crate::access::{Need, ProjectAccess};
 use crate::error::{ApiResult, AppError};
 use crate::extract::{JsonBody, List, PaginationQuery, PathParams, QueryParams, RawBody};
 use crate::resources::cases::writable_case_suite;
-use crate::resources::common::Validation;
+use crate::resources::common::{self, Validation};
 use crate::state::AppState;
 use crate::views::library::{DatasetDetailView, DatasetItemView, DatasetView};
 use crate::views::suite::CaseView;
@@ -443,6 +443,14 @@ async fn to_suite(
 ) -> ApiResult<(StatusCode, Json<List<CaseView>>)> {
     access.require(Need::Write)?;
     let assertions = request.assertions.unwrap_or_default();
+    let mut check = Validation::new();
+    common::check_assertions_for_server(
+        &mut check,
+        "/assert",
+        &assertions,
+        state.config().allow_private_networks,
+    );
+    check.finish()?;
     let mut tx = state.db().tenant(access.org_id).await?;
     let dataset = resolve(&mut tx, &access, path.dataset_id).await?;
     // The same check `POST …/suites/{id}/cases` applies, so to-suite cannot reach a suite that a
