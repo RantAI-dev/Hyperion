@@ -148,12 +148,16 @@ function JudgeDialog({
 }) {
   const client = useQueryClient();
   const toast = useToast();
-  const cfg = (existing?.config ?? {}) as { apiKeySecret?: string; baseUrl?: string };
+  const cfg = existing?.config ?? {};
   const [name, setName] = useState(existing?.name ?? "");
   const [provider, setProvider] = useState<Judge["provider"]>(existing?.provider ?? "openai");
   const [model, setModel] = useState(existing?.model ?? MODELS.openai);
   const [secret, setSecret] = useState(cfg.apiKeySecret ?? "OPENAI_API_KEY");
   const [baseUrl, setBaseUrl] = useState(cfg.baseUrl ?? "");
+  // Empty sends no setting, and the worker then judges at 0.
+  const [temperature, setTemperature] = useState(
+    cfg.temperature === undefined ? "" : String(cfg.temperature),
+  );
   const [isDefault, setDefault] = useState(existing?.isDefault ?? true);
   const key = slug(existing?.key ?? name);
   const path = `/v1/projects/${projectId}/judges`;
@@ -165,7 +169,11 @@ function JudgeDialog({
         provider,
         model,
         isDefault,
-        config: { apiKeySecret: secret, ...(baseUrl ? { baseUrl } : {}) },
+        config: {
+          apiKeySecret: secret,
+          ...(baseUrl ? { baseUrl } : {}),
+          ...(temperature.trim() ? { temperature: Number(temperature) } : {}),
+        },
       };
       return existing
         ? api.patch<Judge>(`${path}/${existing.id}`, body)
@@ -178,6 +186,25 @@ function JudgeDialog({
     },
   });
   const err = save.error instanceof ApiError ? save.error : null;
+  // Only fields this form draws are shown inline; any other field error stays in the callout,
+  // so a rejected setting is never silently dropped.
+  const inline = new Set([
+    "name",
+    "key",
+    "model",
+    "config/apiKeySecret",
+    "config/baseUrl",
+    "config/temperature",
+  ]);
+  const isInlineOnly =
+    err !== null &&
+    err.fieldErrors.length > 0 &&
+    err.fieldErrors.every((e) => inline.has(e.field.replace(/^\//, "")));
+  const temperatureProblem =
+    temperature.trim() !== "" &&
+    !(Number.isFinite(Number(temperature)) && Number(temperature) >= 0 && Number(temperature) <= 2)
+      ? "Use a number from 0 to 2."
+      : undefined;
   return (
     <Dialog
       open
@@ -192,7 +219,7 @@ function JudgeDialog({
             type="submit"
             form="judge-form"
             className="btn btn-primary"
-            disabled={!key || !model || save.isPending}
+            disabled={!key || !model || temperatureProblem !== undefined || save.isPending}
             data-loading={save.isPending}
           >
             {existing ? "Save judge" : "Add judge"}
@@ -208,9 +235,7 @@ function JudgeDialog({
           save.mutate();
         }}
       >
-        {save.error && !(err && err.fieldErrors.length > 0) ? (
-          <ErrorCallout error={save.error} />
-        ) : null}
+        {save.error && !isInlineOnly ? <ErrorCallout error={save.error} /> : null}
         <Field label="Name" error={err?.fieldError("name") ?? err?.fieldError("key")}>
           {(p) => (
             <input
@@ -253,7 +278,11 @@ function JudgeDialog({
           </Field>
         </div>
         <div className="form-row">
-          <Field label="API key secret" hint="The name of a secret in Settings.">
+          <Field
+            label="API key secret"
+            hint="The name of a secret in Settings."
+            error={err?.fieldError("config/apiKeySecret")}
+          >
             {(p) => (
               <input
                 {...p}
@@ -263,7 +292,11 @@ function JudgeDialog({
               />
             )}
           </Field>
-          <Field label="Base URL" hint="Only for OpenAI-compatible servers, such as a local model.">
+          <Field
+            label="Base URL"
+            hint="Only for OpenAI-compatible servers, such as a local model."
+            error={err?.fieldError("config/baseUrl")}
+          >
             {(p) => (
               <input
                 {...p}
@@ -276,6 +309,22 @@ function JudgeDialog({
             )}
           </Field>
         </div>
+        <Field
+          label="Temperature"
+          hint="0 to 2. Empty means 0, so the same answer scores the same way every time."
+          error={temperatureProblem ?? err?.fieldError("config/temperature")}
+        >
+          {(p) => (
+            <input
+              {...p}
+              className="input data judge-temperature"
+              inputMode="decimal"
+              placeholder="0"
+              value={temperature}
+              onChange={(e) => setTemperature(e.target.value)}
+            />
+          )}
+        </Field>
         <label className="checkbox">
           <input
             type="checkbox"

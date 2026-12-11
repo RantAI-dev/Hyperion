@@ -136,3 +136,8 @@ pre.code.diff {
     grid-template-columns: 1fr auto;
   }
 }
+
+/* A number from 0 to 2 needs a few characters, not the dialog's full width. */
+.judge-temperature {
+  max-width: 8rem;
+}
