@@ -1,4 +1,4 @@
-//! An MCP server for coding agents: twenty tools, each a call to the Hyperion REST API.
+//! An MCP server for coding agents: thirty-four tools, each a call to the Hyperion REST API.
 //!
 //! The crate imports no other workspace crate. A [`Backend`] performs the HTTP call, so every
 //! rule — auth, tenancy, scopes, rate limits, validation, audit, error bodies — is the API's.

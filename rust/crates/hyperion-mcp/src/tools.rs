@@ -1,6 +1,11 @@
-//! The twenty tools, as an agent reads them: name, description, annotations and input schema.
+//! The tools, as an agent reads them: name, description, annotations and input schema.
 //! `call::dispatch` maps each name to one API request, so the schema is the contract a client
-//! validates against; the API still validates every value it receives.
+//! validates against; the API still validates every value it receives. The core loop (traces,
+//! suites, runs, prompts, datasets) is here; other areas are in the submodules.
+
+mod production;
+mod redteam;
+mod targets;
 
 use std::sync::Arc;
 
@@ -59,6 +64,16 @@ fn any(description: &'static str) -> Value {
 
 fn array(description: &'static str) -> Value {
     json!({"type": "array", "description": description})
+}
+
+/// An array whose items the client can check before the call.
+fn array_of(description: &'static str, items: Value) -> Value {
+    json!({"type": "array", "description": description, "items": items})
+}
+
+/// Strings from a fixed vocabulary that a catalog tool lists.
+fn strings(description: &'static str) -> Value {
+    array_of(description, json!({"type": "string"}))
 }
 
 /// An object schema from its properties and required fields; unknown fields are refused.
@@ -124,9 +139,37 @@ fn write(
         )
 }
 
+/// A write that calls the agent under test or a model: it reaches outside Hyperion, and it can
+/// spend the project's money.
+fn calls_out(mut tool: Tool) -> Tool {
+    if let Some(annotations) = tool.annotations.as_mut() {
+        annotations.open_world_hint = Some(true);
+    }
+    tool
+}
+
+/// A write whose effect cannot be taken back, such as stopping a run.
+fn destructive(mut tool: Tool) -> Tool {
+    if let Some(annotations) = tool.annotations.as_mut() {
+        annotations.destructive_hint = Some(true);
+    }
+    tool
+}
+
 /// The tools in the order `list_tools` advertises them: reads first, then writes.
 #[must_use]
 pub fn tools() -> Vec<Tool> {
+    let mut all = core_reads();
+    all.extend(production::reads());
+    all.extend(redteam::reads());
+    all.extend(core_writes());
+    all.extend(production::writes());
+    all.extend(redteam::writes());
+    all.extend(targets::writes());
+    all
+}
+
+fn core_reads() -> Vec<Tool> {
     vec![
         read(
             "list_traces",
@@ -283,6 +326,19 @@ pub fn tools() -> Vec<Tool> {
             &["runId"],
         ),
         read(
+            "list_run_trials",
+            "List run trials",
+            "List every trial of one run: the case key, the target's output, pass or fail, the error, latency, cost, the trace id and each score with its reason. Use it to see why cases failed after `get_run` shows a low pass rate.",
+            &[
+                project(),
+                (
+                    "runId",
+                    string("The run id, as `list_runs` or `start_run` returned it."),
+                ),
+            ],
+            &["runId"],
+        ),
+        read(
             "list_prompts",
             "List prompts",
             "List the prompt library, each prompt with its key, latest version number and labels. Paginated with `cursor` and `limit`; see `list_traces`.",
@@ -311,6 +367,11 @@ pub fn tools() -> Vec<Tool> {
             &[project(), limit(), cursor()],
             &[],
         ),
+    ]
+}
+
+fn core_writes() -> Vec<Tool> {
+    vec![
         write(
             "put_suite_source",
             "Write suite source",
@@ -416,6 +477,14 @@ pub fn tools() -> Vec<Tool> {
             &["runId"],
             true,
         ),
+        destructive(write(
+            "cancel_run",
+            "Cancel a run",
+            "Stop a run that is queued or running; its unfinished trials are dropped. A run that has already finished is the error `run_not_cancellable`. Returns the cancelled run. Needs an API key with the `write` scope.",
+            &[project(), ("runId", string("The run to cancel."))],
+            &["runId"],
+            false,
+        )),
         write(
             "trace_to_case",
             "Trace to case",
@@ -528,7 +597,7 @@ mod tests {
     fn tool_names_are_unique() {
         let names: BTreeSet<_> = tools().iter().map(|tool| tool.name.clone()).collect();
         assert_eq!(names.len(), tools().len(), "tool names must be unique");
-        assert_eq!(tools().len(), 20, "the brief names twenty tools");
+        assert_eq!(tools().len(), 34, "docs/mcp.md names thirty-four tools");
     }
 
     #[test]
@@ -566,6 +635,19 @@ mod tests {
     }
 
     #[test]
+    fn reads_come_before_writes() {
+        let flags: Vec<bool> = tools()
+            .iter()
+            .map(|tool| tool.annotations.as_ref().unwrap().read_only_hint.unwrap())
+            .collect();
+        let first_write = flags.iter().position(|read_only| !read_only).unwrap();
+        assert!(
+            flags[first_write..].iter().all(|read_only| !read_only),
+            "a read is listed after a write"
+        );
+    }
+
+    #[test]
     fn reads_are_read_only_and_writes_are_not() {
         for tool in tools() {
             let annotations = tool.annotations.as_ref().unwrap();
@@ -587,6 +669,13 @@ mod tests {
                         | "list_prompts"
                         | "get_prompt"
                         | "list_datasets"
+                        | "list_run_trials"
+                        | "get_overview"
+                        | "list_alerts"
+                        | "list_judges"
+                        | "get_redteam_catalog"
+                        | "list_redteam_scans"
+                        | "get_redteam_scan"
                 ),
                 "tool {} read_onlyHint",
                 tool.name

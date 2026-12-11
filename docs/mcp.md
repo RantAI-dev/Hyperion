@@ -1,8 +1,8 @@
 # The MCP server
 
-Hyperion serves twenty [Model Context Protocol](https://modelcontextprotocol.io/) tools, so a
-coding agent — Claude Code, Cursor, Codex — can read traces, run evals and change prompts without
-a human copying text between the terminal and the web app. Each tool is one call to the existing
+Hyperion serves thirty-four [Model Context Protocol](https://modelcontextprotocol.io/) tools, so a
+coding agent — Claude Code, Cursor, Codex — can read traces, run evals and red-team scans, record
+feedback and change prompts without a human copying text between the terminal and the web app. Each tool is one call to the existing
 REST API: auth, tenancy, scopes, rate limits, validation, audit and error bodies stay exactly as
 the API defines them. Nothing here is a second copy of any of those rules.
 
@@ -20,7 +20,7 @@ Settings → API keys → **Create**. A *project* key is tied to one project; an
 
 | Scope | What it allows |
 |---|---|
-| `ingest` | OTLP trace ingest |
+| `ingest` | OTLP trace ingest, and `add_scores` |
 | `read` | The read tools below |
 | `write` | The write tools below, on top of `read` |
 | `admin` | Everything, including org-level endpoints |
@@ -115,9 +115,12 @@ instead of `command` and `args`, and the key goes in an `http_headers` table ins
 
 ## Tools
 
-Reads are annotated `readOnlyHint: true`. Writes are not destructive — none of them deletes
-anything — but only `put_suite_source`, `run_gate` and `set_prompt_label` are idempotent, so
-repeating the others creates a second run, case, version or item. Error content is the API's
+Reads are annotated `readOnlyHint: true`. No tool deletes anything. `cancel_run` is the one
+write marked `destructiveHint`, because a cancelled run cannot be resumed. Only
+`put_suite_source`, `run_gate` and `set_prompt_label` are idempotent, so repeating the others
+creates a second run, scan, case, version, score or item. `start_redteam_scan`, `replay_trace`
+and `run_playground` call the agent under test, so they carry `openWorldHint: true` and can
+spend money. Error content is the API's
 JSON as text; an API error is a tool result with `isError: true` carrying the error `code`,
 `message` and field errors, never a protocol error.
 
@@ -138,6 +141,13 @@ JSON as text; an API error is a tool result with `isError: true` carrying the er
 | `list_prompts` | Prompts with latest versions and labels. |
 | `get_prompt` | A prompt by key, latest or one `label` or `version`. |
 | `list_datasets` | Datasets. |
+| `list_run_trials` | Every trial of a run: output, pass or fail, error, latency, cost, trace id and scores. |
+| `get_overview` | Each live target with its latest version, latest and previous run, pass-rate change and open alerts. |
+| `list_alerts` | Alerts the SLOs raised, by `state` (`firing` or `resolved`). |
+| `list_judges` | LLM judges, the project default, and agreement with human labels. |
+| `get_redteam_catalog` | Red-team plugins, strategies and languages, in `en` or `id`. |
+| `list_redteam_scans` | Red-team scans, newest first, with status and finding counts. |
+| `get_redteam_scan` | One scan with its findings and the frameworks each maps to. |
 
 ### Writes (need a key with `write`)
 
@@ -150,12 +160,36 @@ JSON as text; an API error is a tool result with `isError: true` carrying the er
 | `create_prompt_version` | Add a version to a prompt by key. |
 | `set_prompt_label` | Move a label such as `production` to another version. |
 | `add_dataset_items` | Append items to a dataset, at most 1000 per call. |
+| `cancel_run` | Stop a queued or running run. |
+| `add_feedback` | A thumb up or down on a trace; a thumb down queues the trace for review. |
+| `add_scores` | Scores on production traces, 1 to 100 per call (`ingest` is enough). |
+| `start_redteam_scan` | Attack a target by id or key with plugins, strategies and languages from the catalog. |
+| `publish_target_version` | Record a new target version; the bound suites queue their runs. |
+| `replay_trace` | Send a trace's input to a target version again; the answer is not stored. |
+| `run_playground` | Call a project target once with messages and variables; the answer is not stored. |
+
+### Left out on purpose
+
+The web app and the REST API can do more than these tools. Some of it stays out of reach of an
+agent because one prompt injection in a trace it reads could otherwise take over the org:
+
+- API keys, members, SSO, SCIM, embed keys and secrets. A tool that can mint a key or read a
+  secret would hand them to whoever wrote the text the agent is reading.
+- The playground's ad-hoc `targetConfig`. It can send the project's secrets to any address, so
+  `run_playground` takes only a project target.
+- Anything that deletes: suites, cases, webhooks, alert channels.
+
+Judges, online evaluators, SLOs, alert channels, webhooks, trace exports, guard policies and
+annotation queues are configured in the web app.
 
 ## Limits
 
 - One tool call is one API request, so the server's body limit (`HYPERION_MAX_BODY_BYTES`) and
   the 30-second request timeout apply to it. A run that has not finished within 30 seconds is a
-  `504 timeout` tool error; `run_gate` waits at most 25 seconds by its own rule.
+  `504 timeout` tool error; `run_gate` waits at most 25 seconds by its own rule, and a playground
+  or replay call gives up on the target after 25 seconds.
+- `replay_trace` and `run_playground` share the playground's budget of 60 calls per project per
+  minute; past it the tool error is `rate_limited`.
 - Tool calls are paginated by the API's `cursor` and `limit`. A tool returns one page and never
   walks the rest, so ask for the next page with `cursor` when needed.
 - Every call first asks `GET /v1/identity` whether the key names a project, unless the call

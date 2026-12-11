@@ -7,8 +7,8 @@
 )]
 //! The MCP server end to end: a real server (the same composition `hyperion serve` runs) on a
 //! fresh test database, spoken to over streamable HTTP with scripted JSON-RPC — `initialize`,
-//! `tools/list`, `tools/call` for one trace read and one write a read-only key must refuse, and
-//! a cookie-only request refused at the door.
+//! `tools/list`, `tools/call` for trace and overview reads, a score an ingest key may post, writes
+//! a read-only key must refuse, and a cookie-only request refused at the door.
 use std::collections::BTreeSet;
 use std::time::Duration;
 
@@ -20,7 +20,7 @@ use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 
 /// Every tool the brief names; `tools/list` must advertise exactly these.
-const TOOL_NAMES: [&str; 20] = [
+const TOOL_NAMES: [&str; 34] = [
     "list_traces",
     "get_trace",
     "list_sessions",
@@ -34,6 +34,13 @@ const TOOL_NAMES: [&str; 20] = [
     "list_prompts",
     "get_prompt",
     "list_datasets",
+    "list_run_trials",
+    "get_overview",
+    "list_alerts",
+    "list_judges",
+    "get_redteam_catalog",
+    "list_redteam_scans",
+    "get_redteam_scan",
     "put_suite_source",
     "start_run",
     "run_gate",
@@ -41,6 +48,13 @@ const TOOL_NAMES: [&str; 20] = [
     "create_prompt_version",
     "set_prompt_label",
     "add_dataset_items",
+    "cancel_run",
+    "add_feedback",
+    "add_scores",
+    "start_redteam_scan",
+    "publish_target_version",
+    "replay_trace",
+    "run_playground",
 ];
 
 fn api_config() -> ApiConfig {
@@ -395,6 +409,52 @@ async fn mcp_over_streamable_http_reads_traces_and_refuses_writes() {
         let page: Value = serde_json::from_str(&tool_text(&body["result"])).unwrap();
         assert_eq!(page["data"].as_array().unwrap().len(), 1, "{page}");
 
+        let (status, body) = mcp.call("get_overview", json!({})).await;
+        assert_eq!(status, 200, "get_overview: {body}");
+        assert_eq!(body["result"]["isError"], false, "{body}");
+
+        let (status, body) = mcp
+            .call("get_redteam_catalog", json!({"locale": "id"}))
+            .await;
+        assert_eq!(status, 200, "get_redteam_catalog: {body}");
+        assert_eq!(body["result"]["isError"], false, "{body}");
+        let catalog: Value = serde_json::from_str(&tool_text(&body["result"])).unwrap();
+        assert!(
+            !catalog["plugins"].as_array().unwrap().is_empty(),
+            "{catalog}"
+        );
+
+        // An ingest key may post scores, and the trace then carries them.
+        let (status, body) = mcp
+            .call(
+                "add_scores",
+                json!({"scores": [{"traceId": trace_hex, "metric": "groundedness", "value": 0.25, "reason": "No source cited"}]}),
+            )
+            .await;
+        assert_eq!(status, 200, "add_scores: {body}");
+        assert_eq!(body["result"]["isError"], false, "add_scores: {body}");
+        let (_, body) = mcp.call("get_trace", json!({"traceId": trace_hex})).await;
+        let trace: Value = serde_json::from_str(&tool_text(&body["result"])).unwrap();
+        assert!(
+            trace["scores"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|score| score["metric"] == "groundedness"),
+            "get_trace after add_scores: {trace}"
+        );
+
+        // Feedback needs `write`, which this key lacks.
+        let (status, body) = mcp
+            .call("add_feedback", json!({"traceId": trace_hex, "value": -1}))
+            .await;
+        assert_eq!(status, 200, "add_feedback: {body}");
+        assert_eq!(body["result"]["isError"], true, "{body}");
+        assert!(
+            tool_text(&body["result"]).contains("permission_denied"),
+            "{body}"
+        );
+
         // A read-only key cannot write, and the refusal is a tool error, not a protocol error.
         let (status, body) = mcp
             .call(
@@ -421,7 +481,7 @@ async fn mcp_over_streamable_http_reads_traces_and_refuses_writes() {
     database.drop_db().await;
 }
 
-/// The tool table and the docs must name the same twenty tools.
+/// The tool table and the docs must name the same tools.
 #[test]
 fn docs_name_every_tool() {
     const DOCUMENTATION: &str = include_str!("../../../../docs/mcp.md");

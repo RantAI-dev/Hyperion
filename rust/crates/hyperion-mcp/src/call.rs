@@ -6,6 +6,12 @@
 //! a tool error — never a protocol error, never a panic. Validation stays with the API: the arms
 //! check only the arguments a request path cannot be built without, and forward the rest.
 
+mod production;
+mod redteam;
+mod targets;
+#[cfg(test)]
+mod test_backend;
+
 use rmcp::model::{CallToolResult, ContentBlock};
 use serde_json::{Map, Value, json};
 
@@ -31,16 +37,30 @@ pub async fn dispatch<B: Backend>(
         "list_runs" => list_runs(backend, &args, auth).await,
         "get_run" => get_run(backend, &args, auth).await,
         "compare_runs" => compare_runs(backend, &args, auth).await,
+        "list_run_trials" => list_run_trials(backend, &args, auth).await,
         "list_prompts" => list_prompts(backend, &args, auth).await,
         "get_prompt" => get_prompt(backend, &args, auth).await,
         "list_datasets" => list_datasets(backend, &args, auth).await,
+        "get_overview" => production::get_overview(backend, &args, auth).await,
+        "list_alerts" => production::list_alerts(backend, &args, auth).await,
+        "list_judges" => production::list_judges(backend, &args, auth).await,
+        "get_redteam_catalog" => redteam::get_catalog(backend, &args, auth).await,
+        "list_redteam_scans" => redteam::list_scans(backend, &args, auth).await,
+        "get_redteam_scan" => redteam::get_scan(backend, &args, auth).await,
         "put_suite_source" => put_suite_source(backend, &args, auth).await,
         "start_run" => start_run(backend, &args, auth).await,
         "run_gate" => run_gate(backend, &args, auth).await,
+        "cancel_run" => cancel_run(backend, &args, auth).await,
         "trace_to_case" => trace_to_case(backend, &args, auth).await,
         "create_prompt_version" => create_prompt_version(backend, &args, auth).await,
         "set_prompt_label" => set_prompt_label(backend, &args, auth).await,
         "add_dataset_items" => add_dataset_items(backend, &args, auth).await,
+        "add_feedback" => production::add_feedback(backend, &args, auth).await,
+        "add_scores" => production::add_scores(backend, &args, auth).await,
+        "start_redteam_scan" => redteam::start_scan(backend, &args, auth).await,
+        "publish_target_version" => targets::publish_version(backend, &args, auth).await,
+        "replay_trace" => targets::replay_trace(backend, &args, auth).await,
+        "run_playground" => targets::run_playground(backend, &args, auth).await,
         _ => Err(error_result(format!(
             "invalid_request: There is no tool named `{name}`."
         ))),
@@ -256,8 +276,10 @@ async fn suite_id<B: Backend>(
     }
 }
 
-/// A target's id from its key: the routes accept either, so this is one lookup.
+/// A target's id from `targetId`, or from `targetKey` with one lookup, for the bodies that take
+/// only an id.
 async fn target_id<B: Backend>(
+    tool: &'static str,
     backend: &B,
     project_id: &str,
     args: &Arguments<'_>,
@@ -266,7 +288,7 @@ async fn target_id<B: Backend>(
     if let Some(target_id) = args.text("targetId") {
         return Ok(target_id.to_owned());
     }
-    let key = need_text("start_run", args, "targetKey")?;
+    let key = need_text(tool, args, "targetKey")?;
     let target = api(
         backend,
         "GET",
@@ -315,13 +337,23 @@ async fn prompt_id<B: Backend>(
 
 /// A body with one key per argument that is present, forwarded as-is to the API.
 fn body(args: &Arguments<'_>, fields: &[&str]) -> Value {
+    Value::Object(fields_of(args, fields))
+}
+
+/// The present arguments among `fields`, for a body the caller adds resolved ids to.
+fn fields_of(args: &Arguments<'_>, fields: &[&str]) -> Map<String, Value> {
     let mut object = Map::new();
     for field in fields {
         if let Some(value) = args.get(field) {
             object.insert((*field).to_owned(), value.clone());
         }
     }
-    Value::Object(object)
+    object
+}
+
+/// `/v1/projects/{project}` followed by `rest`, with the project id encoded.
+fn project_path(project: &str, rest: &str) -> String {
+    format!("/v1/projects/{}{rest}", encode(project))
 }
 
 async fn list_traces<B: Backend>(
@@ -503,6 +535,28 @@ async fn compare_runs<B: Backend>(
     api(backend, "GET", &path, auth, None).await
 }
 
+async fn list_run_trials<B: Backend>(
+    backend: &B,
+    args: &Arguments<'_>,
+    auth: Option<&str>,
+) -> Result<Value, CallToolResult> {
+    let project = project_id(backend, args, auth).await?;
+    let run = need_text("list_run_trials", args, "runId")?;
+    let path = project_path(&project, &format!("/runs/{}/trials", encode(run)));
+    api(backend, "GET", &path, auth, None).await
+}
+
+async fn cancel_run<B: Backend>(
+    backend: &B,
+    args: &Arguments<'_>,
+    auth: Option<&str>,
+) -> Result<Value, CallToolResult> {
+    let project = project_id(backend, args, auth).await?;
+    let run = need_text("cancel_run", args, "runId")?;
+    let path = project_path(&project, &format!("/runs/{}/cancel", encode(run)));
+    api(backend, "POST", &path, auth, None).await
+}
+
 async fn list_prompts<B: Backend>(
     backend: &B,
     args: &Arguments<'_>,
@@ -580,7 +634,7 @@ async fn start_run<B: Backend>(
 ) -> Result<Value, CallToolResult> {
     let project = project_id(backend, args, auth).await?;
     let suite = suite_id(backend, &project, args, auth).await?;
-    let target = target_id(backend, &project, args, auth).await?;
+    let target = target_id("start_run", backend, &project, args, auth).await?;
     let mut object = body(
         args,
         &[
@@ -739,72 +793,11 @@ async fn add_dataset_items<B: Backend>(
     reason = "tests"
 )]
 mod tests {
-    use std::collections::VecDeque;
-    use std::sync::{Arc, Mutex};
-
-    use async_trait::async_trait;
     use axum::http::StatusCode;
     use serde_json::json;
 
+    use super::test_backend::{Fake, PROJECT, Reply, is_error, text};
     use super::*;
-    use crate::backend::BackendError;
-
-    type Call = (String, String, Option<Value>);
-
-    enum Reply {
-        Ok(StatusCode, Value),
-        Fail(String),
-    }
-
-    #[derive(Clone, Default)]
-    struct Fake {
-        calls: Arc<Mutex<Vec<Call>>>,
-        script: Arc<Mutex<VecDeque<Reply>>>,
-    }
-
-    impl Fake {
-        fn with(replies: Vec<Reply>) -> Self {
-            Self {
-                script: Arc::new(Mutex::new(replies.into())),
-                ..Self::default()
-            }
-        }
-
-        fn calls(&self) -> Vec<Call> {
-            self.calls.lock().unwrap().clone()
-        }
-    }
-
-    #[async_trait]
-    impl Backend for Fake {
-        async fn request(
-            &self,
-            method: &str,
-            path_and_query: &str,
-            _auth: Option<&str>,
-            body: Option<Value>,
-        ) -> Result<(StatusCode, Value), BackendError> {
-            self.calls
-                .lock()
-                .unwrap()
-                .push((method.to_owned(), path_and_query.to_owned(), body));
-            match self.script.lock().unwrap().pop_front() {
-                Some(Reply::Ok(status, value)) => Ok((status, value)),
-                Some(Reply::Fail(reason)) => Err(BackendError::transport(reason)),
-                None => Ok((StatusCode::OK, json!({"ok": true}))),
-            }
-        }
-    }
-
-    fn text(result: &CallToolResult) -> String {
-        format!("{:?}", result.content)
-    }
-
-    fn is_error(result: &CallToolResult) -> bool {
-        result.is_error == Some(true)
-    }
-
-    const PROJECT: &str = "proj-1";
 
     /// Every tool, with the request it must make once the project is given. The third column is
     /// the arguments the call takes; resolution-free tools are the ones that only need ids.
@@ -870,6 +863,18 @@ mod tests {
                 json!({"projectId": PROJECT, "runId": "run-2"}),
                 "GET",
                 format!("/v1/projects/{PROJECT}/runs/run-2/compare"),
+            ),
+            (
+                "list_run_trials",
+                json!({"projectId": PROJECT, "runId": "run-2"}),
+                "GET",
+                format!("/v1/projects/{PROJECT}/runs/run-2/trials"),
+            ),
+            (
+                "cancel_run",
+                json!({"projectId": PROJECT, "runId": "run-2"}),
+                "POST",
+                format!("/v1/projects/{PROJECT}/runs/run-2/cancel"),
             ),
             (
                 "list_prompts",
