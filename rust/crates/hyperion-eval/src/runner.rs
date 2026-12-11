@@ -3,10 +3,14 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use hyperion_core::{
-    Assertion, CaseInput, CaseSpec, Message, MicroUsd, Role, RuleContext, Score, ScoreSource,
-    SuiteDefaults, TargetOutput, TrialResult, evaluate_rule, render_case, summarize, trial_passed,
+    Assertion, CaseInput, CaseSpec, ConversationEnd, ConversationMessage, Message, MicroUsd, Role,
+    RuleContext, Score, ScoreSource, SuiteDefaults, TargetOutput, TokenUsage, TrialResult,
+    evaluate_rule, render_case, summarize, trial_passed,
 };
-use hyperion_providers::{Judge, JudgeRequest, PriceTable, ProviderError, Target, TargetRequest};
+use hyperion_providers::{
+    Judge, JudgeRequest, PriceTable, ProviderError, Simulator, SimulatorReply, Target,
+    TargetRequest,
+};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
@@ -19,6 +23,7 @@ use crate::report::{RunReport, finish};
 pub struct Runner {
     target: Arc<dyn Target>,
     judge: Option<Arc<dyn Judge>>,
+    simulator: Option<Arc<dyn Simulator>>,
     prices: Arc<PriceTable>,
 }
 
@@ -27,11 +32,13 @@ impl Runner {
     pub fn new(
         target: Arc<dyn Target>,
         judge: Option<Arc<dyn Judge>>,
+        simulator: Option<Arc<dyn Simulator>>,
         prices: Arc<PriceTable>,
     ) -> Self {
         Self {
             target,
             judge,
+            simulator,
             prices,
         }
     }
@@ -141,11 +148,20 @@ impl Runner {
                 reserved = reserved.saturating_add(reservation);
                 let target = Arc::clone(&self.target);
                 let judge = self.judge.clone();
+                let simulator = self.simulator.clone();
                 let defaults = Arc::clone(&defaults);
                 join.spawn(async move {
                     let _permit = permit;
                     (
-                        run_trial(target.as_ref(), judge.as_deref(), &case, index, &defaults).await,
+                        run_trial(
+                            target.as_ref(),
+                            judge.as_deref(),
+                            simulator.as_deref(),
+                            &case,
+                            index,
+                            &defaults,
+                        )
+                        .await,
                         reservation,
                     )
                 });
@@ -211,12 +227,16 @@ impl Runner {
 async fn run_trial(
     target: &dyn Target,
     judge: Option<&dyn Judge>,
+    simulator: Option<&dyn Simulator>,
     case: &CaseSpec,
     index: u32,
     defaults: &SuiteDefaults,
 ) -> TrialResult {
+    if case.simulate.is_some() {
+        return run_simulated_trial(target, judge, simulator, case, index, defaults).await;
+    }
     let request = TargetRequest {
-        messages: messages_for(&case.input),
+        messages: input_messages(&case.input),
         vars: vars_for(defaults, case),
         trial_index: index,
         timeout_ms: defaults.timeout_ms,
@@ -227,44 +247,23 @@ async fn run_trial(
         Err(error) => return failed_trial(case, index, describe(&error)),
     };
 
-    let mut scores: Vec<Score> = Vec::new();
-    let mut judge_assertions: Vec<&Assertion> = Vec::new();
-    for assertion in defaults.assert.iter().chain(case.assert.iter()) {
-        match evaluate_rule(
-            assertion,
-            &RuleContext {
-                output: &output,
-                case,
-            },
-        ) {
-            Some(score) => scores.push(score),
-            None => judge_assertions.push(assertion),
-        }
-    }
-    let rules_failed = scores.iter().any(|score| !score.is_passed);
-    let mut judge_cost = Some(MicroUsd(0));
-    let mut error: Option<String> = None;
-    // A skipped judge records no score at all, so it cannot tilt a metric mean.
-    if !(rules_failed && defaults.skip_judges_on_rule_failure) {
-        for assertion in judge_assertions {
-            match score_with_judge(judge, assertion, case, &output).await {
-                Ok(score) => {
-                    // One unpriced judge call makes the trial's judge cost unknown, not zero; the
-                    // score itself already carries what its own call cost.
-                    judge_cost = match (judge_cost, score.cost_micro_usd) {
-                        (Some(total), Some(cost)) => Some(total.saturating_add(cost)),
-                        _ => None,
-                    };
-                    scores.push(score);
-                }
-                Err(message) => {
-                    // `TrialResult.error` covers a failed judge as well as a failed target.
-                    error = Some(message);
-                    break;
-                }
-            }
-        }
-    }
+    let judge_request = JudgeRequest {
+        assertion: placeholder_assertion(),
+        input: input_text(&case.input),
+        output: output.clone(),
+        expected: case.expected.clone(),
+        // `CaseSpec.context` is "for RAG metrics when the target reports none" (hyperion-core):
+        // the target's own retrieved context wins, the case's is the fallback.
+        context: if output.retrieved_context.is_empty() {
+            case.context.clone()
+        } else {
+            output.retrieved_context.clone()
+        },
+        system_prompt: None,
+        conversation: conversation_of(&case.input),
+    };
+    let (scores, error, judge_cost) =
+        score_trial(judge, defaults, case, &output, &judge_request).await;
 
     TrialResult {
         case_key: case.key.clone(),
@@ -277,53 +276,372 @@ async fn run_trial(
     }
 }
 
-/// Scores one judge assertion. Without a judge the assertion fails with `judge_not_configured`; a
-/// judge that could not answer returns its message, which becomes the trial's error.
-async fn score_with_judge(
+/// A throwaway assertion carried by a judge request before the loop pins the real one on it.
+fn placeholder_assertion() -> Assertion {
+    Assertion {
+        kind: hyperion_core::AssertionKind::IsJson,
+        metric: None,
+        threshold: None,
+        negate: false,
+        weight: None,
+    }
+}
+
+/// The shared assertions pass of one trial: rules first, then the judges that remain, unless
+/// `skipJudgesOnRuleFailure` drops them. Without a judge, every judge assertion scores 0 with
+/// `judge_not_configured`. A judge failure becomes the trial error and stops the loop.
+async fn score_trial(
     judge: Option<&dyn Judge>,
-    assertion: &Assertion,
+    defaults: &SuiteDefaults,
     case: &CaseSpec,
     output: &TargetOutput,
-) -> Result<Score, String> {
-    let metric = assertion.metric_name().to_owned();
-    let Some(judge) = judge else {
-        return Ok(Score {
-            metric,
-            value: 0.0,
-            is_passed: false,
-            source: ScoreSource::Judge,
-            reason: Some("judge_not_configured".to_owned()),
-            cost_micro_usd: Some(MicroUsd(0)),
-        });
+    judge_request: &JudgeRequest,
+) -> (Vec<Score>, Option<String>, Option<MicroUsd>) {
+    let mut scores: Vec<Score> = Vec::new();
+    let mut judge_assertions: Vec<&Assertion> = Vec::new();
+    for assertion in defaults.assert.iter().chain(case.assert.iter()) {
+        match evaluate_rule(assertion, &RuleContext { output, case }) {
+            Some(score) => scores.push(score),
+            None => judge_assertions.push(assertion),
+        }
+    }
+    let rules_failed = scores.iter().any(|score| !score.is_passed);
+    // A skipped judge records no score at all, so it cannot tilt a metric mean.
+    let skipped = rules_failed && defaults.skip_judges_on_rule_failure;
+    let mut judge_cost = Some(MicroUsd(0));
+    let mut error: Option<String> = None;
+    if !skipped {
+        for assertion in judge_assertions {
+            // The request carries the assertion through the judge's prompt builders.
+            let request = JudgeRequest {
+                assertion: (*assertion).clone(),
+                ..judge_request.clone()
+            };
+            let Some(judge) = judge else {
+                scores.push(Score {
+                    metric: assertion.metric_name().to_owned(),
+                    value: 0.0,
+                    is_passed: false,
+                    source: ScoreSource::Judge,
+                    reason: Some("judge_not_configured".to_owned()),
+                    cost_micro_usd: Some(MicroUsd(0)),
+                });
+                continue;
+            };
+            match judge.judge(&request).await {
+                Ok(verdict) => {
+                    let value = verdict.value.clamp(0.0, 1.0);
+                    // One unpriced judge call makes the trial's judge cost unknown, not zero; the
+                    // score itself already carries what its own call cost.
+                    judge_cost = match (judge_cost, verdict.cost_micro_usd) {
+                        (Some(total), Some(cost)) => Some(total.saturating_add(cost)),
+                        _ => None,
+                    };
+                    scores.push(Score {
+                        metric: assertion.metric_name().to_owned(),
+                        value,
+                        is_passed: value >= assertion.effective_threshold(),
+                        source: ScoreSource::Judge,
+                        reason: Some(verdict.reason),
+                        cost_micro_usd: verdict.cost_micro_usd,
+                    });
+                }
+                Err(judge_error) => {
+                    // `TrialResult.error` covers a failed judge as well as a failed target.
+                    error = Some(describe(&judge_error));
+                    break;
+                }
+            }
+        }
+    }
+    (scores, error, judge_cost)
+}
+
+/// One simulated trial: the user talks, the target answers, until a sentinel or `maxTurns`.
+/// The trial's output is the target's last answer; its cost and latency are the sums over every
+/// target call, its judge cost adds every simulator call. A failed simulator or target call is
+/// the trial's error, with the transcript read so far attached.
+async fn run_simulated_trial(
+    target: &dyn Target,
+    judge: Option<&dyn Judge>,
+    simulator: Option<&dyn Simulator>,
+    case: &CaseSpec,
+    index: u32,
+    defaults: &SuiteDefaults,
+) -> TrialResult {
+    let Some(simulate) = &case.simulate else {
+        return failed_trial(
+            case,
+            index,
+            "The case has no input and no simulation.".to_owned(),
+        );
     };
-    let request = JudgeRequest {
-        assertion: assertion.clone(),
-        input: input_text(&case.input),
+    let Some(simulator) = simulator else {
+        return failed_trial(
+            case,
+            index,
+            "The simulated user needs a judge, and none is configured.".to_owned(),
+        );
+    };
+    let max_turns = simulate.max_turns;
+    let mut history: Vec<Message> = Vec::new();
+    let mut transcript: Vec<ConversationMessage> = Vec::new();
+    let mut target_cost = Some(MicroUsd(0));
+    let mut judge_cost = Some(MicroUsd(0));
+    let mut latency = 0u64;
+    let mut tokens = TokenUsage::default();
+    let mut last_output = TargetOutput::default();
+    // The user's first message: the opening verbatim, or the simulator's.
+    if let Some(opening) = &simulate.opening_message {
+        push_user(&mut history, &mut transcript, opening.clone());
+    } else {
+        match next_user_message(simulator, simulate, &history, &mut judge_cost).await {
+            Ok(SimulatorReply::Message(text)) => push_user(&mut history, &mut transcript, text),
+            Ok(SimulatorReply::Done) => {
+                return simulated_error(
+                    case,
+                    index,
+                    target_cost,
+                    judge_cost,
+                    latency,
+                    tokens,
+                    transcript,
+                    last_output,
+                    "The simulator ended the conversation before the target ever answered."
+                        .to_owned(),
+                );
+            }
+            Ok(SimulatorReply::GaveUp) => {
+                return simulated_error(
+                    case,
+                    index,
+                    target_cost,
+                    judge_cost,
+                    latency,
+                    tokens,
+                    transcript,
+                    last_output,
+                    "The simulator gave up before the target ever answered.".to_owned(),
+                );
+            }
+            Err(error) => {
+                return simulated_error(
+                    case,
+                    index,
+                    target_cost,
+                    judge_cost,
+                    latency,
+                    tokens,
+                    transcript,
+                    last_output,
+                    describe(&error),
+                );
+            }
+        }
+    }
+    let mut turns = 0u32;
+    let ended = loop {
+        let request = TargetRequest {
+            messages: history.clone(),
+            vars: vars_for(defaults, case),
+            trial_index: index,
+            timeout_ms: defaults.timeout_ms,
+            traceparent: None,
+        };
+        match target.call(&request).await {
+            Ok(output) => {
+                turns = turns.saturating_add(1);
+                target_cost = add_cost(target_cost, output.cost_micro_usd);
+                latency = latency.saturating_add(output.latency_ms);
+                tokens.input = tokens.input.saturating_add(output.tokens.input);
+                tokens.output = tokens.output.saturating_add(output.tokens.output);
+                last_output = output.clone();
+                history.push(Message {
+                    role: Role::Assistant,
+                    content: output.text.clone(),
+                });
+                transcript.push(ConversationMessage {
+                    role: Role::Assistant,
+                    text: output.text.clone(),
+                    tool_calls: output.tool_calls.clone(),
+                });
+            }
+            Err(error) => {
+                return simulated_error(
+                    case,
+                    index,
+                    target_cost,
+                    judge_cost,
+                    latency,
+                    tokens,
+                    transcript,
+                    last_output,
+                    describe(&error),
+                );
+            }
+        }
+        if turns >= max_turns {
+            break ConversationEnd::MaxTurns;
+        }
+        match next_user_message(simulator, simulate, &history, &mut judge_cost).await {
+            Ok(SimulatorReply::Message(text)) => push_user(&mut history, &mut transcript, text),
+            Ok(SimulatorReply::Done) => {
+                break ConversationEnd::GoalMet;
+            }
+            Ok(SimulatorReply::GaveUp) => {
+                break ConversationEnd::GaveUp;
+            }
+            Err(error) => {
+                return simulated_error(
+                    case,
+                    index,
+                    target_cost,
+                    judge_cost,
+                    latency,
+                    tokens,
+                    transcript,
+                    last_output,
+                    describe(&error),
+                );
+            }
+        }
+    };
+
+    let output = aggregated_output(
+        last_output,
+        transcript,
+        Some(ended),
+        target_cost,
+        latency,
+        tokens,
+    );
+    let judge_request = JudgeRequest {
+        assertion: placeholder_assertion(),
+        input: last_user_text(&history),
         output: output.clone(),
         expected: case.expected.clone(),
-        // `CaseSpec.context` is "for RAG metrics when the target reports none" (hyperion-core):
-        // the target's own retrieved context wins, the case's is the fallback.
         context: if output.retrieved_context.is_empty() {
             case.context.clone()
         } else {
             output.retrieved_context.clone()
         },
         system_prompt: None,
+        conversation: Some(history.clone()),
     };
-    match judge.judge(&request).await {
-        Ok(verdict) => {
-            let value = verdict.value.clamp(0.0, 1.0);
-            Ok(Score {
-                metric,
-                value,
-                is_passed: value >= assertion.effective_threshold(),
-                source: ScoreSource::Judge,
-                reason: Some(verdict.reason),
-                cost_micro_usd: verdict.cost_micro_usd,
-            })
-        }
-        Err(error) => Err(describe(&error)),
+    let (scores, error, judged_cost) =
+        score_trial(judge, defaults, case, &output, &judge_request).await;
+    // The simulator's cost rides in judge cost, like a judge call's.
+    let judge_cost = match (judge_cost, judged_cost) {
+        (Some(total), Some(extra)) => Some(total.saturating_add(extra)),
+        _ => None,
+    };
+    TrialResult {
+        case_key: case.key.clone(),
+        index,
+        is_passed: trial_passed(&scores, error.as_deref()),
+        output: Some(output),
+        scores,
+        error,
+        judge_cost_micro_usd: judge_cost,
     }
+}
+
+fn push_user(history: &mut Vec<Message>, transcript: &mut Vec<ConversationMessage>, text: String) {
+    history.push(Message {
+        role: Role::User,
+        content: text.clone(),
+    });
+    transcript.push(ConversationMessage {
+        role: Role::User,
+        text,
+        tool_calls: Vec::new(),
+    });
+}
+
+/// The simulator's next move, retrying an empty reply once. The cost lands in `judge_cost`; one
+/// unpriced simulator call makes the whole thing unknown, like one unpriced judge call.
+async fn next_user_message(
+    simulator: &dyn Simulator,
+    simulate: &hyperion_core::SimulateSpec,
+    history: &[Message],
+    judge_cost: &mut Option<MicroUsd>,
+) -> Result<SimulatorReply, ProviderError> {
+    for attempt in 0..2 {
+        let step = simulator.next_message(simulate, history).await?;
+        *judge_cost = add_cost(*judge_cost, step.cost_micro_usd);
+        match step.reply {
+            SimulatorReply::Message(text) if text.trim().is_empty() && attempt == 0 => continue,
+            SimulatorReply::Message(text) if text.trim().is_empty() => {
+                return Err(ProviderError::Response(
+                    "the simulator wrote an empty message".to_owned(),
+                ));
+            }
+            SimulatorReply::Message(text) => return Ok(SimulatorReply::Message(text)),
+            SimulatorReply::Done => return Ok(SimulatorReply::Done),
+            SimulatorReply::GaveUp => return Ok(SimulatorReply::GaveUp),
+        }
+    }
+    Err(ProviderError::Response(
+        "the simulator wrote an empty message".to_owned(),
+    ))
+}
+
+fn add_cost(total: Option<MicroUsd>, next: Option<MicroUsd>) -> Option<MicroUsd> {
+    match (total, next) {
+        (Some(total), Some(next)) => Some(total.saturating_add(next)),
+        _ => None,
+    }
+}
+
+fn aggregated_output(
+    mut output: TargetOutput,
+    transcript: Vec<ConversationMessage>,
+    end: Option<ConversationEnd>,
+    target_cost: Option<MicroUsd>,
+    latency: u64,
+    tokens: TokenUsage,
+) -> TargetOutput {
+    output.conversation = Some(transcript);
+    output.conversation_end = end;
+    output.cost_micro_usd = target_cost;
+    output.latency_ms = latency;
+    output.tokens = tokens;
+    output
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "a trial error carries every summed figure"
+)]
+fn simulated_error(
+    case: &CaseSpec,
+    index: u32,
+    target_cost: Option<MicroUsd>,
+    judge_cost: Option<MicroUsd>,
+    latency: u64,
+    tokens: TokenUsage,
+    transcript: Vec<ConversationMessage>,
+    last_output: TargetOutput,
+    error: String,
+) -> TrialResult {
+    let output = aggregated_output(last_output, transcript, None, target_cost, latency, tokens);
+    TrialResult {
+        case_key: case.key.clone(),
+        index,
+        output: Some(output),
+        scores: Vec::new(),
+        is_passed: false,
+        error: Some(error),
+        judge_cost_micro_usd: judge_cost,
+    }
+}
+
+fn last_user_text(history: &[Message]) -> String {
+    history
+        .iter()
+        .rev()
+        .find(|message| message.role == Role::User)
+        .map_or_else(String::new, |message| message.content.clone())
 }
 
 fn failed_trial(case: &CaseSpec, index: u32, error: String) -> TrialResult {
@@ -350,24 +668,36 @@ pub(crate) fn trial_cost(trial: &TrialResult) -> Option<MicroUsd> {
     }
 }
 
-fn messages_for(input: &CaseInput) -> Vec<Message> {
+fn input_messages(input: &Option<CaseInput>) -> Vec<Message> {
     match input {
-        CaseInput::Text(text) => vec![Message {
+        Some(CaseInput::Text(text)) => vec![Message {
             role: Role::User,
             content: text.clone(),
         }],
-        CaseInput::Messages(messages) => messages.clone(),
+        Some(CaseInput::Messages(messages)) => messages.clone(),
+        // A simulated case's target always gets the transcript built by the loop.
+        None => Vec::new(),
     }
 }
 
-fn input_text(input: &CaseInput) -> String {
+fn input_text(input: &Option<CaseInput>) -> String {
     match input {
-        CaseInput::Text(text) => text.clone(),
-        CaseInput::Messages(messages) => messages
+        Some(CaseInput::Text(text)) => text.clone(),
+        Some(CaseInput::Messages(messages)) => messages
             .iter()
             .rev()
             .find(|message| message.role == Role::User)
             .map_or_else(String::new, |message| message.content.clone()),
+        None => String::new(),
+    }
+}
+
+/// The conversation a judge reads for a `Messages` input, so conversation metrics work on a
+/// replayed conversation as well as a simulated one.
+fn conversation_of(input: &Option<CaseInput>) -> Option<Vec<Message>> {
+    match input {
+        Some(CaseInput::Messages(messages)) => Some(messages.clone()),
+        _ => None,
     }
 }
 

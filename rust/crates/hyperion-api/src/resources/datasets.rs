@@ -467,7 +467,8 @@ async fn to_suite(
         let spec = CaseSpec {
             key: item.id.to_string(),
             description: None,
-            input,
+            input: Some(input),
+            simulate: None,
             vars: BTreeMap::new(),
             expected: item.expected.clone(),
             context: string_list(&item.context),

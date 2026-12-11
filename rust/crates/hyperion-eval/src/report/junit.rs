@@ -110,11 +110,25 @@ fn render_case(out: &mut String, report: &RunReport, outcome: &CaseOutcome) {
         );
         return;
     }
+    let transcript = conversation_system_out(&trials);
     if outcome.is_passed {
-        let _ = writeln!(
-            out,
-            "    <testcase classname=\"{suite}\" name=\"{name}\" time=\"{time}\"/>"
-        );
+        if transcript.is_empty() {
+            let _ = writeln!(
+                out,
+                "    <testcase classname=\"{suite}\" name=\"{name}\" time=\"{time}\"/>"
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "    <testcase classname=\"{suite}\" name=\"{name}\" time=\"{time}\">"
+            );
+            let _ = writeln!(
+                out,
+                "      <system-out>{}</system-out>",
+                escape(&transcript)
+            );
+            out.push_str("    </testcase>\n");
+        }
         return;
     }
     let failed = trials
@@ -142,7 +156,52 @@ fn render_case(out: &mut String, report: &RunReport, outcome: &CaseOutcome) {
             "assertion"
         }
     );
+    if !transcript.is_empty() {
+        let _ = writeln!(
+            out,
+            "      <system-out>{}</system-out>",
+            escape(&transcript)
+        );
+    }
     out.push_str("    </testcase>\n");
+}
+
+/// Every simulated trial's transcript, one `role: text` line per message, so a CI dashboard
+/// shows the conversation next to the verdict.
+fn conversation_system_out(trials: &[&TrialResult]) -> String {
+    let mut out = String::new();
+    for trial in trials {
+        let Some(output) = trial.output.as_ref() else {
+            continue;
+        };
+        let Some(conversation) = &output.conversation else {
+            continue;
+        };
+        if !out.is_empty() {
+            out.push_str("\n---\n");
+        }
+        for message in conversation {
+            let role = match message.role {
+                hyperion_core::Role::System => "system",
+                hyperion_core::Role::User => "user",
+                hyperion_core::Role::Assistant => "assistant",
+                hyperion_core::Role::Tool => "tool",
+            };
+            out.push_str(&format!("{}: {}\n", role, message.text));
+            for call in &message.tool_calls {
+                out.push_str(&format!("  tool call: {} {}\n", call.name, call.arguments));
+            }
+        }
+        if let Some(end) = &output.conversation_end {
+            let how = match end {
+                hyperion_core::ConversationEnd::GoalMet => "goal met",
+                hyperion_core::ConversationEnd::GaveUp => "gave up",
+                hyperion_core::ConversationEnd::MaxTurns => "max turns",
+            };
+            out.push_str(&format!("ended: {how}\n"));
+        }
+    }
+    out
 }
 
 fn trials_of<'a>(report: &'a RunReport, outcome: &CaseOutcome) -> Vec<&'a TrialResult> {

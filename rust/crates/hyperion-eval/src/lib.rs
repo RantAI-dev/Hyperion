@@ -12,6 +12,8 @@ mod runner;
 mod time;
 
 #[cfg(test)]
+mod simulate_tests;
+#[cfg(test)]
 mod tests;
 
 pub use error::EvalError;

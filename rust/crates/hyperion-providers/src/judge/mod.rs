@@ -1,8 +1,15 @@
 //! LLM judges: score a target output by asking a chat model.
 pub mod parse;
 pub mod prompts;
+pub mod simulate;
 
-use hyperion_core::{Assertion, MetricFamily, MicroUsd, TargetOutput, TokenUsage};
+pub use simulate::SimulatorStep;
+pub use simulate::{
+    DONE_SENTINEL, GAVE_UP_SENTINEL, LlmSimulator, Simulator, SimulatorReply,
+    parse_simulator_reply, simulator_messages,
+};
+
+use hyperion_core::{Assertion, Message, MetricFamily, MicroUsd, TargetOutput, TokenUsage};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -18,6 +25,9 @@ pub struct JudgeRequest {
     pub expected: Option<String>,
     pub context: Vec<String>,
     pub system_prompt: Option<String>,
+    /// The whole conversation for conversation metrics and for multi-message inputs. `None` on a
+    /// single-turn trial. The last assistant message equals `output.text` on a simulated trial.
+    pub conversation: Option<Vec<Message>>,
 }
 
 /// The judge's score. `value` is always clamped to `0.0..=1.0`.
@@ -117,6 +127,7 @@ mod tests {
             expected: Some("expected".to_string()),
             context: vec!["chunk".to_string()],
             system_prompt: None,
+            conversation: None,
         }
     }
 
@@ -283,6 +294,7 @@ mod tests {
             expected: None,
             context: Vec::new(),
             system_prompt: None,
+            conversation: None,
         };
         let verdict = judge.judge(&req).await.unwrap();
         assert!((verdict.value - 1.0).abs() < 1e-9);

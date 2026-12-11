@@ -17,7 +17,10 @@ pub use cache::{CachedJudge, CachedTarget, FsCache, MemoryCache, ResponseCache, 
 pub use chat::{ChatCompletion, ChatModel, ChatModelConfig};
 pub use error::ProviderError;
 pub use http_client::{EgressPolicy, build_client};
-pub use judge::{Judge, JudgeRequest, JudgeVerdict, LlmJudge};
+pub use judge::{
+    Judge, JudgeRequest, JudgeVerdict, LlmJudge, LlmSimulator, Simulator, SimulatorReply,
+    SimulatorStep, parse_simulator_reply, simulator_messages,
+};
 pub use price::{ModelPrice, PriceTable};
 pub use target::{
     AnthropicConfig, HttpTargetConfig, OpenAiConfig, ResponseMapping, Target, TargetConfig,

@@ -17,7 +17,8 @@ fn case(key: &str) -> CaseSpec {
     CaseSpec {
         key: key.to_owned(),
         description: None,
-        input: CaseInput::Text(format!("hello from {key}")),
+        input: Some(CaseInput::Text(format!("hello from {key}"))),
+        simulate: None,
         vars: Default::default(),
         expected: None,
         context: Vec::new(),

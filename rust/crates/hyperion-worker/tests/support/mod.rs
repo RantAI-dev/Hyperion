@@ -467,7 +467,8 @@ pub fn case(key: &str, input: &str, assert: Vec<Assertion>) -> CaseSpec {
     CaseSpec {
         key: key.to_owned(),
         description: None,
-        input: CaseInput::Text(input.to_owned()),
+        input: Some(CaseInput::Text(input.to_owned())),
+        simulate: None,
         vars: BTreeMap::new(),
         expected: None,
         context: Vec::new(),

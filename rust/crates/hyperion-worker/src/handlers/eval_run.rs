@@ -332,15 +332,15 @@ pub(super) async fn execute(
             return Err(error);
         }
     };
-    let judge = match &judge_row {
-        Some(row) => match crate::judges::build_with_client(
+    let (judge, simulator) = match &judge_row {
+        Some(row) => match crate::judges::build_pair_with_client(
             row,
             &secrets,
             worker.client.clone(),
             worker.config.egress.clone(),
             Arc::clone(&prices),
         ) {
-            Ok(judge) => Some(judge),
+            Ok(pair) => (Some(pair.0), Some(pair.1)),
             Err(error) => {
                 let mut tx = worker.db.tenant(org_id).await.map_err(JobError::from)?;
                 fail_run(&mut tx, org_id, run.id, "internal").await?;
@@ -348,7 +348,7 @@ pub(super) async fn execute(
                 return Err(error);
             }
         },
-        None => None,
+        None => (None, None),
     };
 
     let plan = RunPlan {
@@ -386,7 +386,7 @@ pub(super) async fn execute(
         Arc::clone(&cancelled),
     );
     let watcher = observer.watch_cancellation();
-    let runner = Runner::new(target, judge, Arc::clone(&prices));
+    let runner = Runner::new(target, judge, simulator, Arc::clone(&prices));
     let result = runner.run(&plan, &observer).await;
     watcher.abort();
     let mut report = match result {

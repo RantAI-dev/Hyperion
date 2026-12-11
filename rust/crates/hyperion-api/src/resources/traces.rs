@@ -272,7 +272,8 @@ async fn case_from_trace(
     let spec = CaseSpec {
         key: key.clone(),
         description: None,
-        input: CaseInput::Text(trace.input.clone().unwrap_or_default()),
+        input: Some(CaseInput::Text(trace.input.clone().unwrap_or_default())),
+        simulate: None,
         vars: Default::default(),
         expected: trace.output.clone(),
         context: Vec::new(),

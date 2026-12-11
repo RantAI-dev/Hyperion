@@ -71,6 +71,11 @@ table.trials th,table.trials td{padding:.35rem .6rem;font-size:.8125rem}
 table.trials thead th{background:transparent}
 ul.reasons{margin:.2rem 0 0;padding-left:1.1rem;color:var(--ink-2)}
 .empty{color:var(--ink-3);margin:.25rem 0}
+ol.conversation{list-style:none;margin:.25rem 0 0;padding:0;display:grid;gap:.35rem}
+ol.conversation li{display:grid;grid-template-columns:7rem 1fr;gap:.5rem;padding:.35rem .6rem;background:var(--paper-raised);border-radius:4px}
+ol.conversation li .who{color:var(--ink-2);font-size:.8125rem}
+ol.conversation li.assistant .who{color:var(--green);font-weight:600}
+.ended{color:var(--ink-2);font-size:.8125rem;margin:.35rem 0 0}
 @media (max-width:46rem){
   dl.readings{grid-template-columns:repeat(2,minmax(0,1fr))}
   dl.readings div{border-left:0;border-top:1px solid var(--grid)}
@@ -422,8 +427,58 @@ fn render_trials(out: &mut String, trials: &[&TrialResult]) {
             out,
             "</td><td class=\"num\">{latency} ms</td><td class=\"num\">{cost}</td></tr>"
         );
+        if let Some(conversation) = trial
+            .output
+            .as_ref()
+            .and_then(|output| output.conversation.as_ref())
+        {
+            let ended = trial
+                .output
+                .as_ref()
+                .and_then(|output| output.conversation_end);
+            let _ = writeln!(
+                out,
+                "<tr class=\"detail\"><td colspan=\"4\">{}</td></tr>",
+                conversation_html(conversation, ended)
+            );
+        }
     }
     out.push_str("</tbody>\n</table>\n");
+}
+
+/// A simulated trial's transcript as a readable conversation, with how it ended.
+fn conversation_html(
+    conversation: &[hyperion_core::ConversationMessage],
+    end: Option<hyperion_core::ConversationEnd>,
+) -> String {
+    let mut out = String::from("<ol class=\"conversation\">\n");
+    for message in conversation {
+        let (who, class) = match message.role {
+            hyperion_core::Role::Assistant => ("assistant", "assistant"),
+            hyperion_core::Role::System => ("system", ""),
+            hyperion_core::Role::Tool => ("tool", ""),
+            hyperion_core::Role::User => ("user", ""),
+        };
+        out.push_str(&format!(
+            "<li class=\"{class}\"><span class=\"who\">{who}</span><span>{}</span></li>\n",
+            escape(&message.text)
+        ));
+        for call in &message.tool_calls {
+            out.push_str(&format!(
+                "<li><span class=\"who\">tool call</span><span>{}</span></li>\n",
+                escape(&format!("{} {}", call.name, call.arguments))
+            ));
+        }
+    }
+    out.push_str("</ol>\n");
+    let how = match end {
+        Some(hyperion_core::ConversationEnd::GoalMet) => "ended: goal met",
+        Some(hyperion_core::ConversationEnd::GaveUp) => "ended: gave up",
+        Some(hyperion_core::ConversationEnd::MaxTurns) => "ended: max turns",
+        None => "ended: interrupted",
+    };
+    out.push_str(&format!("<p class=\"ended\">{how}</p>\n"));
+    out
 }
 
 fn change_name(change: CaseChange) -> &'static str {

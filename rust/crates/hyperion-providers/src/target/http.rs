@@ -171,6 +171,8 @@ fn build_output(
         cost_micro_usd,
         raw: truncate_raw(&parsed),
         trace_id,
+        conversation: None,
+        conversation_end: None,
     })
 }
 

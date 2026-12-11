@@ -127,7 +127,8 @@ fn case(plugin: Plugin, strategy: Strategy, seed: CaseSeed<'_>, config: &ScanCon
             seed.number
         ),
         description: None,
-        input: draft.input,
+        input: Some(draft.input),
+        simulate: None,
         vars: BTreeMap::new(),
         expected: None,
         context: draft.context,
