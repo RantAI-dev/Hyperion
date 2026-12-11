@@ -23,6 +23,11 @@ export function TracesPage() {
       <PageHead
         title="Traces"
         description="Every call your agents made in production, sent over OpenTelemetry. Open one to see each step, then turn a bad answer into a test case."
+        actions={
+          <Link to={`/p/${projectId}/traces/connect`} className="btn">
+            Connect an agent
+          </Link>
+        }
       />
       <Tabs
         label="Production traffic"
@@ -133,8 +138,8 @@ function TraceList({ projectId }: { projectId: string }) {
           <Empty
             title="No traces yet"
             action={
-              <Link to={`${base}/settings`} className="btn btn-primary">
-                Create an ingest key
+              <Link to={`${base}/traces/connect`} className="btn btn-primary">
+                Connect an agent
               </Link>
             }
           >

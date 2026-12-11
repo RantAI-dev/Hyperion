@@ -16,6 +16,8 @@ mod time;
 mod simulate_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_templates;
 
 pub use error::EvalError;
 pub use observer::{NoopObserver, RunObserver};

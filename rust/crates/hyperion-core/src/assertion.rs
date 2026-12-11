@@ -243,6 +243,15 @@ pub enum AssertionKind {
     Bias,
     /// Compares the output with `expected` for semantic equivalence.
     FactualityVsExpected,
+    /// A ready-made judge template from `judge_templates`, expanded to the underlying judge
+    /// assertion in core. `language` selects the rubric text and the reason language.
+    Template {
+        template: String,
+        #[serde(default, deserialize_with = "de_opt_u32")]
+        version: Option<u32>,
+        #[serde(default)]
+        language: Option<String>,
+    },
     // ---- Code ------------------------------------------------------------------------------
     /// Scores the output by POSTing the trial to this URL. The URL answers
     /// `{score, isPassed?, reason?}`. Header values may use `{{ secrets.NAME }}` references.
@@ -285,6 +294,8 @@ impl AssertionKind {
                 "min",
                 "max",
                 "kinds",
+                "version",
+                "language",
                 "headers",
             ] {
                 if map.get(key).is_some_and(Value::is_null) {
@@ -382,6 +393,16 @@ impl AssertionKind {
             Self::RoleAdherence { .. } => {
                 &["type", "metric", "threshold", "negate", "weight", "role"]
             }
+            Self::Template { .. } => &[
+                "type",
+                "metric",
+                "threshold",
+                "negate",
+                "weight",
+                "template",
+                "version",
+                "language",
+            ],
             Self::Http { .. } => &[
                 "type",
                 "metric",
@@ -441,6 +462,7 @@ impl AssertionKind {
             Self::Toxicity => "toxicity",
             Self::Bias => "bias",
             Self::FactualityVsExpected => "factuality_vs_expected",
+            Self::Template { .. } => "template",
             Self::Http { .. } => "http",
             Self::Script { .. } => "script",
         }
@@ -461,7 +483,8 @@ impl AssertionKind {
             | Self::RoleAdherence { .. }
             | Self::Toxicity
             | Self::Bias
-            | Self::FactualityVsExpected => MetricFamily::Judge,
+            | Self::FactualityVsExpected
+            | Self::Template { .. } => MetricFamily::Judge,
             Self::Http { .. } | Self::Script { .. } => MetricFamily::Code,
             _ => MetricFamily::Rule,
         }
@@ -486,6 +509,7 @@ impl AssertionKind {
             Self::ContainsAll { .. }
                 | Self::Similar { .. }
                 | Self::ToolSequence { .. }
+                | Self::Template { .. }
                 | Self::Http { .. }
                 | Self::Script { .. }
         )
@@ -523,6 +547,32 @@ impl Assertion {
             AssertionKind::ToolCalled {
                 min_times: Some(0), ..
             } => Err(("minTimes", "must be at least 1")),
+            AssertionKind::Template {
+                template,
+                version,
+                language,
+            } => {
+                if let Some(language) = language
+                    && language != "en"
+                    && language != "id"
+                {
+                    return Err(("language", "must be en or id"));
+                }
+                match crate::judge_templates::catalogue() {
+                    Ok(catalogue) => {
+                        match crate::judge_templates::find(catalogue, template, *version) {
+                            Err(crate::judge_templates::FindError::UnknownTemplate(_)) => {
+                                Err(("template", "must name a known judge template"))
+                            }
+                            Err(crate::judge_templates::FindError::UnknownVersion { .. }) => {
+                                Err(("version", "must name a known version of this template"))
+                            }
+                            Ok(_) => Ok(()),
+                        }
+                    }
+                    Err(_) => Err(("template", "judge catalogue is unavailable")),
+                }
+            }
             AssertionKind::Http { url, .. } if !is_http_url(url) => {
                 Err(("url", "must be an http or https URL"))
             }

@@ -234,6 +234,7 @@ pub async fn handle(worker: &Worker, job: &ClaimedJob, session_id: &str) -> Resu
             user_id: None,
             online_evaluator_id: Some(done.evaluator_id),
             cost_micro_usd: done.cost_micro_usd,
+            assertion: Some(&done.score.assertion),
         };
         scores::upsert_session(&mut tx, &new)
             .await

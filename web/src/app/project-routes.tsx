@@ -3,6 +3,7 @@ import { type AnyRoute, createRoute, lazyRouteComponent } from "@tanstack/react-
 // Each feature is its own chunk, loaded the first time one of its pages opens. Features export
 // their pages from index.ts, so these imports are the only coupling between router and feature.
 const agents = () => import("../features/agents");
+const connect = () => import("../features/connect");
 const guard = () => import("../features/guard");
 const library = () => import("../features/library");
 const monitors = () => import("../features/monitors");
@@ -43,6 +44,7 @@ export function projectRoutes(parent: AnyRoute) {
     route("/suites/import", suites, "ImportSuitePage"),
     route("/suites/$suiteId", suites, "SuitePage"),
     route("/traces", traces, "TracesPage"),
+    route("/traces/connect", connect, "ConnectPage"),
     route("/traces/$traceId", traces, "TracePage"),
     route("/sessions/$sessionId", traces, "SessionPage"),
     route("/guard", guard, "GuardPage"),

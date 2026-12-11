@@ -131,6 +131,9 @@ pub struct ScoreView {
     pub judge_id: Option<Uuid>,
     /// `null` when the judge's model has no price row; 0 for a rule or a human verdict.
     pub cost_micro_usd: Option<i64>,
+    /// The assertion the score came from, with the resolved template version when it came from
+    /// one. Scores written before migration 0018 have no snapshot, so this is `null` there.
+    pub assertion: serde_json::Value,
     #[serde(serialize_with = "hyperion_db::time::serialize")]
     pub created_at: DateTime<Utc>,
 }
@@ -147,6 +150,7 @@ impl From<hyperion_db::models::run::ScoreRecord> for ScoreView {
             session_id: score.session_id,
             judge_id: score.judge_id,
             cost_micro_usd: score.cost_micro_usd,
+            assertion: score.assertion.unwrap_or(serde_json::Value::Null),
             created_at: score.created_at,
         }
     }

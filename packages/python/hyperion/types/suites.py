@@ -53,6 +53,8 @@ class GateSpec(TypedDict, total=False):
     maxCostMicroUsd: int | None
     maxLatencyP95Ms: int | None
     minMetrics: dict[str, float]
+    # Pass even when the comparison lists template changes (off by default).
+    allowTemplateChanges: bool
 
 
 class Suite(TypedDict):

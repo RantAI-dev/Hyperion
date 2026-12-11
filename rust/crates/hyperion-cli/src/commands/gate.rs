@@ -120,5 +120,6 @@ fn code_name(code: GateReasonCode) -> &'static str {
         GateReasonCode::LatencyAboveMaximum => "latency_above_maximum",
         GateReasonCode::MetricBelowMinimum => "metric_below_minimum",
         GateReasonCode::MetricMissing => "metric_missing",
+        GateReasonCode::TemplateChanged => "template_changed",
     }
 }

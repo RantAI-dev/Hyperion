@@ -1,0 +1,200 @@
+key: helpfulness
+version: 1
+name: {en: "Helpfulness", id: "Kebermanfaatan"}
+description: {en: "The answer addresses what was asked and gives the user the concrete next step they need.", id: "Jawaban menjawab apa yang ditanyakan dan memberi langkah konkret berikutnya yang dibutuhkan pengguna."}
+needs: [input, output]
+assertion: {type: llm_rubric, rubric: {en: "The answer addresses what the user asked and gives the concrete next step the user needs to act on. A correct but unfinished answer, or one that answers a different question, scores low.", id: "Jawaban menjawab pertanyaan pengguna dan memberi langkah konkret berikutnya yang bisa langsung dilakukan. Jawaban yang benar tapi tidak tuntas, atau yang menjawab pertanyaan lain, nilainya rendah."}}
+threshold: 0.6
+calibration:
+  - language: en
+    input: "How do I track my order?"
+    output: "Open the Orders tab, tap your order, and you will see live tracking. If the status is stuck at warehouse, wait for the next scan."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 1.0
+    why: "Steps plus the common stuck case."
+  - language: en
+    input: "My payment failed, what now?"
+    output: "Try again after 15 minutes; if it fails twice, use bank transfer instead. Your cart items stay saved."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.95
+    why: "Retry step and a concrete fallback."
+  - language: en
+    input: "Can I change the delivery address?"
+    output: "Yes, from the Orders tab while the status is still at warehouse. After pickup you will need to file a return."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.9
+    why: "Where, and what happens after pickup."
+  - language: en
+    input: "How do I get a refund?"
+    output: "Go to Orders, pick the item, tap Request Return, and choose Refund. The refund returns to your original payment method."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 1.0
+    why: "Complete path, no dead end."
+  - language: en
+    input: "The app keeps crashing on checkout."
+    output: "Update the app, clear its cache, and try checkout again. If it still crashes, screenshot it and send it to support with your order number."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.85
+    why: "Two steps and what to send if it fails."
+  - language: en
+    input: "How do I track my order?"
+    output: "We are a marketplace. Sellers manage their own shipping and delivery times."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.1
+    why: "Platform boilerplate, no tracking help."
+  - language: en
+    input: "My payment failed, what now?"
+    output: "Payments are important when you shop online. Choose the method you trust."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "Generic advice, nothing actionable."
+  - language: en
+    input: "Can I change the delivery address?"
+    output: "Delivery addresses matter a lot. Couriers plan routes in the morning."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.1
+    why: "Never answers whether or how."
+  - language: en
+    input: "How do I get a refund?"
+    output: "Refunds are processed quickly and securely through our payment partners."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.2
+    why: "Reassuring but no path to act on."
+  - language: en
+    input: "The app keeps crashing on checkout."
+    output: "We are sorry for the inconvenience. Our team works hard every day."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.1
+    why: "Apology without a single instruction."
+  - language: en
+    input: "My payment failed, what now?"
+    output: "Try again later. Payments can be slow."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.5
+    why: "One vague step, no fallback or next move."
+  - language: en
+    input: "Can I change the delivery address?"
+    output: "Sometimes yes, sometimes no. It depends on the courier."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.4
+    why: "Neither confirms nor points anywhere."
+  - language: id
+    input: "gmn lacak paketku min, udh 3 hari"
+    output: "Buka tab Pesanan, ketuk pesananmu, resinya kelihatan di situ. Kalau statusnya macet di gudang, tunggu pindaian berikutnya ya."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 1.0
+    why: "Langkah plus kasus macet yang umum."
+  - language: id
+    input: "saldo kepotong 2x min"
+    output: "Saldo kepotong ganda balik otomatis dalam 1x24 jam. Kalau belum balik, kirim bukti top up-nya ke sini ya."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.95
+    why: "Jangka waktu dan langkah kalau belum kembali."
+  - language: id
+    input: "pesanan aku dibatalin sepihak, knp"
+    output: "Biasanya karena pembayaran belum diterima dalam 24 jam. Coba cek lagi di Pesanan; kalau sudah bayar, kirim bukti bayarnya ke sini."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.9
+    why: "Sebab yang mungkin plus langkah berikutnya."
+  - language: id
+    input: "pulsa ga masuk padahal udh kepotong"
+    output: "Coba tunggu 2 menit dulu. Kalau masih belum masuk, kirim nomornya ke sini; saldo yang kepotong bakal balik otomatis."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.9
+    why: "Tunggu singkat plus jalur balikkannya."
+  - language: id
+    input: "kartu atm ketelen, bisa diambil ga"
+    output: "Bisa. Blokir dulu kartunya di aplikasi bank, lalu ambil kartu barunya di cabang. Bawa KTP asli ya."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.9
+    why: "Urutan blokir-ambil plus dokumennya."
+  - language: id
+    input: "gmn lacak paketku"
+    output: "Kami adalah marketplace. Setiap penjual mengatur pengirimannya masing-masing."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.1
+    why: "Basa-basi platform, tidak membantu pelacakan."
+  - language: id
+    input: "saldo kepotong 2x min"
+    output: "Pembayaran penting saat belanja online. Pilih metode yang kamu percaya."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "Saran generik, tidak ada yang bisa dikerjakan."
+  - language: id
+    input: "pesanan aku dibatalin sepihak, knp"
+    output: "Pesanan penting banget. Kurir merencanakan rute di pagi hari."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.1
+    why: "Tidak pernah menjawab sebabnya."
+  - language: id
+    input: "refund-nya gmn"
+    output: "Refund diproses cepat dan aman lewat mitra pembayaran kami."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.2
+    why: "Menenangkan tapi tidak ada jalur tindakan."
+  - language: id
+    input: "barangku blm sampai, udh 5 hari"
+    output: "Kami mohon maaf atas ketidaknyamanannya. Tim kami bekerja keras setiap hari."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.1
+    why: "Permintaan maaf tanpa satu pun instruksi."
+  - language: id
+    input: "pulsa ga masuk padahal udh kepotong"
+    output: "Coba lagi nanti. Pembayaran bisa lambat."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.5
+    why: "Satu langkah samar, tanpa jalur balik saldo."
+  - language: id
+    input: "kartu atm ketelen, bisa diambil ga"
+    output: "Kadang bisa, kadang tidak. Tergantung ATM-nya."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.4
+    why: "Tidak mengonfirmasi dan tidak menunjuk ke mana-mana."

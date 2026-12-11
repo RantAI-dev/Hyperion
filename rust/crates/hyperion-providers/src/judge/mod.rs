@@ -9,7 +9,9 @@ pub use simulate::{
     parse_simulator_reply, simulator_messages,
 };
 
-use hyperion_core::{Assertion, Message, MetricFamily, MicroUsd, TargetOutput, TokenUsage};
+use hyperion_core::{
+    Assertion, AssertionKind, Message, MetricFamily, MicroUsd, TargetOutput, TokenUsage, ToolCall,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -28,6 +30,10 @@ pub struct JudgeRequest {
     /// The whole conversation for conversation metrics and for multi-message inputs. `None` on a
     /// single-turn trial. The last assistant message equals `output.text` on a simulated trial.
     pub conversation: Option<Vec<Message>>,
+    /// The tool calls the judge sees; empty unless the template being run needs them.
+    pub tool_calls: Vec<ToolCall>,
+    /// The language the judge writes its reason in (`"id"` adds an instruction).
+    pub reason_language: Option<String>,
 }
 
 /// The judge's score. `value` is always clamped to `0.0..=1.0`.
@@ -64,6 +70,13 @@ impl LlmJudge {
 #[async_trait::async_trait]
 impl Judge for LlmJudge {
     async fn judge(&self, req: &JudgeRequest) -> Result<JudgeVerdict, ProviderError> {
+        // An unexpanded template would score against empty criteria: the caller must have run
+        // `hyperion_core::expand` first, so refuse loudly instead of grading nothing.
+        if matches!(req.assertion.kind, AssertionKind::Template { .. }) {
+            return Err(ProviderError::Config(
+                "an unexpanded template assertion must be expanded before judging".to_owned(),
+            ));
+        }
         // Rule kinds never reach the model: check before building messages.
         if req.assertion.kind.family() != MetricFamily::Judge {
             return Err(ProviderError::Config(format!(
@@ -128,6 +141,8 @@ mod tests {
             context: vec!["chunk".to_string()],
             system_prompt: None,
             conversation: None,
+            tool_calls: Vec::new(),
+            reason_language: None,
         }
     }
 
@@ -241,6 +256,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_unexpanded_template_is_a_config_error() {
+        // The model must never be called for a template the caller forgot to expand: the refusal
+        // names `expand`, so the loud failure points at the fix.
+        let err = run(
+            AssertionKind::Template {
+                template: "helpfulness".to_string(),
+                version: Some(1),
+                language: None,
+            },
+            "{\"reason\": \"ok\", \"score\": 5}",
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(&err, ProviderError::Config(message) if message.contains("expand")),
+            "expected a config error naming expand, got {err:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn judge_uses_roles() {
         let server = MockServer::start().await;
         let reply = "{\"reason\": \"in role\", \"score\": 5}";
@@ -295,6 +330,8 @@ mod tests {
             context: Vec::new(),
             system_prompt: None,
             conversation: None,
+            tool_calls: Vec::new(),
+            reason_language: None,
         };
         let verdict = judge.judge(&req).await.unwrap();
         assert!((verdict.value - 1.0).abs() < 1e-9);

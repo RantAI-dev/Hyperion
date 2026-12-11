@@ -518,6 +518,7 @@ impl TestApp {
             // renderer escapes trial text even when it contains markup.
             reason: (!is_passed).then(|| output_text.to_owned()),
             cost_micro_usd: Some(hyperion_core::MicroUsd(0)),
+            assertion: serde_json::Value::Null,
         };
         let mut tx = self.db.db.tenant(org_id).await.unwrap();
         let trial = hyperion_db::repo::trials::insert(
@@ -532,6 +533,69 @@ impl TestApp {
                 is_passed,
                 error: None,
                 latency_ms: Some(latency_ms),
+                cost_micro_usd: Some(10),
+                judge_cost_micro_usd: Some(0),
+                trace_id: None,
+                judge_id: None,
+                scores: std::slice::from_ref(&score),
+            },
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        trial.id.to_string()
+    }
+
+    /// Stores one trial of a run whose score came from a judge template assertion, with the
+    /// assertion snapshot the worker records so the template version survives the round trip.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one argument per trial field a test wants to set"
+    )]
+    pub async fn add_template_trial(
+        &self,
+        org_id: &str,
+        project_id: &str,
+        run_id: &str,
+        case_key: &str,
+        index: u32,
+        is_passed: bool,
+        metric: &str,
+        template: &str,
+        version: u32,
+    ) -> String {
+        let org_id = uuid::Uuid::parse_str(org_id).unwrap();
+        let project_id = uuid::Uuid::parse_str(project_id).unwrap();
+        let run_id = uuid::Uuid::parse_str(run_id).unwrap();
+        let output = hyperion_core::TargetOutput {
+            text: "answer".to_owned(),
+            latency_ms: 3,
+            ..hyperion_core::TargetOutput::default()
+        };
+        let score = hyperion_core::Score {
+            metric: metric.to_owned(),
+            value: if is_passed { 1.0 } else { 0.0 },
+            is_passed,
+            source: hyperion_core::ScoreSource::Judge,
+            reason: None,
+            cost_micro_usd: Some(hyperion_core::MicroUsd(0)),
+            assertion: serde_json::json!({
+                "type": "template", "template": template, "version": version, "language": "en",
+            }),
+        };
+        let mut tx = self.db.db.tenant(org_id).await.unwrap();
+        let trial = hyperion_db::repo::trials::insert(
+            &mut tx,
+            hyperion_db::repo::trials::NewTrial {
+                org_id,
+                project_id,
+                run_id,
+                case_key,
+                index,
+                output: Some(&output),
+                is_passed,
+                error: None,
+                latency_ms: Some(3),
                 cost_micro_usd: Some(10),
                 judge_cost_micro_usd: Some(0),
                 trace_id: None,
@@ -593,6 +657,7 @@ pub fn summary(pass_rate: f64, cases: u32, trials: u32) -> hyperion_core::RunSum
         latency_p50_ms: 10,
         latency_p95_ms: 10,
         metric_means: Vec::new(),
+        template_versions: Vec::new(),
     }
 }
 

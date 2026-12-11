@@ -44,6 +44,10 @@ pub fn routes() -> Router<AppState> {
             "/v1/projects/{projectId}/judges/{judgeId}/calibrate",
             post(calibrate),
         )
+        .route(
+            "/v1/projects/{projectId}/judges/{judgeId}/templates",
+            post(install_template),
+        )
 }
 
 #[derive(Debug, Deserialize)]
@@ -102,6 +106,8 @@ struct CalibrationPatch {
     expected: Option<String>,
     #[serde(default)]
     human_value: Option<f64>,
+    #[serde(default)]
+    tool_calls: Option<Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -281,13 +287,12 @@ async fn create_calibration(
     check.name("/input", &request.input, 20_000);
     check.name("/output", &request.output, 20_000);
     check_fraction(&mut check, "/humanValue", request.human_value);
+    check_calibration_assertion(
+        &mut check,
+        &request.assertion,
+        state.config().allow_private_networks,
+    );
     check.finish()?;
-    if !request.assertion.is_object() {
-        return Err(AppError::field(
-            "/assertion",
-            "An assertion is a JSON object.",
-        ));
-    }
     {
         let mut check = Validation::new();
         if let Ok(assertion) =
@@ -300,6 +305,7 @@ async fn create_calibration(
 
     let mut tx = state.db().tenant(access.org_id).await?;
     let judge = resolve(&mut tx, &access, path.judge_id).await?;
+    let tool_calls = Value::Array(Vec::new());
     let item = judges::create_calibration_item(
         &mut tx,
         &judges::NewCalibrationItem {
@@ -311,6 +317,7 @@ async fn create_calibration(
             context: &context,
             expected: request.expected.as_deref(),
             human_value: request.human_value,
+            tool_calls: &tool_calls,
         },
     )
     .await?;
@@ -331,6 +338,7 @@ async fn patch_calibration(
         .await?
         .filter(|item| item.judge_id == judge.id)
         .ok_or_else(AppError::not_found)?;
+    let assertion_patched = request.assertion.is_some();
     let assertion = request.assertion.unwrap_or(item.assertion);
     let input = request.input.unwrap_or(item.input).trim().to_owned();
     let output = request.output.unwrap_or(item.output).trim().to_owned();
@@ -340,6 +348,10 @@ async fn patch_calibration(
     };
     let expected = request.expected.or(item.expected);
     let human_value = request.human_value.unwrap_or(item.human_value);
+    let tool_calls = match &request.tool_calls {
+        Some(value) => tool_calls_value(value.clone())?,
+        None => item.tool_calls.clone(),
+    };
     let mut check = Validation::new();
     check.name("/input", &input, 20_000);
     check.name("/output", &output, 20_000);
@@ -347,13 +359,19 @@ async fn patch_calibration(
     if let Ok(parsed) = serde_json::from_value::<hyperion_core::Assertion>(assertion.clone()) {
         common::check_single_turn_assertion(&mut check, "/assertion", &parsed);
     }
-    check.finish()?;
-    if !assertion.is_object() {
-        return Err(AppError::field(
+    if item.template_key.is_some() && assertion_patched {
+        check.push(
             "/assertion",
-            "An assertion is a JSON object.",
-        ));
+            "The item came from a judge template; its assertion cannot be changed.",
+        );
+    } else if assertion_patched {
+        check_calibration_assertion(
+            &mut check,
+            &assertion,
+            state.config().allow_private_networks,
+        );
     }
+    check.finish()?;
     let updated = judges::update_calibration_item(
         &mut tx,
         access.org_id,
@@ -365,6 +383,7 @@ async fn patch_calibration(
             context: &context,
             expected: expected.as_deref(),
             human_value,
+            tool_calls: &tool_calls,
         },
     )
     .await?;
@@ -389,6 +408,111 @@ async fn delete_calibration(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct InstallTemplateRequest {
+    template: String,
+    #[serde(default)]
+    version: Option<u32>,
+    #[serde(default)]
+    languages: Option<Vec<String>>,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InstallTemplateResponse {
+    job_id: Uuid,
+    added: u64,
+}
+
+/// Copies a judge template's calibration examples into this judge's calibration items, then
+/// enqueues calibration. Installing the same template, version and language again adds nothing
+/// but still enqueues.
+async fn install_template(
+    State(state): State<AppState>,
+    access: ProjectAccess,
+    PathParams(path): PathParams<JudgePath>,
+    JsonBody(request): JsonBody<InstallTemplateRequest>,
+) -> ApiResult<(StatusCode, Json<InstallTemplateResponse>)> {
+    access.require(Need::Write)?;
+    let catalogue = hyperion_core::catalogue().map_err(|_| AppError::internal())?;
+    let mut check = Validation::new();
+    let template = match hyperion_core::find(catalogue, &request.template, request.version) {
+        Ok(template) => Some(template),
+        Err(hyperion_core::FindError::UnknownTemplate(_)) => {
+            check.push("/template", "Must name a known judge template.");
+            None
+        }
+        Err(hyperion_core::FindError::UnknownVersion { .. }) => {
+            check.push("/version", "Must name a known version of this template.");
+            None
+        }
+    };
+    let languages = request
+        .languages
+        .unwrap_or_else(|| vec!["en".to_owned(), "id".to_owned()]);
+    if languages.is_empty() {
+        check.push("/languages", "Use at least one language.");
+    }
+    for (index, language) in languages.iter().enumerate() {
+        check.one_of(&format!("/languages/{index}"), language, &["en", "id"]);
+    }
+    check.sort_by_field();
+    check.finish()?;
+    let Some(template) = template else {
+        return Err(AppError::internal());
+    };
+
+    let mut tx = state.db().tenant(access.org_id).await?;
+    let judge = resolve(&mut tx, &access, path.judge_id).await?;
+    let mut added = 0;
+    for language in &languages {
+        for (ordinal, example) in template
+            .calibration
+            .iter()
+            .filter(|example| &example.language == language)
+            .enumerate()
+        {
+            let assertion = serde_json::json!({
+                "type": "template",
+                "template": template.key,
+                "version": template.version,
+                "language": language,
+            });
+            let context = serde_json::to_value(&example.context).unwrap_or_default();
+            let tool_calls = serde_json::to_value(&example.tool_calls).unwrap_or_default();
+            let inserted = judges::create_template_calibration_item(
+                &mut tx,
+                &judges::NewTemplateCalibrationItem {
+                    org_id: access.org_id,
+                    judge_id: judge.id,
+                    assertion: &assertion,
+                    input: &example.input,
+                    output: &example.output,
+                    context: &context,
+                    expected: example.expected.as_deref(),
+                    human_value: example.human,
+                    tool_calls: &tool_calls,
+                    template_key: &template.key,
+                    template_version: i32::try_from(template.version).unwrap_or(i32::MAX),
+                    language,
+                    ordinal: i32::try_from(ordinal).unwrap_or(i32::MAX),
+                },
+            )
+            .await?;
+            if inserted.is_some() {
+                added += 1;
+            }
+        }
+    }
+    let job_id = enqueue_calibration(&mut tx, access.org_id, access.project_id, judge.id).await?;
+    tx.commit().await?;
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(InstallTemplateResponse { job_id, added }),
+    ))
+}
+
 async fn calibrate(
     State(state): State<AppState>,
     access: ProjectAccess,
@@ -397,21 +521,58 @@ async fn calibrate(
     access.require(Need::Write)?;
     let mut tx = state.db().tenant(access.org_id).await?;
     let judge = resolve(&mut tx, &access, path.judge_id).await?;
-    let dedupe = format!("judge_calibrate:{}", judge.id);
+    let job_id = enqueue_calibration(&mut tx, access.org_id, access.project_id, judge.id).await?;
+    tx.commit().await?;
+    Ok((StatusCode::ACCEPTED, Json(CalibrateResponse { job_id })))
+}
+
+/// Queues the `judge_calibrate` job for one judge, in one place so every caller gets the same
+/// behaviour. When a calibrate job for this judge is already running, the shared dedupe key
+/// returns the running job — and the newly added items are never scored, because a running
+/// calibrate resolved its items before they existed. So one follow-up job is queued under its own
+/// dedupe key and returned: it scores everything, and at most one follow-up is ever queued. When
+/// the active job is only queued, it will already see the new items, so it is returned instead.
+///
+/// # Errors
+/// A database failure.
+async fn enqueue_calibration(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    project_id: Uuid,
+    judge_id: Uuid,
+) -> ApiResult<Uuid> {
+    let dedupe = format!("judge_calibrate:{judge_id}");
     let job_id = jobs::enqueue(
-        &mut tx,
+        conn,
         &jobs::NewJob {
-            org_id: access.org_id,
-            project_id: Some(access.project_id),
+            org_id,
+            project_id: Some(project_id),
             kind: "judge_calibrate",
-            payload: &serde_json::json!({"judgeId": judge.id}),
+            payload: &serde_json::json!({"judgeId": judge_id}),
             dedupe_key: Some(&dedupe),
             run_after: None,
         },
     )
     .await?;
-    tx.commit().await?;
-    Ok((StatusCode::ACCEPTED, Json(CalibrateResponse { job_id })))
+    let running = jobs::get(conn, org_id, job_id)
+        .await?
+        .is_some_and(|job| job.status == "running");
+    if !running {
+        return Ok(job_id);
+    }
+    let follow_up = format!("judge_calibrate:{judge_id}:next");
+    Ok(jobs::enqueue(
+        conn,
+        &jobs::NewJob {
+            org_id,
+            project_id: Some(project_id),
+            kind: "judge_calibrate",
+            payload: &serde_json::json!({"judgeId": judge_id}),
+            dedupe_key: Some(&follow_up),
+            run_after: None,
+        },
+    )
+    .await?)
 }
 
 /// The judge a session may change: its project must be the one in the URL.
@@ -557,5 +718,29 @@ fn context_value(context: Option<Value>) -> ApiResult<Value> {
             Ok(Value::Array(values))
         }
         _ => Err(AppError::field("/context", "Context is a list of strings.")),
+    }
+}
+
+/// A stored assertion is checked exactly like one a suite save runs, so a bad template reference
+/// or a script scorer never reaches the calibrate job. Field errors land on `/assertion/…`.
+fn check_calibration_assertion(check: &mut Validation, value: &Value, allow_private: bool) {
+    match serde_json::from_value::<hyperion_core::Assertion>(value.clone()) {
+        Ok(assertion) => common::check_assertions_for_server(
+            check,
+            "/assertion",
+            std::slice::from_ref(&assertion),
+            allow_private,
+        ),
+        Err(_) => check.push("/assertion", "Use a hyperion assertion object."),
+    }
+}
+
+/// Tool calls on an item are a list, like the
+/// [`TargetOutput.tool_calls`](hyperion_core::TargetOutput) a run stores.
+fn tool_calls_value(value: Value) -> ApiResult<Value> {
+    if value.is_array() {
+        Ok(value)
+    } else {
+        Err(AppError::field("/toolCalls", "Tool calls are a list."))
     }
 }

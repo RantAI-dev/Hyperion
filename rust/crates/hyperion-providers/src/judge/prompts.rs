@@ -21,6 +21,9 @@ pub fn build_messages(kind: &str, req: &JudgeRequest) -> Vec<Message> {
     let mut system = system_prompt(kind);
     system.push('\n');
     system.push_str(UNTRUSTED_NOTE);
+    if req.reason_language.as_deref() == Some("id") {
+        system.push_str("\nWrite the reason in Indonesian (Bahasa Indonesia).");
+    }
     if let Some(custom) = &req.system_prompt {
         let trimmed = custom.trim();
         if !trimmed.is_empty() {
@@ -86,8 +89,9 @@ fn user_prompt(kind: &str, req: &JudgeRequest) -> String {
         .join("\n");
     let criteria = criteria_for(req);
     let expected = req.expected.clone().unwrap_or_default();
+    let tool_calls = tool_calls_block(req);
     let mut prompt = format!(
-        "<input>{}</input>\n<output>{}</output>\n<context>{}</context>\n<expected>{}</expected>\n<criteria>{}</criteria>\n\n",
+        "<input>{}</input>\n<output>{}</output>\n{tool_calls}<context>{}</context>\n<expected>{}</expected>\n<criteria>{}</criteria>\n\n",
         escape(&req.input),
         escape(&req.output.text),
         context_block,
@@ -111,6 +115,24 @@ fn user_prompt(kind: &str, req: &JudgeRequest) -> String {
     }
     prompt.push_str(&reply_instruction(kind));
     prompt
+}
+
+/// The tool calls the judge sees, when the template being run needs them.
+fn tool_calls_block(req: &JudgeRequest) -> String {
+    if req.tool_calls.is_empty() {
+        return String::new();
+    }
+    let calls = req
+        .tool_calls
+        .iter()
+        .map(|call| {
+            let arguments =
+                serde_json::to_string(&call.arguments).unwrap_or_else(|_| "{}".to_owned());
+            format!("{}({})", escape(&call.name), escape(&arguments))
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!("<tool_calls>\n{calls}\n</tool_calls>\n")
 }
 
 /// Escapes tag-like sequences, so interpolated data stays inside its block.
@@ -192,6 +214,8 @@ mod tests {
             context: vec!["chunk".to_string()],
             system_prompt: None,
             conversation: None,
+            tool_calls: Vec::new(),
+            reason_language: None,
         }
     }
 
@@ -230,6 +254,50 @@ mod tests {
             "{}",
             messages[1].content
         );
+    }
+
+    #[test]
+    fn tool_calls_appear_when_a_template_needs_them() {
+        use hyperion_core::ToolCall;
+        let request = JudgeRequest {
+            tool_calls: vec![ToolCall {
+                name: "get_order_status".to_owned(),
+                arguments: serde_json::json!({"orderId": "ORD-1"}),
+            }],
+            ..req("done")
+        };
+        let messages = build_messages("llm_rubric", &request);
+        let user = &messages[1].content;
+        assert!(
+            user.contains("<tool_calls>\n"),
+            "tool calls block missing: {user}"
+        );
+        assert!(
+            user.contains("get_order_status({\"orderId\":\"ORD-1\"})"),
+            "wrong tool call render: {user}"
+        );
+    }
+
+    #[test]
+    fn no_tool_calls_block_when_none() {
+        let messages = build_messages("llm_rubric", &req("done"));
+        assert!(!messages[1].content.contains("<tool_calls>"));
+    }
+
+    #[test]
+    fn indonesian_reason_language_adds_an_instruction() {
+        let request = JudgeRequest {
+            reason_language: Some("id".to_owned()),
+            ..req("done")
+        };
+        let messages = build_messages("llm_rubric", &request);
+        assert!(
+            messages[0].content.contains("Indonesian"),
+            "{}",
+            messages[0].content
+        );
+        let english = build_messages("llm_rubric", &req("done"));
+        assert!(!english[0].content.contains("Bahasa Indonesia"));
     }
 
     #[test]

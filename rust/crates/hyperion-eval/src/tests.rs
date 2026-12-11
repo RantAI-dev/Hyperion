@@ -29,12 +29,12 @@ use crate::plan::{RunPlan, estimate};
 use crate::report::finish;
 use crate::runner::{Runner, trial_cost};
 
-const TARGET_MODEL: &str = "gpt-4o-mini";
-const JUDGE_MODEL: &str = "gpt-4o";
+pub(crate) const TARGET_MODEL: &str = "gpt-4o-mini";
+pub(crate) const JUDGE_MODEL: &str = "gpt-4o";
 
 // ---- fixtures -----------------------------------------------------------------------------------
 
-fn case(key: &str, input: &str, assert: Vec<Assertion>) -> CaseSpec {
+pub(crate) fn case(key: &str, input: &str, assert: Vec<Assertion>) -> CaseSpec {
     CaseSpec {
         key: key.to_owned(),
         description: None,
@@ -107,7 +107,7 @@ fn client() -> reqwest::Client {
     build_client(&EgressPolicy::default()).unwrap()
 }
 
-fn openai_target(uri: &str) -> Arc<dyn Target> {
+pub(crate) fn openai_target(uri: &str) -> Arc<dyn Target> {
     let config = TargetConfig::Openai(OpenAiConfig {
         base_url: format!("{uri}/v1"),
         model: TARGET_MODEL.to_owned(),
@@ -154,7 +154,7 @@ fn http_target(uri: &str) -> Arc<dyn Target> {
     .unwrap()
 }
 
-fn llm_judge(uri: &str) -> Arc<dyn Judge> {
+pub(crate) fn llm_judge(uri: &str) -> Arc<dyn Judge> {
     let model = ChatModel::new(
         ChatModelConfig {
             provider: "openai".to_owned(),
@@ -173,7 +173,7 @@ fn llm_judge(uri: &str) -> Arc<dyn Judge> {
     Arc::new(LlmJudge::new(model))
 }
 
-async fn mock_completion(server: &MockServer, model: &str, content: &str, expect: u64) {
+pub(crate) async fn mock_completion(server: &MockServer, model: &str, content: &str, expect: u64) {
     Mock::given(method("POST"))
         .and(path("/v1/chat/completions"))
         .and(body_partial_json(json!({"model": model})))

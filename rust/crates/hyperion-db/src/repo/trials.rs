@@ -78,6 +78,7 @@ pub async fn insert(conn: &mut PgConnection, trial: NewTrial<'_>) -> Result<Tria
                 user_id: None,
                 online_evaluator_id: None,
                 cost_micro_usd: score.cost_micro_usd.map(|cost| cost.0),
+                assertion: Some(&score.assertion),
             },
         )
         .await?;
@@ -143,6 +144,7 @@ pub async fn insert_or_ignore(
                 user_id: None,
                 online_evaluator_id: None,
                 cost_micro_usd: score.cost_micro_usd.map(|cost| cost.0),
+                assertion: Some(&score.assertion),
             },
         )
         .await?;

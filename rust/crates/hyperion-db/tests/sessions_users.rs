@@ -219,6 +219,7 @@ async fn session_score(
         user_id: None,
         online_evaluator_id: Some(evaluator_id),
         cost_micro_usd: Some(0),
+        assertion: None,
     };
     let score = scores::upsert_session(tx, &new).await.unwrap();
     assert_eq!(score.session_id.as_deref(), Some(session_id));
@@ -927,6 +928,7 @@ async fn end_users_aggregate_their_window_and_page_by_the_chosen_sort() {
         user_id: None,
         online_evaluator_id: None,
         cost_micro_usd: Some(0),
+        assertion: None,
     };
     scores::insert(&mut tx, &scored).await.unwrap();
     let session_evaluator = evaluator(&mut tx, org, project, "session", 5).await;

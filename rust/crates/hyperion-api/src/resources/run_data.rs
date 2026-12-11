@@ -106,6 +106,7 @@ fn score_of(score: &ScoreRecord) -> Score {
         },
         reason: score.reason.clone(),
         cost_micro_usd: score.cost_micro_usd.map(hyperion_core::MicroUsd),
+        assertion: score.assertion.clone().unwrap_or(serde_json::Value::Null),
     }
 }
 

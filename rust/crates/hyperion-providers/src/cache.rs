@@ -206,15 +206,17 @@ impl Judge for CachedJudge {
 }
 
 /// Everything the judge prompt reads: the assertion, the input, the output, the expected answer,
-/// the context, an optional system prompt, and the conversation (without it, a different
-/// transcript would reuse a cached verdict). The identity of the judge itself is already in the
-/// key via `cache_identity`.
+/// the context, an optional system prompt, the conversation (without it, a different transcript
+/// would reuse a cached verdict), the tool calls and the language the reason is written in, so
+/// two different criteria over the same output never share an entry. The identity of the judge
+/// itself is already in the key via `cache_identity`.
 fn judge_request_part(req: &JudgeRequest) -> Value {
     serde_json::json!({
         "assertion": req.assertion,
+        "reasonLanguage": req.reason_language,
         "input": req.input,
         "outputText": req.output.text,
-        "toolCalls": req.output.tool_calls,
+        "toolCalls": req.tool_calls,
         "retrievedContext": req.output.retrieved_context,
         "expected": req.expected,
         "context": req.context,
@@ -316,6 +318,82 @@ mod tests {
     use crate::http_client::{EgressPolicy, build_client};
     use serde_json::json;
 
+    fn judge_request() -> crate::judge::JudgeRequest {
+        crate::judge::JudgeRequest {
+            assertion: hyperion_core::Assertion {
+                kind: hyperion_core::AssertionKind::LlmRubric {
+                    value: "good".to_string(),
+                },
+                metric: None,
+                threshold: None,
+                negate: false,
+                weight: None,
+            },
+            input: "hi".to_string(),
+            output: hyperion_core::TargetOutput {
+                text: "hello".to_string(),
+                ..Default::default()
+            },
+            expected: None,
+            context: Vec::new(),
+            system_prompt: None,
+            conversation: None,
+            tool_calls: Vec::new(),
+            reason_language: None,
+        }
+    }
+
+    fn judge_key(request: &crate::judge::JudgeRequest) -> String {
+        cache_key(
+            &serde_json::json!({"kind": "llm_judge"}),
+            &super::judge_request_part(request),
+        )
+    }
+
+    #[test]
+    fn judge_key_differs_assertion_language_context_and_tool_calls() {
+        let base = judge_request();
+        let base_key = judge_key(&base);
+        // Identical requests share a key.
+        assert_eq!(base_key, judge_key(&base.clone()));
+
+        for changed in [
+            {
+                let mut request = base.clone();
+                request.assertion.kind = hyperion_core::AssertionKind::Toxicity;
+                request
+            },
+            {
+                let mut request = base.clone();
+                request.reason_language = Some("id".to_owned());
+                request
+            },
+            {
+                let mut request = base.clone();
+                request.context = vec!["chunk".to_owned()];
+                request
+            },
+            {
+                let mut request = base.clone();
+                request.tool_calls = vec![hyperion_core::ToolCall {
+                    name: "lookup".to_owned(),
+                    arguments: serde_json::json!({}),
+                }];
+                request
+            },
+            {
+                let mut request = base.clone();
+                request.conversation = Some(vec![hyperion_core::Message {
+                    role: hyperion_core::Role::User,
+                    content: "hi".to_owned(),
+                }]);
+                request
+            },
+        ] {
+            assert_ne!(base_key, judge_key(&changed), "a key covered {changed:?}");
+        }
+    }
+
     #[test]
     fn key_is_order_insensitive_for_objects() {
         let a = cache_key(&json!({"b": 1, "a": 2}), &json!({"x": 9}));
@@ -354,6 +432,8 @@ mod tests {
             context: Vec::new(),
             system_prompt: None,
             conversation: None,
+            tool_calls: Vec::new(),
+            reason_language: None,
         };
         let plain = cache_key(&Value::Null, &super::judge_request_part(&base));
         let mut other = base.clone();

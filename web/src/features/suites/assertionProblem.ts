@@ -19,7 +19,33 @@ export function assertionProblem(a: Assertion): string | null {
       return typeof a.name === "string" && a.name.trim() ? null : `${kind.label}: name the tool.`;
     case "max":
       return typeof a.max === "number" && a.max >= 0 ? null : `${kind.label}: enter a limit.`;
+    case "http":
+      return httpProblem(a, kind.label);
     default:
       return null;
   }
+}
+
+const TIMEOUT_MS = { min: 1000, max: 30000 };
+
+function httpProblem(a: Assertion, label: string): string | null {
+  const url = typeof a.url === "string" ? a.url.trim() : "";
+  if (!/^https?:\/\/\S+$/.test(url)) return `${label}: enter an http:// or https:// URL.`;
+  const timeout = a.timeoutMs;
+  if (
+    timeout !== undefined &&
+    !(
+      typeof timeout === "number" &&
+      Number.isInteger(timeout) &&
+      timeout >= TIMEOUT_MS.min &&
+      timeout <= TIMEOUT_MS.max
+    )
+  ) {
+    return `${label}: use a time limit from ${TIMEOUT_MS.min} to ${TIMEOUT_MS.max} ms.`;
+  }
+  const headers = (a.headers ?? {}) as Record<string, unknown>;
+  if (Object.keys(headers).some((name) => !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name))) {
+    return `${label}: a header name has a space or a character headers cannot carry.`;
+  }
+  return null;
 }
