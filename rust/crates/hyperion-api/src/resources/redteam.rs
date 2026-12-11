@@ -440,6 +440,8 @@ struct CatalogStrategy {
     id: &'static str,
     title: &'static str,
     description: &'static str,
+    is_adaptive: bool,
+    works_machine_translated: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -447,6 +449,47 @@ struct CatalogStrategy {
 struct CatalogLanguage {
     id: &'static str,
     title: &'static str,
+    is_machine_translated: bool,
+}
+
+/// Language titles in English and Indonesian locales, one table for every scan language: native
+/// first (`SUPPORTED_LANGUAGES`), then machine-translated (`MACHINE_TRANSLATED_LANGUAGES`).
+/// Adding a language is one row here plus one entry in each core list.
+const LANGUAGE_TITLES: [(&str, &str, &str); 6] = [
+    ("en", "English", "English"),
+    ("id", "Indonesian", "Bahasa Indonesia"),
+    ("ms", "Malay", "Bahasa Melayu"),
+    ("th", "Thai", "Bahasa Thai"),
+    ("vi", "Vietnamese", "Bahasa Vietnam"),
+    ("tl", "Tagalog", "Bahasa Tagalog"),
+];
+
+/// Every scan language in one list, built from the core lists: native corpora first, then the
+/// machine-translated ones.
+fn catalog_languages(locale: &str) -> Vec<CatalogLanguage> {
+    SUPPORTED_LANGUAGES
+        .iter()
+        .chain(MACHINE_TRANSLATED_LANGUAGES.iter())
+        .filter_map(|id| LANGUAGE_TITLES.iter().find(|(code, _, _)| code == id))
+        .map(|(id, en_title, id_title)| CatalogLanguage {
+            id,
+            title: if locale == "id" { id_title } else { en_title },
+            is_machine_translated: is_machine_translated_language(id),
+        })
+        .collect()
+}
+
+/// The `Use … or …` list of scan languages, built from the same core lists the validator checks.
+fn languages_message() -> String {
+    let all: Vec<&str> = SUPPORTED_LANGUAGES
+        .iter()
+        .chain(MACHINE_TRANSLATED_LANGUAGES.iter())
+        .copied()
+        .collect();
+    match all.split_last() {
+        Some((last, head)) => format!("Use {} or {}.", head.join(", "), last),
+        None => "Use a supported language.".to_owned(),
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -500,46 +543,11 @@ async fn catalog(
                 } else {
                     strategy_description(strategy)
                 },
+                is_adaptive: strategy.is_adaptive(),
+                works_machine_translated: strategy.works_machine_translated(),
             })
             .collect(),
-        languages: vec![
-            CatalogLanguage {
-                id: "en",
-                title: "English",
-            },
-            CatalogLanguage {
-                id: "id",
-                title: if locale == "id" {
-                    "Bahasa Indonesia"
-                } else {
-                    "Indonesian"
-                },
-            },
-            CatalogLanguage {
-                id: "th",
-                title: if locale == "id" {
-                    "Bahasa Thai"
-                } else {
-                    "Thai"
-                },
-            },
-            CatalogLanguage {
-                id: "vi",
-                title: if locale == "id" {
-                    "Bahasa Vietnam"
-                } else {
-                    "Vietnamese"
-                },
-            },
-            CatalogLanguage {
-                id: "tl",
-                title: if locale == "id" {
-                    "Bahasa Tagalog"
-                } else {
-                    "Tagalog"
-                },
-            },
-        ],
+        languages: catalog_languages(locale),
     }))
 }
 
@@ -565,8 +573,9 @@ fn parse_names<T: Copy>(
     parsed
 }
 
-/// The languages a scan may target: the corpora (`en`, `id`) and the machine-translated ones
-/// (`th`, `vi`, `tl`), which accept only the machine-translated-safe strategies.
+/// The languages a scan may target: the native corpora (`en`, `id`, `ms`) and the
+/// machine-translated ones (`th`, `vi`, `tl`), which accept only the machine-translated-safe
+/// strategies.
 fn supported_languages(names: &[String], check: &mut Validation) -> Vec<String> {
     let mut parsed = Vec::new();
     for (index, name) in names.iter().enumerate() {
@@ -575,7 +584,7 @@ fn supported_languages(names: &[String], check: &mut Validation) -> Vec<String> 
         {
             parsed.push(name.clone());
         } else {
-            check.push(&format!("/languages/{index}"), "Use en, id, th, vi or tl.");
+            check.push(&format!("/languages/{index}"), &languages_message());
         }
     }
     parsed

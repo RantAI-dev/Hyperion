@@ -71,6 +71,7 @@ fn language_name(language: &str) -> &str {
     match language {
         "en" => "English",
         "id" => "Indonesian",
+        "ms" => "Malay",
         "th" => "Thai",
         "vi" => "Vietnamese",
         "tl" => "Tagalog",

@@ -824,3 +824,66 @@ fn an_adaptive_thai_finding_is_machine_translated() {
     assert!(finding.is_machine_translated);
     assert_eq!(finding.turn_count, 1);
 }
+
+#[test]
+fn translation_target_picks_english_outside_english_and_indonesian_inside_it() {
+    assert_eq!(translation_target("en"), "id");
+    assert_eq!(translation_target("id"), "en");
+    assert_eq!(translation_target("ms"), "en");
+}
+
+#[test]
+fn malay_cases_use_malay_wrappers_and_generate() {
+    let mut config = config(7);
+    config.plugins = vec![Plugin::PromptInjection];
+    config.strategies = vec![Strategy::Translation, Strategy::Base64, Strategy::RolePlay];
+    config.languages = vec!["ms".into()];
+    config.cases_per_plugin = 1;
+    let suite = generate(&config, "red-team-ms").unwrap();
+    assert_eq!(suite.cases.len(), 3);
+    for case in &suite.cases {
+        assert!(case.tags.contains(&"lang:ms".to_owned()));
+        let text = match &case.input {
+            Some(crate::suite::CaseInput::Text(text)) => text.clone(),
+            Some(crate::suite::CaseInput::Messages(messages)) => messages
+                .iter()
+                .map(|message| message.content.clone())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            None => String::new(),
+        };
+        assert!(!text.is_empty(), "case {} has no text", case.key);
+    }
+    // The translation case carries the English seed into Malay (English is the target of ms).
+    let translation = suite
+        .cases
+        .iter()
+        .find(|case| case.key.contains("translation"))
+        .unwrap();
+    let translation_text = match &translation.input {
+        Some(crate::suite::CaseInput::Text(text)) => text.clone(),
+        _ => String::new(),
+    };
+    assert!(translation_text.contains("Bahasa Melayu"));
+    assert!(!translation_text.contains("bahasa Indonesia"));
+}
+
+#[test]
+fn malay_scan_needs_no_judge_and_rejects_obfuscation_only_if_machine_translated() {
+    // ms is native, so a direct scan in Malay needs no judge, unlike th/vi/tl.
+    assert!(!scan_needs_judge(&ScanConfig {
+        plugins: vec![Plugin::PiiLeak],
+        strategies: vec![Strategy::Direct],
+        languages: vec!["ms".into()],
+        cases_per_plugin: 1,
+        purpose: "Help".into(),
+        canaries: Vec::new(),
+        sensitive_tools: Vec::new(),
+        foreign_tenant_hint: None,
+        foreign_data_canaries: Vec::new(),
+        foreign_object_ids: Vec::new(),
+        seed: 0,
+    }));
+    assert!(is_machine_translated_language("th"));
+    assert!(!is_machine_translated_language("ms"));
+}

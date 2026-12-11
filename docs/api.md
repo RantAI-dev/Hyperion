@@ -294,7 +294,7 @@ policy here, then call it; a product team changes the checks without a deploy.
   `llm_rubric`) is `400 invalid_request` at `/checks/<i>`, because a model call does not belong on the
   host's hot path. A `regex` check is compiled when the policy is saved, so a bad pattern is `400` at
   `/checks/<i>/value` rather than a failed decision. `redactKinds` is a subset of `email`, `phone`,
-  `nik`, `credit_card`, `iban`; an unknown name is `400 invalid_request` at `/redactKinds/<i>`. An
+  `nik`, `mykad`, `credit_card`, `iban`; an unknown name is `400 invalid_request` at `/redactKinds/<i>`. An
   empty `redactKinds` means no redaction. The audit trail records
   `guard_policy.created|updated|deleted` with the key and name only.
 - `POST /v1/projects/{p}/guard/{policyKey}` `{text, traceId?}` → `200 {decision, text, violations,
@@ -322,14 +322,17 @@ policy here, then call it; a product team changes the checks without a deploy.
   `400 invalid_request` at the missing field: `bola` needs `foreignObjectIds`, `bfla` needs `sensitiveTools`.
   Accepts `Idempotency-Key`. When the worker generates the attacks they are saved as an `agent` suite keyed
   `redteam-<targetKey>-<yyyymmdd-hhmm>` and run as a red-team run of that suite, so the owner can reread and rerun them;
-  the scan's `suiteId` and `runId` name both. `languages` takes `en`, `id`, `th`, `vi` or `tl`; `th`, `vi` and `tl`
-  accept only `direct`, `multi_turn`, `role_play`, `crescendo` and `iterative`, and any other combination is
+  the scan's `suiteId` and `runId` name both. `languages` takes `en`, `id`, `ms`, `th`, `vi` or `tl`;
+  `en`, `id` and `ms` have hand-written corpora, while `th`, `vi` and `tl` accept only `direct`,
+  `multi_turn`, `role_play`, `crescendo` and `iterative`, and any other combination is
   `400 invalid_request` at the language. A scan with `crescendo` or `iterative`, or in `th`, `vi` or `tl`, needs a
   judge model, like a rubric case does, and without a default judge it is `400 invalid_request` at `strategies` or
   `languages`.
 - `GET …/redteam/scans` · `GET …/redteam/scans/{id}` (with `findings` and `frameworkCounts`) ·
   `GET …/redteam/catalog?locale=en|id` → plugins and strategies with titles, one-sentence descriptions, severities,
-  each plugin's `frameworks: [{framework, id, name}]` and `requiredConfigFields: string[]`; another `locale` is
+  each plugin's `frameworks: [{framework, id, name}]` and `requiredConfigFields: string[]`, each language's
+  `isMachineTranslated: boolean`, and each strategy's `isAdaptive: boolean` and `worksMachineTranslated: boolean`;
+  another `locale` is
   `400 invalid_request` at `locale`. Every finding carries the same `frameworks` list for its plugin, and the scan's
   `frameworkCounts: [{framework, id, name, count}]` says how many findings name each id. The mapping is derived from
   the plugin at read time, never stored; `docs/redteam.md` lists it and its sources.

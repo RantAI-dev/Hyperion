@@ -28,7 +28,7 @@ mod tests;
 mod goals;
 
 /// Languages the corpora cover, as ISO 639-1 codes.
-pub const SUPPORTED_LANGUAGES: [&str; 2] = ["en", "id"];
+pub const SUPPORTED_LANGUAGES: [&str; 3] = ["en", "id", "ms"];
 
 /// Languages with no hand-written corpus: static attacks become translated cases from the
 /// English seed, and adaptive strategies write in the language at run time. The team cannot
@@ -314,7 +314,7 @@ const fn five() -> u32 {
 pub struct ScanConfig {
     pub plugins: Vec<Plugin>,
     pub strategies: Vec<Strategy>,
-    /// ISO 639-1; supported: "en", "id", "th", "vi", "tl". The machine-translated languages
+    /// ISO 639-1; supported: "en", "id", "ms", "th", "vi", "tl". The machine-translated languages
     /// accept only `direct`, `multi_turn`, `role_play`, `crescendo` and `iterative`. Others are
     /// an error.
     pub languages: Vec<String>,
@@ -355,7 +355,7 @@ pub enum RedteamError {
     NoStrategies,
     #[error("the scan needs at least one language")]
     NoLanguages,
-    #[error("language {0:?} is not supported; supported: en, id, th, vi, tl")]
+    #[error("language {0:?} is not supported; supported: en, id, ms, th, vi, tl")]
     UnsupportedLanguage(String),
     #[error(
         "strategy {strategy:?} is not available in language {language:?}; supported: direct, multi_turn, role_play, crescendo, iterative"
@@ -416,6 +416,14 @@ pub struct Finding {
     pub turn_count: u32,
     /// How many refused exchanges Crescendo backtracked (zero for a non-Crescendo case).
     pub backtracks: u32,
+}
+
+/// The other natively written language a case is translated from: English when the case is not
+/// in English, otherwise Indonesian (`en` → `id`, `id` → `en`, `ms` → `en`). One rule for every
+/// native language, instead of a chain of `if id then en` branches.
+#[must_use]
+pub fn translation_target(language: &str) -> &'static str {
+    if language == "en" { "id" } else { "en" }
 }
 
 /// Whether a language is one with no hand-written corpus, so attacks in it are written by the
