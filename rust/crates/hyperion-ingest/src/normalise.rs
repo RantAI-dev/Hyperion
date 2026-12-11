@@ -417,20 +417,34 @@ fn delta(
         .unwrap_or(first.row.started_at);
     let ended_at = spans.iter().filter_map(|parsed| parsed.row.ended_at).max();
 
+    // A root's own text wins and is explicit. Without it, the turn is described by its model
+    // calls: the earliest one holds the user's question, the latest-ending one holds the answer.
+    // The times travel with the delta so the store can keep the best candidate across batches.
+    let input = match root.and_then(|parsed| parsed.row.input.clone()) {
+        Some(text) => (Some(text), None),
+        None => match derived_input(spans) {
+            Some((text, at)) => (Some(text), Some(at)),
+            None => (None, None),
+        },
+    };
+    let output = match root.and_then(|parsed| parsed.row.output.clone()) {
+        Some(text) => (Some(text), None),
+        None => match derived_output(spans) {
+            Some((text, at)) => (Some(text), Some(at)),
+            None => (None, None),
+        },
+    };
+
     TraceDelta {
         trace_id: trace_id.to_owned(),
         has_root_span: root.is_some(),
         name: root
             .map(|parsed| parsed.row.name.clone())
             .filter(|name| !name.is_empty()),
-        // A root's own text wins. Without it, the turn is described by its model calls: the
-        // earliest one holds the user's question, the latest-ending one holds the answer.
-        input: root
-            .and_then(|parsed| parsed.row.input.clone())
-            .or_else(|| derived_input(spans)),
-        output: root
-            .and_then(|parsed| parsed.row.output.clone())
-            .or_else(|| derived_output(spans)),
+        input: input.0,
+        input_derived_at: input.1,
+        output: output.0,
+        output_derived_at: output.1,
         model: root.and_then(|parsed| parsed.row.model.clone()),
         session_id: pick(context, spans, |parsed| parsed.session_id.clone()),
         external_user_id: pick(context, spans, |parsed| parsed.external_user_id.clone()),
@@ -455,7 +469,9 @@ fn empty_delta(trace_id: &str) -> TraceDelta {
         has_root_span: false,
         name: None,
         input: None,
+        input_derived_at: None,
         output: None,
+        output_derived_at: None,
         model: None,
         session_id: None,
         external_user_id: None,
@@ -491,16 +507,22 @@ fn is_conversation_span(parsed: &ParsedSpan) -> bool {
 /// The user's question from the earliest model-call or agent span that has one. Its stored input
 /// is already the latest user message of that span, so a long conversation does not leak an
 /// earlier turn into the trace.
-fn derived_input(spans: &[&ParsedSpan]) -> Option<String> {
+fn derived_input(spans: &[&ParsedSpan]) -> Option<(String, DateTime<Utc>)> {
     choose(spans, |parsed| {
         is_conversation_span(parsed) && parsed.row.input.is_some()
     })
-    .and_then(|parsed| parsed.row.input.clone())
+    .and_then(|parsed| {
+        parsed
+            .row
+            .input
+            .clone()
+            .map(|text| (text, parsed.row.started_at))
+    })
 }
 
 /// The final answer from the latest-ending model-call or agent span that has one. A tool-call
 /// turn has no text output, so it cannot become the trace's answer.
-fn derived_output(spans: &[&ParsedSpan]) -> Option<String> {
+fn derived_output(spans: &[&ParsedSpan]) -> Option<(String, DateTime<Utc>)> {
     spans
         .iter()
         .copied()
@@ -511,7 +533,10 @@ fn derived_output(spans: &[&ParsedSpan]) -> Option<String> {
                 .cmp(&right.row.ended_at)
                 .then_with(|| right.row.span_id.cmp(&left.row.span_id))
         })
-        .and_then(|parsed| parsed.row.output.clone())
+        .and_then(|parsed| {
+            let ended_at = parsed.row.ended_at.unwrap_or(parsed.row.started_at);
+            parsed.row.output.clone().map(|text| (text, ended_at))
+        })
 }
 
 /// The topmost span of this request, used for trace context (session, environment and the like).

@@ -196,6 +196,260 @@ async fn a_json_export_round_trips_into_a_trace_with_spans() {
     setup.app.shutdown().await;
 }
 
+/// One model-call span with a GenAI user message and, when `answer` is set, an assistant message.
+fn derived_span_export(
+    trace_id: &str,
+    span_id: &str,
+    parent: Option<&str>,
+    start: u64,
+    end: u64,
+    question: &str,
+    answer: Option<&str>,
+) -> Vec<u8> {
+    let mut attributes = vec![
+        attribute_string("gen_ai.operation.name", "chat"),
+        attribute_string(
+            "gen_ai.input.messages",
+            &json!([{"role": "user", "parts": [{"type": "text", "content": question}]}])
+                .to_string(),
+        ),
+    ];
+    if let Some(answer) = answer {
+        attributes.push(attribute_string(
+            "gen_ai.output.messages",
+            &json!([{"role": "assistant", "parts": [{"type": "text", "content": answer}]}])
+                .to_string(),
+        ));
+    }
+    let mut span = json!({
+        "traceId": trace_id,
+        "spanId": span_id,
+        "name": "chat",
+        "kind": 3,
+        "startTimeUnixNano": start.to_string(),
+        "endTimeUnixNano": end.to_string(),
+        "attributes": attributes,
+    });
+    // A derived candidate is never a root: root text would be explicit.
+    span["parentSpanId"] = json!(parent.unwrap_or("9999999999999999"));
+    json!({"resourceSpans": [{"scopeSpans": [{"spans": [span]}]}]})
+        .to_string()
+        .into_bytes()
+}
+
+async fn ingest(setup: &Setup, body: Vec<u8>) {
+    let reply = setup
+        .app
+        .send_bytes(
+            axum::http::Method::POST,
+            "/otlp/v1/traces",
+            body,
+            Auth::Bearer(&setup.key),
+            &json_headers(),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+}
+
+async fn load_trace(setup: &Setup, trace_id: &str) -> Value {
+    let reply = setup
+        .app
+        .get(
+            &format!("/v1/projects/{}/traces/{trace_id}", setup.project_id),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    reply.json()
+}
+
+#[tokio::test]
+async fn a_later_derived_answer_replaces_an_intermediate_one() {
+    let setup = setup().await;
+    let trace_id = "aabbccddeeff00112233445566778801";
+    ingest(
+        &setup,
+        derived_span_export(
+            trace_id,
+            "aaaa111122223333",
+            None,
+            START_NANOS,
+            START_NANOS + DURATION_NANOS,
+            "the question",
+            Some("Let me look that up"),
+        ),
+    )
+    .await;
+    ingest(
+        &setup,
+        derived_span_export(
+            trace_id,
+            "bbbb111122223333",
+            None,
+            START_NANOS + DURATION_NANOS * 2,
+            START_NANOS + DURATION_NANOS * 3,
+            "the question",
+            Some("the final answer"),
+        ),
+    )
+    .await;
+
+    let body = load_trace(&setup, trace_id).await;
+    assert_eq!(body["output"], "the final answer");
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_final_derived_answer_stays_when_an_earlier_export_arrives_later() {
+    let setup = setup().await;
+    let trace_id = "aabbccddeeff00112233445566778802";
+    ingest(
+        &setup,
+        derived_span_export(
+            trace_id,
+            "bbbb111122223333",
+            None,
+            START_NANOS + DURATION_NANOS * 2,
+            START_NANOS + DURATION_NANOS * 3,
+            "the question",
+            Some("the final answer"),
+        ),
+    )
+    .await;
+    ingest(
+        &setup,
+        derived_span_export(
+            trace_id,
+            "aaaa111122223333",
+            None,
+            START_NANOS,
+            START_NANOS + DURATION_NANOS,
+            "the question",
+            Some("Let me look that up"),
+        ),
+    )
+    .await;
+
+    let body = load_trace(&setup, trace_id).await;
+    assert_eq!(body["output"], "the final answer");
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_earlier_derived_question_wins_when_its_export_arrives_later() {
+    let setup = setup().await;
+    let trace_id = "aabbccddeeff00112233445566778803";
+    ingest(
+        &setup,
+        derived_span_export(
+            trace_id,
+            "bbbb111122223333",
+            None,
+            START_NANOS + DURATION_NANOS * 2,
+            START_NANOS + DURATION_NANOS * 3,
+            "the later question",
+            None,
+        ),
+    )
+    .await;
+    ingest(
+        &setup,
+        derived_span_export(
+            trace_id,
+            "aaaa111122223333",
+            None,
+            START_NANOS,
+            START_NANOS + DURATION_NANOS,
+            "the earlier question",
+            None,
+        ),
+    )
+    .await;
+
+    let body = load_trace(&setup, trace_id).await;
+    assert_eq!(body["input"], "the earlier question");
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn explicit_root_text_beats_derived_text_in_either_order() {
+    let setup = setup().await;
+
+    // Derived first, explicit root second.
+    let derived_first = "aabbccddeeff00112233445566778804";
+    ingest(
+        &setup,
+        derived_span_export(
+            derived_first,
+            "aaaa111122223333",
+            None,
+            START_NANOS,
+            START_NANOS + DURATION_NANOS,
+            "derived question",
+            Some("derived answer"),
+        ),
+    )
+    .await;
+    ingest(
+        &setup,
+        json!({"resourceSpans": [{"scopeSpans": [{"spans": [{
+            "traceId": derived_first,
+            "spanId": "1111111111111111",
+            "name": "agent",
+            "startTimeUnixNano": (START_NANOS + DURATION_NANOS * 4).to_string(),
+            "endTimeUnixNano": (START_NANOS + DURATION_NANOS * 5).to_string(),
+            "attributes": [
+                attribute_string("hyperion.input", "explicit question"),
+                attribute_string("hyperion.output", "explicit answer"),
+            ],
+        }]}]}]})
+        .to_string()
+        .into_bytes(),
+    )
+    .await;
+    let body = load_trace(&setup, derived_first).await;
+    assert_eq!(body["input"], "explicit question");
+    assert_eq!(body["output"], "explicit answer");
+
+    // Explicit root first, a later-ending derived candidate second.
+    let explicit_first = "aabbccddeeff00112233445566778805";
+    ingest(
+        &setup,
+        json!({"resourceSpans": [{"scopeSpans": [{"spans": [{
+            "traceId": explicit_first,
+            "spanId": "1111111111111111",
+            "name": "agent",
+            "startTimeUnixNano": START_NANOS.to_string(),
+            "endTimeUnixNano": (START_NANOS + DURATION_NANOS).to_string(),
+            "attributes": [
+                attribute_string("hyperion.input", "explicit question"),
+                attribute_string("hyperion.output", "explicit answer"),
+            ],
+        }]}]}]})
+        .to_string()
+        .into_bytes(),
+    )
+    .await;
+    ingest(
+        &setup,
+        derived_span_export(
+            explicit_first,
+            "aaaa111122223333",
+            Some("1111111111111111"),
+            START_NANOS + DURATION_NANOS * 2,
+            START_NANOS + DURATION_NANOS * 3,
+            "derived question",
+            Some("derived answer"),
+        ),
+    )
+    .await;
+    let body = load_trace(&setup, explicit_first).await;
+    assert_eq!(body["input"], "explicit question");
+    assert_eq!(body["output"], "explicit answer");
+
+    setup.app.shutdown().await;
+}
+
 #[tokio::test]
 async fn a_root_that_arrives_later_replaces_derived_trace_text() {
     let setup = setup().await;
