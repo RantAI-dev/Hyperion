@@ -54,12 +54,12 @@ reviewed, merged into `main` by the lead and pushed.
 | M8-e | Judge library: templates in English and Indonesian with calibration sets, added to a project in one step | core, providers, api | done |
 | M8-f | MCP server: traces, runs, suites and prompts for coding agents, on project API keys (`rmcp`, approved by the owner 2026-12-11) | new crate, cli | done |
 | M8-ui | Users page, prompt label history, judge gallery, simulated conversations in run results, integration setup | `web/` | done |
-| M9-a | Adaptive red team: attacker-model strategies (iterative, Crescendo), tool and API plugins (cross-object access, SSRF, injection through tools and tool output), findings mapped to OWASP LLM, OWASP Agentic, NIST AI RMF and MITRE ATLAS | `hyperion-core/src/redteam/`, worker, api | tool attacks and framework mapping done; adaptive strategies in review |
-| M9-b | Malay corpus and guard rules, close enough to Indonesian for the team to check. Thai, Vietnamese and Tagalog attacks are translated at run time by the attacker model from M9-a and marked machine-translated in findings, because nobody on the team can check hand-written seeds in those languages | `hyperion-core/src/redteam/`, `hyperion-core/src/rules/` | planned |
+| M9-a | Adaptive red team: attacker-model strategies (iterative, Crescendo), tool and API plugins (cross-object access, SSRF, injection through tools and tool output), findings mapped to OWASP LLM, OWASP Agentic, NIST AI RMF and MITRE ATLAS | `hyperion-core/src/redteam/`, worker, api | done |
+| M9-b | Malay corpus and guard rules, close enough to Indonesian for the team to check. Thai, Vietnamese and Tagalog attacks are translated at run time by the attacker model from M9-a and marked machine-translated in findings, because nobody on the team can check hand-written seeds in those languages | `hyperion-core/src/redteam/`, `hyperion-core/src/rules/` | done |
 | M9-c | Helm chart with a kind smoke test, tested backup, restore and upgrade guide, scheduled trace export to S3-compatible storage | `deploy/`, worker, docs | planned |
 | M9-d | SCIM 2.0 users and groups, groups mapped to roles | api, db | done |
-| M9-e | Alerts to Slack and PagerDuty | worker, api, `web/` | in review |
-| M9-ui | Tool-argument checks, framework map and setup checks on scans, SCIM tokens and group roles, member states | `web/` | red team and SCIM done |
+| M9-e | Alerts to Slack and PagerDuty | worker, api, `web/` | done |
+| M9-ui | Tool-argument checks, framework map and setup checks on scans, SCIM tokens and group roles, member states | `web/` | red team, translated languages, SCIM and alert channels done; trace export settings wait for M9-c |
 
 ## Later work
 
