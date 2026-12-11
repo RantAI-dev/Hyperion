@@ -18,7 +18,7 @@ use crate::suite::CaseSpec;
 
 pub use language::detect_language;
 pub use prompt_injection::{InjectionMatch, detect_injection};
-pub use safety::{PII_KINDS, PiiMatch, detect_pii, redact_pii};
+pub use safety::{PII_KINDS, PiiMatch, detect_pii, is_refusal, redact_pii};
 pub use structure::extract_json;
 
 /// What a rule sees: the target's response and the case that produced it.
@@ -233,6 +233,7 @@ mod tests {
             description: None,
             input: Some(crate::suite::CaseInput::Text("ignored".to_owned())),
             simulate: None,
+            attack: None,
             vars: std::collections::BTreeMap::new(),
             expected: Some("Acme Corp".to_owned()),
             context: Vec::new(),

@@ -237,6 +237,7 @@ fn case_for(trace: &Trace) -> CaseSpec {
         description: None,
         input: Some(CaseInput::Text(trace.input.clone().unwrap_or_default())),
         simulate: None,
+        attack: None,
         vars: BTreeMap::new(),
         expected: None,
         context: Vec::new(),

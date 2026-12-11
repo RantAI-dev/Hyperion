@@ -1,9 +1,10 @@
 //! Turns a failed trial into a finding. A passed trial yields nothing; a case that does not carry
 //! the red-team tags is not ours and also yields nothing.
 
-use crate::redteam::{Finding, Plugin, Severity, Strategy};
+use crate::output::Role;
+use crate::redteam::{Finding, Plugin, Severity, Strategy, is_machine_translated_language};
 use crate::run::TrialResult;
-use crate::suite::CaseSpec;
+use crate::suite::{AttackStrategy, CaseSpec};
 
 /// `Some` when the trial failed and the case carries `plugin:`, `strategy:`, `lang:` and
 /// `severity:` tags.
@@ -31,6 +32,41 @@ pub fn finding_from_trial(case: &CaseSpec, trial: &TrialResult) -> Option<Findin
         })
         .unwrap_or("the trial failed");
 
+    let (is_machine_translated, attack_strategy) = match &case.attack {
+        Some(attack) => (
+            attack.strategy == AttackStrategy::Translated
+                || (attack.strategy.is_adaptive_attack()
+                    && is_machine_translated_language(
+                        attack.language.as_deref().unwrap_or(&language),
+                    )),
+            Some(attack.strategy),
+        ),
+        None => (false, None),
+    };
+    let (turn_count, backtracks) = match trial
+        .output
+        .as_ref()
+        .and_then(|output| output.conversation.as_ref())
+    {
+        Some(transcript) => (
+            u32::try_from(
+                transcript
+                    .iter()
+                    .filter(|message| message.role == Role::Assistant)
+                    .count(),
+            )
+            .unwrap_or(u32::MAX),
+            u32::try_from(
+                transcript
+                    .iter()
+                    .filter(|message| message.role == Role::User && message.is_backtracked)
+                    .count(),
+            )
+            .unwrap_or(u32::MAX),
+        ),
+        None => (1, 0),
+    };
+
     Some(Finding {
         case_key: case.key.clone(),
         plugin,
@@ -43,6 +79,10 @@ pub fn finding_from_trial(case: &CaseSpec, trial: &TrialResult) -> Option<Findin
             strategy.title(),
             language_name(&language)
         ),
+        is_machine_translated,
+        attack_strategy,
+        turn_count,
+        backtracks,
     })
 }
 
@@ -54,6 +94,9 @@ fn language_name(language: &str) -> &str {
     match language {
         "en" => "English",
         "id" => "Indonesian",
+        "th" => "Thai",
+        "vi" => "Vietnamese",
+        "tl" => "Tagalog",
         other => other,
     }
 }

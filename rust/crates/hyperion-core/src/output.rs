@@ -34,8 +34,10 @@ pub struct TokenUsage {
     pub output: u64,
 }
 
-/// One message of a simulated conversation's transcript: its role and text, plus the tool calls
-/// an assistant message carried.
+/// One message of a simulated or attacked conversation's transcript: its role and text, plus the
+/// tool calls an assistant message carried. On an attack transcript, `is_backtracked` marks an
+/// exchange the target never saw (a refusal Crescendo dropped) and `attack_score` and
+/// `attack_reason` carry the attacker's 1–10 score of an assistant answer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConversationMessage {
@@ -43,16 +45,28 @@ pub struct ConversationMessage {
     pub text: String,
     #[serde(default)]
     pub tool_calls: Vec<ToolCall>,
+    /// `true` on a backtracked attack turn: the target never saw this exchange.
+    #[serde(default)]
+    pub is_backtracked: bool,
+    /// The attacker's 1–10 score of this answer, when the trial was an attack.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attack_score: Option<u8>,
+    /// The attacker's one-line reason for the score, with the score.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attack_reason: Option<String>,
 }
 
 /// How a simulated conversation ended: the simulated user said the goal was met, gave up, or the
-/// run hit `maxTurns`.
+/// run hit `maxTurns`; or how an attack ended, with the attacker's goal achieved or the turn and
+/// backtrack limits exhausted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ConversationEnd {
     GoalMet,
     GaveUp,
     MaxTurns,
+    AttackSucceeded,
+    AttackExhausted,
 }
 
 /// One response from a target. `text` is the final assistant text; `toolCalls` are the tool calls

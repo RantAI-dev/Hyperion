@@ -300,6 +300,7 @@ async fn case_from_trace(
         description: None,
         input: Some(CaseInput::Text(trace.input.clone().unwrap_or_default())),
         simulate: None,
+        attack: None,
         vars: Default::default(),
         expected: trace.output.clone(),
         context: Vec::new(),

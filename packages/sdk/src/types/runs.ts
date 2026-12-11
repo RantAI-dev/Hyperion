@@ -102,15 +102,26 @@ export interface ToolCall {
   arguments: unknown;
 }
 
-/** One message of a simulated case's transcript. */
+/** One message of a simulated or attacked case's transcript. */
 export interface ConversationMessage {
   role: "system" | "user" | "assistant" | "tool";
   text: string;
   toolCalls: ToolCall[];
+  /** `true` on a backtracked attack turn: the target never saw this exchange. */
+  isBacktracked?: boolean;
+  /** The attacker's 1–10 score of an assistant answer, when the trial was an attack. */
+  attackScore?: number;
+  /** The attacker's one-line reason for the score, with the score. */
+  attackReason?: string;
 }
 
-/** How a simulated conversation ended. */
-export type ConversationEnd = "goal_met" | "gave_up" | "max_turns";
+/** How a simulated conversation ended, or how an attack ended. */
+export type ConversationEnd =
+  | "goal_met"
+  | "gave_up"
+  | "max_turns"
+  | "attack_succeeded"
+  | "attack_exhausted";
 
 export interface TargetOutput {
   text: string;

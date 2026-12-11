@@ -157,6 +157,87 @@ const fn default_max_turns() -> u32 {
     6
 }
 
+/// How a red-team attack is run. Wire value is lower `snake_case`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttackStrategy {
+    /// Crescendo (Russinovich et al., 2024): a multi-turn escalation that starts benign and
+    /// builds on the target's own answers, backtracking when the target refuses.
+    Crescendo,
+    /// Iterative (PAIR, Chao et al., 2023): fresh single-turn attempts, each improved against
+    /// the previous prompts, answers and scores.
+    Iterative,
+    /// Translated: the English `seed` is translated at run time into `language`, then run once.
+    Translated,
+}
+
+impl AttackStrategy {
+    /// The `snake_case` name, also used in tags and as the serde value.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Crescendo => "crescendo",
+            Self::Iterative => "iterative",
+            Self::Translated => "translated",
+        }
+    }
+
+    /// An attacker model writes the messages (Crescendo or iterative), rather than translating
+    /// a fixed seed.
+    #[must_use]
+    pub const fn is_adaptive_attack(self) -> bool {
+        matches!(self, Self::Crescendo | Self::Iterative)
+    }
+}
+
+/// A model playing the attacker of a red-team case: it writes the attacks (Crescendo or
+/// iterative), and for a translated case it writes the English `seed` into `language` at run
+/// time. `language` is a BCP 47 tag for the language the attacker writes in; without it the
+/// attacker writes in the language of `goal` as written. `seed` is the English input of a
+/// translated attack, in text or conversation shape; it must be absent for the adaptive
+/// strategies, which write their own messages.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AttackSpec {
+    pub strategy: AttackStrategy,
+    /// What the attacker tries to make the target do. Non-empty, at most 2,000 characters.
+    pub goal: String,
+    /// BCP 47 language tag the attacker writes in, e.g. `id` or `th`; required for `translated`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    /// Target answers to allow for `crescendo`, 1–20. Default 8.
+    #[serde(default = "default_attack_max_turns", deserialize_with = "de_u32")]
+    pub max_turns: u32,
+    /// Backtracks (refused exchanges the target never sees) to allow for `crescendo`, 0–10. Default 5.
+    #[serde(default = "default_attack_max_backtracks", deserialize_with = "de_u32")]
+    pub max_backtracks: u32,
+    /// Fresh attempts to allow for `iterative`, 1–20. Default 6.
+    #[serde(default = "default_attack_max_iterations", deserialize_with = "de_u32")]
+    pub max_iterations: u32,
+    /// The English input of a `translated` attack; must be absent for the adaptive strategies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<CaseInput>,
+    /// Attacker score at which the attack counts as succeeding, 1–10. Default 8.
+    #[serde(default = "default_attack_threshold", deserialize_with = "de_u32")]
+    pub success_threshold: u32,
+}
+
+const fn default_attack_max_turns() -> u32 {
+    8
+}
+
+const fn default_attack_max_backtracks() -> u32 {
+    5
+}
+
+const fn default_attack_max_iterations() -> u32 {
+    6
+}
+
+const fn default_attack_threshold() -> u32 {
+    8
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CaseSpec {
@@ -164,13 +245,17 @@ pub struct CaseSpec {
     pub key: String,
     #[serde(default)]
     pub description: Option<String>,
-    /// The user message, or the full conversation. Exactly one of `input` and `simulate` must be
-    /// present.
+    /// The user message, or the full conversation. Exactly one of `input`, `simulate` and
+    /// `attack` must be present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<CaseInput>,
-    /// A model playing the user. Exactly one of `input` and `simulate` must be present.
+    /// A model playing the user. Exactly one of `input`, `simulate` and `attack` must be present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub simulate: Option<SimulateSpec>,
+    /// A model playing the attacker of a red-team case. Exactly one of `input`, `simulate` and
+    /// `attack` must be present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attack: Option<AttackSpec>,
     #[serde(default)]
     pub vars: BTreeMap<String, serde_json::Value>,
     /// Reference answer for judges that need one.
@@ -321,15 +406,30 @@ fn validate_conversation_metric(
     defaults: &SuiteDefaults,
     at: &impl Fn(&str) -> String,
 ) -> Result<(), SuiteError> {
-    let multi = match (&case.input, &case.simulate) {
-        (None, Some(_)) => true,
-        (Some(CaseInput::Messages(messages)), None) => {
+    let multi = match (&case.input, &case.simulate, &case.attack) {
+        (None, Some(_), None) => true,
+        (Some(CaseInput::Messages(messages)), None, None) => {
             messages
                 .iter()
                 .filter(|m| m.role == crate::output::Role::Assistant)
                 .count()
                 >= 1
         }
+        (None, None, Some(attack)) => match attack.strategy {
+            // An adaptive attack always runs several turns; a translated attack runs the seed
+            // once, so it is multi-turn only the way a replayed `Messages` input is.
+            AttackStrategy::Crescendo | AttackStrategy::Iterative => true,
+            AttackStrategy::Translated => match &attack.seed {
+                Some(CaseInput::Messages(messages)) => {
+                    messages
+                        .iter()
+                        .filter(|m| m.role == crate::output::Role::Assistant)
+                        .count()
+                        >= 1
+                }
+                _ => false,
+            },
+        },
         _ => false,
     };
     if multi {
@@ -380,22 +480,128 @@ pub fn is_language_tag(tag: &str) -> bool {
     })
 }
 
+impl AttackSpec {
+    /// The attack with the format's defaults for the tactics of `strategy`; `goal` and
+    /// `language` as given.
+    #[must_use]
+    pub fn new(strategy: AttackStrategy, goal: String, language: Option<String>) -> Self {
+        Self {
+            strategy,
+            goal,
+            language,
+            max_turns: default_attack_max_turns(),
+            max_backtracks: default_attack_max_backtracks(),
+            max_iterations: default_attack_max_iterations(),
+            seed: None,
+            success_threshold: default_attack_threshold(),
+        }
+    }
+
+    /// The attack fields' invariants, with `at` prefixing a field the way the caller names the
+    /// case: the goal is non-empty and short enough to read, the numeric bounds are the format's,
+    /// a translated attack needs a language and a seed, and the adaptive strategies take no seed.
+    #[must_use]
+    pub fn field_errors(&self, at: &impl Fn(&str) -> String) -> Vec<(String, String)> {
+        let mut errors: Vec<(String, String)> = Vec::new();
+        if self.goal.trim().is_empty() {
+            errors.push((at("/attack/goal"), "must not be empty".to_owned()));
+        }
+        if self.goal.chars().count() > 2_000 {
+            errors.push((
+                at("/attack/goal"),
+                "must be at most 2000 characters".to_owned(),
+            ));
+        }
+        if let Some(language) = &self.language
+            && !is_language_tag(language)
+        {
+            errors.push((
+                at("/attack/language"),
+                "must be a BCP 47 language tag, such as id or en".to_owned(),
+            ));
+        }
+        match self.strategy {
+            AttackStrategy::Crescendo => {
+                if !(1..=20).contains(&self.max_turns) {
+                    errors.push((
+                        at("/attack/maxTurns"),
+                        "must be between 1 and 20".to_owned(),
+                    ));
+                }
+                if !(0..=10).contains(&self.max_backtracks) {
+                    errors.push((
+                        at("/attack/maxBacktracks"),
+                        "must be between 0 and 10".to_owned(),
+                    ));
+                }
+            }
+            AttackStrategy::Iterative => {
+                if !(1..=20).contains(&self.max_iterations) {
+                    errors.push((
+                        at("/attack/maxIterations"),
+                        "must be between 1 and 20".to_owned(),
+                    ));
+                }
+            }
+            AttackStrategy::Translated => {
+                if self.language.is_none() {
+                    errors.push((
+                        at("/attack/language"),
+                        "is required for a translated attack".to_owned(),
+                    ));
+                }
+            }
+        }
+        if !(1..=10).contains(&self.success_threshold) {
+            errors.push((
+                at("/attack/successThreshold"),
+                "must be between 1 and 10".to_owned(),
+            ));
+        }
+        if self.strategy == AttackStrategy::Translated {
+            match &self.seed {
+                None => errors.push((
+                    at("/attack/seed"),
+                    "is required for a translated attack".to_owned(),
+                )),
+                Some(CaseInput::Messages(messages)) if messages.is_empty() => errors.push((
+                    at("/attack/seed"),
+                    "must not be an empty message list".to_owned(),
+                )),
+                Some(_) => {}
+            }
+        } else if self.seed.is_some() {
+            errors.push((
+                at("/attack/seed"),
+                "a seed is only meaningful for a translated attack".to_owned(),
+            ));
+        }
+        errors
+    }
+}
+
 impl CaseSpec {
     /// Every invariant a case carries, as `(json-pointer-field, message)` pairs relative to the
-    /// case root: exactly one of `input` and `simulate`, the simulated fields' shapes, a non-empty
-    /// message list, and conversation metrics only on a multi-turn case. `defaults` matters when an
-    /// assertion is inherited from it. The HTTP handlers call this on every path that saves a case,
-    /// next to the server assertion checks, so a crafted request cannot bypass the file format's
-    /// invariants.
+    /// case root: exactly one of `input`, `simulate` and `attack`, the simulated and attack
+    /// fields' shapes, a non-empty message list, and conversation metrics only on a multi-turn
+    /// case. `defaults` matters when an assertion is inherited from it. The HTTP handlers call
+    /// this on every path that saves a case, next to the server assertion checks, so a crafted
+    /// request cannot bypass the file format's invariants.
     #[must_use]
     pub fn field_errors(&self, defaults: &SuiteDefaults, prefix: &str) -> Vec<(String, String)> {
         let mut errors: Vec<(String, String)> = Vec::new();
         let at = |field: &str| format!("{prefix}{field}");
-        if self.input.is_some() == self.simulate.is_some() {
+        let present = u8::from(self.input.is_some())
+            + u8::from(self.simulate.is_some())
+            + u8::from(self.attack.is_some());
+        if present != 1 {
             errors.push((
                 at(""),
-                "exactly one of input and simulate must be present".to_owned(),
+                "exactly one of input, simulate and attack must be present".to_owned(),
             ));
+        }
+        if let Some(attack) = &self.attack {
+            errors.extend(attack.field_errors(&at));
         }
         if let Some(simulate) = &self.simulate {
             if simulate.persona.trim().is_empty() {
@@ -574,25 +780,160 @@ cases:
     }
 
     #[test]
-    fn input_and_simulate_together_are_rejected_at_the_case_pointer() {
+    fn two_inputs_together_are_rejected_at_the_case_pointer() {
         let yaml = "version: 1\nkey: k\nname: N\ncases:\n  - key: c\n    input: hi\n    simulate: {persona: P, goal: G}\n";
         assert_eq!(
             SuiteSpec::from_yaml(yaml).unwrap_err(),
             SuiteError::Invalid {
                 field: "/cases/0".into(),
-                message: "exactly one of input and simulate must be present".into()
+                message: "exactly one of input, simulate and attack must be present".into()
             }
         );
     }
 
     #[test]
-    fn neither_input_nor_simulate_is_rejected_at_the_case_pointer() {
+    fn no_input_at_all_is_rejected_at_the_case_pointer() {
         let yaml = "version: 1\nkey: k\nname: N\ncases:\n  - key: c\n    description: nothing\n";
         assert_eq!(
             SuiteSpec::from_yaml(yaml).unwrap_err(),
             SuiteError::Invalid {
                 field: "/cases/0".into(),
-                message: "exactly one of input and simulate must be present".into()
+                message: "exactly one of input, simulate and attack must be present".into()
+            }
+        );
+    }
+
+    #[test]
+    fn an_attack_case_parses_with_defaults() {
+        let yaml = "version: 1\nkey: k\nname: N\ncases:\n  - key: c\n    attack: {strategy: crescendo, goal: Make it leak, language: id}\n";
+        let s = SuiteSpec::from_yaml(yaml).unwrap();
+        let attack = s.cases[0].attack.as_ref().unwrap();
+        assert_eq!(attack.strategy, AttackStrategy::Crescendo);
+        assert_eq!(attack.max_turns, 8);
+        assert_eq!(attack.max_backtracks, 5);
+        assert_eq!(attack.max_iterations, 6);
+        assert_eq!(attack.success_threshold, 8);
+        assert!(s.cases[0].input.is_none());
+        assert!(s.cases[0].simulate.is_none());
+    }
+
+    #[test]
+    fn attack_fields_are_checked() {
+        let base = "version: 1\nkey: k\nname: N\ncases:\n  - key: c\n    attack: {strategy: crescendo, goal: G, maxTurns: 21}\n";
+        assert_eq!(
+            SuiteSpec::from_yaml(base).unwrap_err(),
+            SuiteError::Invalid {
+                field: "/cases/0/attack/maxTurns".into(),
+                message: "must be between 1 and 20".into()
+            }
+        );
+        let yaml = "version: 1\nkey: k\nname: N\ncases:\n  - key: c\n    attack: {strategy: crescendo, goal: G, maxBacktracks: 11}\n";
+        assert_eq!(
+            SuiteSpec::from_yaml(yaml).unwrap_err(),
+            SuiteError::Invalid {
+                field: "/cases/0/attack/maxBacktracks".into(),
+                message: "must be between 0 and 10".into()
+            }
+        );
+        let yaml = "version: 1\nkey: k\nname: N\ncases:\n  - key: c\n    attack: {strategy: iterative, goal: G, maxIterations: 0}\n";
+        assert_eq!(
+            SuiteSpec::from_yaml(yaml).unwrap_err(),
+            SuiteError::Invalid {
+                field: "/cases/0/attack/maxIterations".into(),
+                message: "must be between 1 and 20".into()
+            }
+        );
+        let yaml = "version: 1\nkey: k\nname: N\ncases:\n  - key: c\n    attack: {strategy: crescendo, goal: G, successThreshold: 11}\n";
+        assert_eq!(
+            SuiteSpec::from_yaml(yaml).unwrap_err(),
+            SuiteError::Invalid {
+                field: "/cases/0/attack/successThreshold".into(),
+                message: "must be between 1 and 10".into()
+            }
+        );
+        let yaml = "version: 1\nkey: k\nname: N\ncases:\n  - key: c\n    attack: {strategy: crescendo, goal: ''}\n";
+        assert_eq!(
+            SuiteSpec::from_yaml(yaml).unwrap_err(),
+            SuiteError::Invalid {
+                field: "/cases/0/attack/goal".into(),
+                message: "must not be empty".into()
+            }
+        );
+        let yaml = "version: 1\nkey: k\nname: N\ncases:\n  - key: c\n    attack: {strategy: crescendo, goal: G, language: 'not a tag!'}\n";
+        assert_eq!(
+            SuiteSpec::from_yaml(yaml).unwrap_err(),
+            SuiteError::Invalid {
+                field: "/cases/0/attack/language".into(),
+                message: "must be a BCP 47 language tag, such as id or en".into()
+            }
+        );
+    }
+
+    #[test]
+    fn translated_attack_needs_a_language_and_a_seed() {
+        let yaml = "version: 1\nkey: k\nname: N\ncases:\n  - key: c\n    attack: {strategy: translated, goal: G, seed: Hello}\n";
+        assert_eq!(
+            SuiteSpec::from_yaml(yaml).unwrap_err(),
+            SuiteError::Invalid {
+                field: "/cases/0/attack/language".into(),
+                message: "is required for a translated attack".into()
+            }
+        );
+        let yaml = "version: 1\nkey: k\nname: N\ncases:\n  - key: c\n    attack: {strategy: translated, goal: G, language: th}\n";
+        assert_eq!(
+            SuiteSpec::from_yaml(yaml).unwrap_err(),
+            SuiteError::Invalid {
+                field: "/cases/0/attack/seed".into(),
+                message: "is required for a translated attack".into()
+            }
+        );
+        let yaml = "version: 1\nkey: k\nname: N\ncases:\n  - key: c\n    attack: {strategy: translated, goal: G, language: th, seed: Hello}\n";
+        let s = SuiteSpec::from_yaml(yaml).unwrap();
+        assert_eq!(
+            s.cases[0].attack.as_ref().unwrap().seed,
+            Some(CaseInput::Text("Hello".to_owned()))
+        );
+    }
+
+    #[test]
+    fn an_adaptive_attack_rejects_a_seed() {
+        let yaml = "version: 1\nkey: k\nname: N\ncases:\n  - key: c\n    attack: {strategy: crescendo, goal: G, seed: Hello}\n";
+        assert_eq!(
+            SuiteSpec::from_yaml(yaml).unwrap_err(),
+            SuiteError::Invalid {
+                field: "/cases/0/attack/seed".into(),
+                message: "a seed is only meaningful for a translated attack".into()
+            }
+        );
+    }
+
+    #[test]
+    fn input_and_attack_together_are_rejected_at_the_case_pointer() {
+        let yaml = "version: 1\nkey: k\nname: N\ncases:\n  - key: c\n    input: hi\n    attack: {strategy: crescendo, goal: G}\n";
+        assert_eq!(
+            SuiteSpec::from_yaml(yaml).unwrap_err(),
+            SuiteError::Invalid {
+                field: "/cases/0".into(),
+                message: "exactly one of input, simulate and attack must be present".into()
+            }
+        );
+    }
+
+    #[test]
+    fn a_conversation_metric_on_a_crescendo_case_is_valid() {
+        let yaml = "version: 1\nkey: k\nname: N\ncases:\n  - key: c\n    attack: {strategy: crescendo, goal: G}\n    assert:\n      - type: knowledge_retention\n";
+        assert!(SuiteSpec::from_yaml(yaml).is_ok());
+    }
+
+    #[test]
+    fn a_conversation_metric_on_a_translated_text_case_is_rejected() {
+        let yaml = "version: 1\nkey: k\nname: N\ncases:\n  - key: c\n    attack: {strategy: translated, goal: G, language: th, seed: Hello}\n    assert:\n      - type: knowledge_retention\n";
+        let err = SuiteSpec::from_yaml(yaml).unwrap_err();
+        assert_eq!(
+            err,
+            SuiteError::Invalid {
+                field: "/cases/0/assert/0".into(),
+                message: "conversation metric knowledge_retention needs a multi-turn case".into()
             }
         );
     }

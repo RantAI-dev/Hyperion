@@ -1,8 +1,13 @@
 //! LLM judges: score a target output by asking a chat model.
+pub mod attack;
 pub mod parse;
 pub mod prompts;
 pub mod simulate;
 
+pub use attack::{
+    AttackTurn, Attacker, AttackerScore, AttackerStep, LlmAttacker, TranslationStep,
+    attacker_messages, parse_attacker_reply, parse_score_reply, score_messages, translate_messages,
+};
 pub use simulate::SimulatorStep;
 pub use simulate::{
     DONE_SENTINEL, GAVE_UP_SENTINEL, LlmSimulator, Simulator, SimulatorReply,

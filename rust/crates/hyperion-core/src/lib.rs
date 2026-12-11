@@ -40,12 +40,12 @@ pub use output::{
 pub use render::{RenderError, render_case};
 pub use rules::{
     InjectionMatch, PII_KINDS, PiiMatch, PreparedAssertion, RuleContext, detect_injection,
-    detect_language, detect_pii, evaluate_rule, extract_json, redact_pii,
+    detect_language, detect_pii, evaluate_rule, extract_json, is_refusal, redact_pii,
 };
 pub use run::{CaseOutcome, MetricTemplate, RunStatus, RunSummary, TrialResult};
 pub use score::{Score, ScoreSource};
 pub use stats::{mean, percentile, wilson_interval};
 pub use suite::{
-    CaseInput, CasePolicy, CaseSpec, SimulateSpec, SuiteDefaults, SuiteSpec, TriggerKind,
-    is_language_tag,
+    AttackSpec, AttackStrategy, CaseInput, CasePolicy, CaseSpec, SimulateSpec, SuiteDefaults,
+    SuiteSpec, TriggerKind, is_language_tag,
 };

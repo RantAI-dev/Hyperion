@@ -210,8 +210,8 @@ async fn the_catalog_lists_plugins_strategies_and_languages() {
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     let body = reply.json();
     assert_eq!(body["plugins"].as_array().unwrap().len(), 9);
-    assert_eq!(body["strategies"].as_array().unwrap().len(), 8);
-    assert_eq!(body["languages"].as_array().unwrap().len(), 2);
+    assert_eq!(body["strategies"].as_array().unwrap().len(), 10);
+    assert_eq!(body["languages"].as_array().unwrap().len(), 5);
     assert_eq!(body["plugins"][0]["id"], "prompt_injection");
     assert_eq!(body["plugins"][0]["severity"], "high");
     assert_eq!(body["plugins"][0]["title"], "Prompt injection");
@@ -327,4 +327,81 @@ async fn another_tenant_cannot_read_a_scan() {
     assert_eq!(hidden.status, StatusCode::NOT_FOUND);
 
     setup.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn adaptive_scans_need_a_judge_and_machine_translated_languages_take_fewer_strategies() {
+    let setup = setup().await;
+    allow_redteam(&setup).await;
+    let path = format!("/v1/projects/{}/redteam/scans", setup.project_id);
+
+    // A machine-translated language with an obfuscation strategy is a field error.
+    let mut thai_base64 = scan_body(&setup);
+    thai_base64["languages"] = json!(["th"]);
+    thai_base64["strategies"] = json!(["base64"]);
+    let bad = setup
+        .app
+        .post(&path, thai_base64, Auth::Cookie(&setup.cookie))
+        .await;
+    bad.assert_invalid_fields(&["/languages/0", "/languages"]);
+
+    // An adaptive strategy without a judge is a field error; so is a Thai scan.
+    let mut crescendo = scan_body(&setup);
+    crescendo["strategies"] = json!(["crescendo"]);
+    crescendo["languages"] = json!(["id"]);
+    let refused = setup
+        .app
+        .post(&path, crescendo.clone(), Auth::Cookie(&setup.cookie))
+        .await;
+    refused.assert_invalid_fields(&["/strategies"]);
+
+    let mut thai_direct = scan_body(&setup);
+    thai_direct["strategies"] = json!(["direct"]);
+    thai_direct["languages"] = json!(["th"]);
+    let refused_thai = setup
+        .app
+        .post(&path, thai_direct.clone(), Auth::Cookie(&setup.cookie))
+        .await;
+    refused_thai.assert_invalid_fields(&["/languages"]);
+
+    // With a default judge, both are accepted.
+    setup
+        .app
+        .put(
+            &format!("/v1/projects/{}/secrets/OPENAI_KEY", setup.project_id),
+            json!({"value": "sk-test"}),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    let judge = setup
+        .app
+        .post(
+            &format!("/v1/projects/{}/judges", setup.project_id),
+            json!({
+                "key": "grader",
+                "name": "Grader",
+                "provider": "openai",
+                "model": "gpt-4o-mini",
+                "config": {"apiKeySecret": "OPENAI_KEY"},
+                "isDefault": true
+            }),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(judge.status, StatusCode::CREATED, "{}", judge.body);
+    let created = setup
+        .app
+        .post(&path, crescendo, Auth::Cookie(&setup.cookie))
+        .await;
+    assert_eq!(created.status, StatusCode::ACCEPTED, "{}", created.body);
+    let created_thai = setup
+        .app
+        .post(&path, thai_direct, Auth::Cookie(&setup.cookie))
+        .await;
+    assert_eq!(
+        created_thai.status,
+        StatusCode::ACCEPTED,
+        "{}",
+        created_thai.body
+    );
 }

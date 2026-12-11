@@ -8,7 +8,7 @@ use hyperion_core::{
     evaluate_rule, render_case, summarize, trial_passed,
 };
 use hyperion_providers::{
-    CodeRequest, CodeScorer, Judge, JudgeRequest, PriceTable, ProviderError, Simulator,
+    Attacker, CodeRequest, CodeScorer, Judge, JudgeRequest, PriceTable, ProviderError, Simulator,
     SimulatorReply, Target, TargetRequest,
 };
 use tokio::sync::Semaphore;
@@ -25,6 +25,8 @@ pub struct Runner {
     judge: Option<Arc<dyn Judge>>,
     /// Plays the user of a simulated case; absent when the suite names no judge.
     simulator: Option<Arc<dyn Simulator>>,
+    /// Plays the attacker of an attack case; absent when the suite names no judge.
+    attacker: Option<Arc<dyn Attacker>>,
     prices: Arc<PriceTable>,
     /// Code scorers tried in order for each code assertion; the first that supports the kind runs.
     code_scorers: Vec<Arc<dyn CodeScorer>>,
@@ -41,6 +43,7 @@ impl Runner {
             target,
             judge,
             simulator: None,
+            attacker: None,
             prices,
             code_scorers: Vec::new(),
         }
@@ -50,6 +53,13 @@ impl Runner {
     #[must_use]
     pub fn with_simulator(mut self, simulator: Arc<dyn Simulator>) -> Self {
         self.simulator = Some(simulator);
+        self
+    }
+
+    /// Adds the attacker an attack case may use, built from the same configuration as the judge.
+    #[must_use]
+    pub fn with_attacker(mut self, attacker: Arc<dyn Attacker>) -> Self {
+        self.attacker = Some(attacker);
         self
     }
 
@@ -167,6 +177,7 @@ impl Runner {
                 let target = Arc::clone(&self.target);
                 let judge = self.judge.clone();
                 let simulator = self.simulator.clone();
+                let attacker = self.attacker.clone();
                 let code_scorers = self.code_scorers.clone();
                 let defaults = Arc::clone(&defaults);
                 join.spawn(async move {
@@ -176,6 +187,7 @@ impl Runner {
                             target.as_ref(),
                             judge.as_deref(),
                             simulator.as_deref(),
+                            attacker.as_deref(),
                             &code_scorers,
                             &case,
                             index,
@@ -244,11 +256,17 @@ impl Runner {
 }
 
 /// One trial: target, then rules, then code scorers, then judges. A simulated case runs the
-/// conversation loop instead (see [`run_simulated_trial`]).
+/// conversation loop instead (see [`run_simulated_trial`]); an attack case runs the attack loop
+/// (see [`crate::attack::run_attack_trial`]).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one argument per runner dependency a trial needs"
+)]
 async fn run_trial(
     target: &dyn Target,
     judge: Option<&dyn Judge>,
     simulator: Option<&dyn Simulator>,
+    attacker: Option<&dyn Attacker>,
     code_scorers: &[Arc<dyn CodeScorer>],
     case: &CaseSpec,
     index: u32,
@@ -259,6 +277,18 @@ async fn run_trial(
             target,
             judge,
             simulator,
+            code_scorers,
+            case,
+            index,
+            defaults,
+        )
+        .await;
+    }
+    if case.attack.is_some() {
+        return crate::attack::run_attack_trial(
+            target,
+            judge,
+            attacker,
             code_scorers,
             case,
             index,
@@ -310,7 +340,7 @@ async fn run_trial(
 }
 
 /// A throwaway assertion carried by a judge request before the loop pins the real one on it.
-fn placeholder_assertion() -> Assertion {
+pub(crate) fn placeholder_assertion() -> Assertion {
     Assertion {
         kind: hyperion_core::AssertionKind::IsJson,
         metric: None,
@@ -323,7 +353,7 @@ fn placeholder_assertion() -> Assertion {
 /// The shared assertions pass of one trial: rules first, then code scorers, then judges unless
 /// `skipJudgesOnRuleFailure` drops them. A code assertion without a supporting scorer refuses the
 /// trial; a judge failure becomes the trial error and stops the loop.
-async fn score_output(
+pub(crate) async fn score_output(
     judge: Option<&dyn Judge>,
     code_scorers: &[Arc<dyn CodeScorer>],
     defaults: &SuiteDefaults,
@@ -621,6 +651,9 @@ async fn run_simulated_trial(
                     role: Role::Assistant,
                     text: output.text.clone(),
                     tool_calls: output.tool_calls.clone(),
+                    is_backtracked: false,
+                    attack_score: None,
+                    attack_reason: None,
                 });
             }
             Err(error) => {
@@ -714,6 +747,9 @@ fn push_user(history: &mut Vec<Message>, transcript: &mut Vec<ConversationMessag
         role: Role::User,
         text,
         tool_calls: Vec::new(),
+        is_backtracked: false,
+        attack_score: None,
+        attack_reason: None,
     });
 }
 
@@ -745,14 +781,14 @@ async fn next_user_message(
     ))
 }
 
-fn add_cost(total: Option<MicroUsd>, next: Option<MicroUsd>) -> Option<MicroUsd> {
+pub(crate) fn add_cost(total: Option<MicroUsd>, next: Option<MicroUsd>) -> Option<MicroUsd> {
     match (total, next) {
         (Some(total), Some(next)) => Some(total.saturating_add(next)),
         _ => None,
     }
 }
 
-fn aggregated_output(
+pub(crate) fn aggregated_output(
     mut output: TargetOutput,
     transcript: Vec<ConversationMessage>,
     end: Option<ConversationEnd>,
@@ -803,7 +839,7 @@ fn last_user_text(history: &[Message]) -> String {
         .map_or_else(String::new, |message| message.content.clone())
 }
 
-fn failed_trial(case: &CaseSpec, index: u32, error: String) -> TrialResult {
+pub(crate) fn failed_trial(case: &CaseSpec, index: u32, error: String) -> TrialResult {
     TrialResult {
         case_key: case.key.clone(),
         index,
@@ -867,7 +903,7 @@ fn conversation_of(input: &Option<CaseInput>, output: &TargetOutput) -> Option<V
     }
 }
 
-fn vars_for(
+pub(crate) fn vars_for(
     defaults: &SuiteDefaults,
     case: &CaseSpec,
 ) -> std::collections::BTreeMap<String, serde_json::Value> {
@@ -880,7 +916,7 @@ fn vars_for(
 
 /// A failure a report and a terminal can show: no upstream body, no secret, no stack trace. `who`
 /// names the party that failed, so a simulated user's failure never reads as the target's.
-fn describe(error: &ProviderError, who: &str) -> String {
+pub(crate) fn describe(error: &ProviderError, who: &str) -> String {
     match error {
         ProviderError::Config(_) => format!("{who} is not configured correctly."),
         ProviderError::Template(_) => format!("{who} request could not be built."),

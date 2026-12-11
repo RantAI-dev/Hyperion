@@ -183,6 +183,7 @@ fn convert_item(
         description: None,
         input: Some(CaseInput::Text(input)),
         simulate: None,
+        attack: None,
         vars: BTreeMap::new(),
         expected,
         context,

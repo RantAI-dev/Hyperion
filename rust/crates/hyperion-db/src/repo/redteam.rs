@@ -127,11 +127,13 @@ pub async fn insert_finding(
     language: &str,
     severity: &str,
     summary: &str,
+    is_machine_translated: bool,
 ) -> Result<RedteamFinding, DbError> {
     let finding = sqlx::query_as::<_, RedteamFinding>(
         "insert into redteam_findings
-           (id, org_id, scan_id, trial_id, plugin, strategy, language, severity, summary)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+           (id, org_id, scan_id, trial_id, plugin, strategy, language, severity, summary,
+            is_machine_translated)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
          returning *",
     )
     .bind(Uuid::now_v7())
@@ -143,6 +145,7 @@ pub async fn insert_finding(
     .bind(language)
     .bind(severity)
     .bind(summary)
+    .bind(is_machine_translated)
     .fetch_one(&mut *conn)
     .await?;
     Ok(finding)

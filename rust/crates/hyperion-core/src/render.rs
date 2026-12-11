@@ -59,6 +59,31 @@ pub fn render_case(
             simulate.opening_message = Some(renderer.text("simulate/openingMessage", opening)?);
         }
     }
+    if let Some(attack) = &mut rendered.attack {
+        attack.goal = renderer.text("attack/goal", &attack.goal)?;
+        if let Some(seed) = &mut attack.seed {
+            *seed = match seed {
+                crate::suite::CaseInput::Text(text) => {
+                    crate::suite::CaseInput::Text(renderer.text("attack/seed", text)?)
+                }
+                crate::suite::CaseInput::Messages(messages) => crate::suite::CaseInput::Messages(
+                    messages
+                        .iter()
+                        .enumerate()
+                        .map(|(index, message)| {
+                            Ok(crate::output::Message {
+                                role: message.role,
+                                content: renderer.text(
+                                    &format!("attack/seed/{index}/content"),
+                                    &message.content,
+                                )?,
+                            })
+                        })
+                        .collect::<Result<Vec<_>, RenderError>>()?,
+                ),
+            };
+        }
+    }
     if let Some(expected) = &case.expected {
         rendered.expected = Some(renderer.text("expected", expected)?);
     }
@@ -228,6 +253,7 @@ mod tests {
             description: None,
             input: Some(CaseInput::Text("Hello {{ name }}".to_owned())),
             simulate: None,
+            attack: None,
             vars: BTreeMap::new(),
             expected: Some("Hi {{ name }}".to_owned()),
             context: vec!["Policy for {{ name }}".to_owned()],

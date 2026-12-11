@@ -297,6 +297,7 @@ async fn cases_suites_targets_and_versions_round_trip() {
         description: None,
         input: Some(CaseInput::Text("hello".to_owned())),
         simulate: None,
+        attack: None,
         vars: std::collections::BTreeMap::new(),
         expected: None,
         context: Vec::new(),

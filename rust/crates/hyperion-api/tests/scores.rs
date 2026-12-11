@@ -449,6 +449,7 @@ async fn a_script_assertion_is_refused_on_suite_source_push() {
             description: None,
             input: Some(hyperion_core::CaseInput::Text("hi".to_owned())),
             simulate: None,
+            attack: None,
             vars: Default::default(),
             expected: None,
             context: Vec::new(),

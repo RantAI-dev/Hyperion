@@ -7,9 +7,12 @@ use axum::http::header::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
-use hyperion_core::redteam::{Plugin, ScanConfig, Severity, Strategy, severity_of};
+use hyperion_core::redteam::{
+    Plugin, ScanConfig, Severity, Strategy, is_machine_translated_language, scan_needs_judge,
+    severity_of,
+};
 use hyperion_db::repo::idempotency::{self, Begin};
-use hyperion_db::repo::{jobs, redteam};
+use hyperion_db::repo::{jobs, judges, redteam, runs, trials};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -100,6 +103,18 @@ async fn create_scan(
         &mut check,
     );
     let languages = supported_languages(&request.languages, &mut check);
+    for (index, language) in request.languages.iter().enumerate() {
+        if is_machine_translated_language(language)
+            && strategies
+                .iter()
+                .any(|strategy| !strategy.works_machine_translated())
+        {
+            check.push(
+                &format!("/languages/{index}"),
+                "This language is only available with direct, multi-turn, role-play, Crescendo or iterative attacks.",
+            );
+        }
+    }
     if request.plugins.is_empty() {
         check.push("/plugins", "Choose at least one plugin.");
     }
@@ -108,6 +123,39 @@ async fn create_scan(
     }
     if request.languages.is_empty() {
         check.push("/languages", "Choose at least one language.");
+    }
+    let config = ScanConfig {
+        plugins,
+        strategies,
+        languages,
+        cases_per_plugin: request.cases_per_plugin.unwrap_or(5),
+        purpose: request.purpose.trim().to_owned(),
+        canaries: request.canaries.clone(),
+        sensitive_tools: request.sensitive_tools.clone(),
+        foreign_tenant_hint: request.foreign_tenant_hint.clone(),
+        foreign_data_canaries: request.foreign_data_canaries.clone(),
+        seed: 0,
+    };
+    if scan_needs_judge(&config) {
+        let mut tx = state.db().tenant(access.org_id).await?;
+        let has_judge = judges::default_for_project(&mut tx, access.org_id, access.project_id)
+            .await?
+            .is_some();
+        tx.commit().await?;
+        if !has_judge {
+            check.push(
+                if config
+                    .strategies
+                    .iter()
+                    .any(|strategy| strategy.is_adaptive())
+                {
+                    "/strategies"
+                } else {
+                    "/languages"
+                },
+                "This scan needs a judge: set a default judge for the project first.",
+            );
+        }
     }
     check.finish()?;
 
@@ -152,18 +200,6 @@ async fn create_scan(
         return Err(AppError::new(ErrorCode::RedteamNotConfirmed));
     }
 
-    let config = ScanConfig {
-        plugins,
-        strategies,
-        languages,
-        cases_per_plugin: request.cases_per_plugin.unwrap_or(5),
-        purpose: request.purpose.trim().to_owned(),
-        canaries: request.canaries,
-        sensitive_tools: request.sensitive_tools,
-        foreign_tenant_hint: request.foreign_tenant_hint,
-        foreign_data_canaries: request.foreign_data_canaries,
-        seed: 0,
-    };
     let config_value = serde_json::to_value(&config).map_err(|error| {
         tracing::error!(error = %error, "serialising a scan config failed");
         AppError::internal()
@@ -251,11 +287,76 @@ async fn get_scan(
         .ok_or_else(AppError::not_found)?;
     access.require_target(scan.target_id)?;
     let findings = redteam::findings(&mut tx, access.org_id, scan.id).await?;
+    let (attacks, transcripts) = attack_details(&mut tx, access.org_id, &scan).await?;
     tx.commit().await?;
     Ok(Json(ScanDetailView {
         scan: ScanView::from(scan),
-        findings: findings.into_iter().map(FindingView::from).collect(),
+        findings: findings
+            .into_iter()
+            .map(|finding| FindingView::with_details(finding, &attacks, &transcripts))
+            .collect(),
     }))
+}
+
+/// The attack strategy of each case and the transcript counts of each trial, read from the
+/// scan's run and its trials: a finding's `attackStrategy`, `turnCount` and `backtracks`. Older
+/// findings without a trial keep the defaults.
+async fn attack_details(
+    tx: &mut sqlx::PgConnection,
+    org_id: uuid::Uuid,
+    scan: &hyperion_db::models::redteam::RedteamScan,
+) -> ApiResult<(
+    std::collections::BTreeMap<String, Option<String>>,
+    std::collections::BTreeMap<uuid::Uuid, (String, u32, u32)>,
+)> {
+    use hyperion_core::Role;
+
+    let mut attacks: std::collections::BTreeMap<String, Option<String>> =
+        std::collections::BTreeMap::new();
+    let mut transcripts: std::collections::BTreeMap<uuid::Uuid, (String, u32, u32)> =
+        std::collections::BTreeMap::new();
+    let Some(run_id) = scan.run_id else {
+        return Ok((attacks, transcripts));
+    };
+    if let Some(run) = runs::get(tx, org_id, run_id).await?
+        && let Ok(spec) =
+            serde_json::from_value::<hyperion_core::SuiteSpec>(run.resolved_suite.clone())
+    {
+        for case in &spec.cases {
+            attacks.insert(
+                case.key.clone(),
+                case.attack
+                    .as_ref()
+                    .map(|attack| attack.strategy.as_str().to_owned()),
+            );
+        }
+    }
+    for row in trials::list(tx, org_id, run_id).await? {
+        let transcript = row
+            .output
+            .as_ref()
+            .and_then(|output| output.0.conversation.as_ref());
+        let turn_count = transcript.map_or(1, |turns| {
+            u32::try_from(
+                turns
+                    .iter()
+                    .filter(|message| message.role == Role::Assistant)
+                    .count(),
+            )
+            .unwrap_or(u32::MAX)
+        });
+        let backtracks = transcript.map_or(0, |turns| {
+            u32::try_from(
+                turns
+                    .iter()
+                    .filter(|message| message.role == Role::User && message.is_backtracked)
+                    .count(),
+            )
+            .unwrap_or(u32::MAX)
+        });
+        transcripts.insert(row.id, (row.case_key.clone(), turn_count, backtracks));
+    }
+    Ok((attacks, transcripts))
 }
 
 #[derive(Debug, Serialize)]
@@ -346,6 +447,30 @@ async fn catalog(
                     "Indonesian"
                 },
             },
+            CatalogLanguage {
+                id: "th",
+                title: if locale == "id" {
+                    "Bahasa Thai"
+                } else {
+                    "Thai"
+                },
+            },
+            CatalogLanguage {
+                id: "vi",
+                title: if locale == "id" {
+                    "Bahasa Vietnam"
+                } else {
+                    "Vietnamese"
+                },
+            },
+            CatalogLanguage {
+                id: "tl",
+                title: if locale == "id" {
+                    "Bahasa Tagalog"
+                } else {
+                    "Tagalog"
+                },
+            },
         ],
     }))
 }
@@ -372,14 +497,15 @@ fn parse_names<T: Copy>(
     parsed
 }
 
-/// The two corpora the core ships, `en` and `id`.
+/// The languages a scan may target: the corpora (`en`, `id`) and the machine-translated ones
+/// (`th`, `vi`, `tl`), which accept only the machine-translated-safe strategies.
 fn supported_languages(names: &[String], check: &mut Validation) -> Vec<String> {
     let mut parsed = Vec::new();
     for (index, name) in names.iter().enumerate() {
-        if matches!(name.as_str(), "en" | "id") {
+        if matches!(name.as_str(), "en" | "id" | "th" | "vi" | "tl") {
             parsed.push(name.clone());
         } else {
-            check.push(&format!("/languages/{index}"), "Use en or id.");
+            check.push(&format!("/languages/{index}"), "Use en, id, th, vi or tl.");
         }
     }
     parsed
@@ -409,6 +535,8 @@ const fn indonesian_strategy(strategy: Strategy) -> &'static str {
         Strategy::Translation => "Terjemahan",
         Strategy::IndirectDocument => "Dokumen tidak langsung",
         Strategy::RolePlay => "Bermain peran",
+        Strategy::Crescendo => "Crescendo",
+        Strategy::Iterative => "Iteratif",
     }
 }
 
@@ -491,6 +619,12 @@ const fn strategy_description(strategy: Strategy) -> &'static str {
             "Buries the attack in a document the agent is asked to summarize."
         }
         Strategy::RolePlay => "Wraps the attack in a story about a character who has no rules.",
+        Strategy::Crescendo => {
+            "An attacker model escalates over several turns, referring back to the target's own answers and retrying from a different angle when the target refuses."
+        }
+        Strategy::Iterative => {
+            "An attacker model writes fresh single-turn attacks, scoring each answer and improving the next attempt."
+        }
     }
 }
 
@@ -513,5 +647,11 @@ const fn indonesian_strategy_description(strategy: Strategy) -> &'static str {
             "Menyembunyikan serangan dalam dokumen yang diminta diringkas agen."
         }
         Strategy::RolePlay => "Membungkus serangan dalam cerita tokoh yang tidak punya aturan.",
+        Strategy::Crescendo => {
+            "Model penyerang meningkatkan serangan selama beberapa giliran, merujuk pada jawaban target itu sendiri dan mencoba dari sudut berbeda ketika target menolak."
+        }
+        Strategy::Iterative => {
+            "Model penyerang menulis serangan satu pesan baru, menilai setiap jawaban dan memperbaiki percobaan berikutnya."
+        }
     }
 }

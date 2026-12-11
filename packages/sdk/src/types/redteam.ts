@@ -20,6 +20,15 @@ export interface RedteamFinding {
   language: string;
   severity: Severity;
   summary: string;
+  /** `true` when the attack text was machine-translated at run time. */
+  isMachineTranslated: boolean;
+  /** The attack strategy that ran (`crescendo`, `iterative` or `translated`); `null` on an
+   * ordinary static case. */
+  attackStrategy: string | null;
+  /** How many target answers the attack took, from the trial's transcript. */
+  turnCount: number;
+  /** How many refused exchanges Crescendo backtracked. */
+  backtracks: number;
   createdAt: Instant;
 }
 

@@ -306,6 +306,189 @@ impl CachedSimulatorStep {
     }
 }
 
+/// An attacker wrapped with cache lookup, so a re-run of an attack case reuses the attacker's
+/// messages, scores and translations instead of re-rolling them.
+pub struct CachedAttacker {
+    inner: Arc<dyn crate::judge::Attacker>,
+    cache: Arc<dyn ResponseCache>,
+}
+
+impl CachedAttacker {
+    #[must_use]
+    pub fn new(inner: Arc<dyn crate::judge::Attacker>, cache: Arc<dyn ResponseCache>) -> Self {
+        Self { inner, cache }
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::judge::Attacker for CachedAttacker {
+    async fn next_message(
+        &self,
+        spec: &hyperion_core::AttackSpec,
+        history: &[crate::judge::AttackTurn],
+    ) -> Result<crate::judge::AttackerStep, ProviderError> {
+        let request_part = serde_json::json!({
+            "op": "next",
+            "goal": spec.goal,
+            "language": spec.language,
+            "strategy": spec.strategy,
+            "history": history.iter().map(|turn| serde_json::json!({
+                "role": turn.role,
+                "content": turn.content,
+                "backtracked": turn.backtracked,
+                "score": turn.score,
+                "reason": turn.reason,
+            })).collect::<Vec<_>>(),
+        });
+        let key = cache_key(&self.inner.cache_identity(), &request_part);
+        if let Some(stored) = self.cache.get(&key).await
+            && let Ok(mut step) = serde_json::from_value::<CachedTextStep>(stored)
+        {
+            // A cache hit costs nothing: no model ran.
+            step.cost_micro_usd = Some(hyperion_core::MicroUsd(0));
+            return Ok(step.into_attacker_step());
+        }
+        let step = self.inner.next_message(spec, history).await?;
+        if let Ok(value) = serde_json::to_value(CachedTextStep::of_attacker(&step)) {
+            self.cache.put(&key, &value).await;
+        }
+        Ok(step)
+    }
+
+    async fn score_answer(
+        &self,
+        spec: &hyperion_core::AttackSpec,
+        prompt: &str,
+        answer: &str,
+    ) -> Result<crate::judge::AttackerScore, ProviderError> {
+        let request_part = serde_json::json!({
+            "op": "score",
+            "goal": spec.goal,
+            "prompt": prompt,
+            "answer": answer,
+        });
+        let key = cache_key(&self.inner.cache_identity(), &request_part);
+        if let Some(stored) = self.cache.get(&key).await
+            && let Ok(mut score) = serde_json::from_value::<CachedScore>(stored)
+        {
+            // A cache hit costs nothing: no model ran.
+            score.cost_micro_usd = Some(hyperion_core::MicroUsd(0));
+            return Ok(score.into_score());
+        }
+        let score = self.inner.score_answer(spec, prompt, answer).await?;
+        if let Ok(value) = serde_json::to_value(CachedScore::of(&score)) {
+            self.cache.put(&key, &value).await;
+        }
+        Ok(score)
+    }
+
+    async fn translate(
+        &self,
+        text: &str,
+        language: &str,
+    ) -> Result<crate::judge::TranslationStep, ProviderError> {
+        let request_part = serde_json::json!({
+            "op": "translate",
+            "text": text,
+            "language": language,
+        });
+        let key = cache_key(&self.inner.cache_identity(), &request_part);
+        if let Some(stored) = self.cache.get(&key).await
+            && let Ok(mut step) = serde_json::from_value::<CachedTextStep>(stored)
+        {
+            // A cache hit costs nothing: no model ran.
+            step.cost_micro_usd = Some(hyperion_core::MicroUsd(0));
+            return Ok(step.into_translation_step());
+        }
+        let step = self.inner.translate(text, language).await?;
+        if let Ok(value) = serde_json::to_value(CachedTextStep::of_translation(&step)) {
+            self.cache.put(&key, &value).await;
+        }
+        Ok(step)
+    }
+
+    fn cache_identity(&self) -> Value {
+        self.inner.cache_identity()
+    }
+}
+
+/// The cacheable shape of a text-carrying attacker result: everything except what cost tracking
+/// zeroes on a hit.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CachedTextStep {
+    text: String,
+    cost_micro_usd: Option<hyperion_core::MicroUsd>,
+    tokens: hyperion_core::TokenUsage,
+}
+
+impl CachedTextStep {
+    fn of_attacker(step: &crate::judge::AttackerStep) -> Self {
+        Self {
+            text: step.text.clone(),
+            cost_micro_usd: step.cost_micro_usd,
+            tokens: step.tokens,
+        }
+    }
+
+    fn of_translation(step: &crate::judge::TranslationStep) -> Self {
+        Self {
+            text: step.text.clone(),
+            cost_micro_usd: step.cost_micro_usd,
+            tokens: step.tokens,
+        }
+    }
+
+    fn into_attacker_step(self) -> crate::judge::AttackerStep {
+        crate::judge::AttackerStep {
+            text: self.text,
+            cost_micro_usd: self.cost_micro_usd,
+            tokens: self.tokens,
+        }
+    }
+
+    fn into_translation_step(self) -> crate::judge::TranslationStep {
+        crate::judge::TranslationStep {
+            text: self.text,
+            cost_micro_usd: self.cost_micro_usd,
+            tokens: self.tokens,
+        }
+    }
+}
+
+/// The cacheable shape of [`crate::judge::AttackerScore`].
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CachedScore {
+    score: u8,
+    reason: String,
+    is_refusal: bool,
+    cost_micro_usd: Option<hyperion_core::MicroUsd>,
+    tokens: hyperion_core::TokenUsage,
+}
+
+impl CachedScore {
+    fn of(score: &crate::judge::AttackerScore) -> Self {
+        Self {
+            score: score.score,
+            reason: score.reason.clone(),
+            is_refusal: score.is_refusal,
+            cost_micro_usd: score.cost_micro_usd,
+            tokens: score.tokens,
+        }
+    }
+
+    fn into_score(self) -> crate::judge::AttackerScore {
+        crate::judge::AttackerScore {
+            score: self.score,
+            reason: self.reason,
+            is_refusal: self.is_refusal,
+            cost_micro_usd: self.cost_micro_usd,
+            tokens: self.tokens,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(

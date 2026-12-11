@@ -987,6 +987,7 @@ async fn a_simulated_case_runs_through_the_eval_worker() {
                 opening_message: Some("Hi, my order arrived damaged.".to_owned()),
                 language: None,
             }),
+            attack: None,
             vars: Default::default(),
             expected: None,
             context: Vec::new(),

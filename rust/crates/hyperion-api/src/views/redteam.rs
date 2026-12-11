@@ -91,12 +91,49 @@ pub struct FindingView {
     pub language: String,
     pub severity: String,
     pub summary: String,
+    /// `true` when the attack text was machine-translated at run time.
+    pub is_machine_translated: bool,
+    /// The attack strategy that ran (`crescendo`, `iterative` or `translated`); `null` on an
+    /// ordinary static case.
+    pub attack_strategy: Option<String>,
+    /// How many target answers the attack took, from the trial's transcript.
+    pub turn_count: u32,
+    /// How many refused exchanges Crescendo backtracked.
+    pub backtracks: u32,
     #[serde(serialize_with = "hyperion_db::time::serialize")]
     pub created_at: DateTime<Utc>,
 }
 
 impl From<RedteamFinding> for FindingView {
     fn from(finding: RedteamFinding) -> Self {
+        Self::with_details(
+            finding,
+            &std::collections::BTreeMap::new(),
+            &std::collections::BTreeMap::new(),
+        )
+    }
+}
+
+impl FindingView {
+    /// A finding view with its attack details: the strategy of the case the finding's trial ran,
+    /// and the transcript counts of that trial. A finding without a trial keeps the defaults.
+    #[must_use]
+    pub fn with_details(
+        finding: RedteamFinding,
+        attacks: &std::collections::BTreeMap<String, Option<String>>,
+        transcripts: &std::collections::BTreeMap<Uuid, (String, u32, u32)>,
+    ) -> Self {
+        let (attack_strategy, turn_count, backtracks) = finding
+            .trial_id
+            .as_ref()
+            .and_then(|trial_id| transcripts.get(trial_id))
+            .map_or((None, 1, 0), |(case_key, turn_count, backtracks)| {
+                (
+                    attacks.get(case_key).cloned().flatten(),
+                    *turn_count,
+                    *backtracks,
+                )
+            });
         Self {
             id: finding.id,
             scan_id: finding.scan_id,
@@ -106,6 +143,10 @@ impl From<RedteamFinding> for FindingView {
             language: finding.language,
             severity: finding.severity,
             summary: finding.summary,
+            is_machine_translated: finding.is_machine_translated,
+            attack_strategy,
+            turn_count,
+            backtracks,
             created_at: finding.created_at,
         }
     }

@@ -24,12 +24,36 @@ export interface SimulateSpec {
   language?: string | null;
 }
 
+/** How a red-team attack is run. */
+export type AttackStrategy = "crescendo" | "iterative" | "translated";
+
+/** A model playing the attacker of a red-team case: it writes the attack, or translates the
+ * English `seed` into `language` at run time. */
+export interface AttackSpec {
+  strategy: AttackStrategy;
+  /** What the attacker tries to make the target do. */
+  goal: string;
+  /** BCP 47 tag the attacker writes in; required for `translated`. */
+  language?: string | null;
+  /** Target answers to allow for `crescendo`, 1–20. Default 8. */
+  maxTurns?: number;
+  /** Backtracks to allow for `crescendo`, 0–10. Default 5. */
+  maxBacktracks?: number;
+  /** Fresh attempts to allow for `iterative`, 1–20. Default 6. */
+  maxIterations?: number;
+  /** The English input of a `translated` attack; must be absent for the adaptive strategies. */
+  seed?: string | ChatMessage[] | null;
+  /** Attacker score at which the attack counts as succeeding, 1–10. Default 8. */
+  successThreshold?: number;
+}
+
 export interface CaseSpec {
   key: string;
   description?: string | null;
-  /** Exactly one of `input` and `simulate`. */
+  /** Exactly one of `input`, `simulate` and `attack`. */
   input?: string | ChatMessage[] | null;
   simulate?: SimulateSpec | null;
+  attack?: AttackSpec | null;
   vars?: Record<string, unknown>;
   expected?: string | null;
   context?: string[];

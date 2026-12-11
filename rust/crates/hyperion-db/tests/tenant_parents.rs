@@ -20,6 +20,7 @@ fn case_spec(key: &str) -> CaseSpec {
         description: None,
         input: Some(CaseInput::Text("hello".to_owned())),
         simulate: None,
+        attack: None,
         vars: std::collections::BTreeMap::new(),
         expected: None,
         context: Vec::new(),

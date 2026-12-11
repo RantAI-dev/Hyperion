@@ -157,6 +157,7 @@ fn convert_test(
         description,
         input: Some(CaseInput::Text(input_text)),
         simulate: None,
+        attack: None,
         vars,
         expected,
         context: Vec::new(),
