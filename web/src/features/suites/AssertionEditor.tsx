@@ -1,5 +1,6 @@
 import { X } from "lucide-react";
 import { useId, useRef, useState } from "react";
+import { PII_KINDS } from "../../lib/pii";
 import type { Assertion } from "../../lib/types";
 import {
   blankAssertion,
@@ -229,7 +230,7 @@ function ParamInput({
         <ListInput
           id={id}
           label="Only these kinds (empty means all)"
-          placeholder="email, phone, credit_card, nik, iban"
+          placeholder={PII_KINDS.map(([kind]) => kind).join(", ")}
           value={(a.kinds as string[] | undefined) ?? []}
           onChange={(next) => set({ kinds: next })}
         />
