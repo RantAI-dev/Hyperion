@@ -150,7 +150,7 @@ pub async fn list_for_user(
         "select o.id, o.slug, o.name, o.external_id, o.settings, m.role,
                 o.created_at, o.updated_at
          from orgs o join memberships m on m.org_id = o.id
-         where m.user_id = $1
+         where m.user_id = $1 and not m.is_suspended
          order by o.created_at desc, o.id desc",
     )
     .bind(user_id)

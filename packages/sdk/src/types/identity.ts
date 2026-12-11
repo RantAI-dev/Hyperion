@@ -90,6 +90,10 @@ export interface Member {
   email: string;
   name: string;
   role: Role;
+  /** SCIM suspended this membership; it no longer grants access. */
+  isSuspended: boolean;
+  /** The role comes from the identity provider's mapped groups, so an admin cannot set it. */
+  isRoleFromGroups: boolean;
   createdAt: Instant;
 }
 

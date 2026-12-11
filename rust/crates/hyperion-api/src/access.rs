@@ -8,7 +8,7 @@
 
 use axum::extract::{FromRequestParts, RawPathParams};
 use axum::http::request::Parts;
-use hyperion_db::repo::{memberships, orgs, projects};
+use hyperion_db::repo::{memberships, projects};
 use uuid::Uuid;
 
 use crate::auth::{Caller, CallerKind};
@@ -110,9 +110,16 @@ impl FromRequestParts<AppState> for OrgAccess {
         let role = match &caller.kind {
             CallerKind::User(user) => {
                 let mut tx = state.db().system().await?;
-                let role = memberships::role_of(&mut tx, org_id, user.user_id).await?;
+                let access = memberships::access_of(&mut tx, org_id, user.user_id).await?;
                 tx.commit().await?;
-                Some(role.ok_or_else(AppError::not_found)?)
+                match access {
+                    Some(access) if access.is_suspended => {
+                        return Err(AppError::forbidden()
+                            .message("Your access to this organisation is suspended."));
+                    }
+                    Some(access) => Some(access.role),
+                    None => return Err(AppError::not_found()),
+                }
             }
             CallerKind::ApiKey(key) => {
                 if key.project_id.is_some() {
@@ -235,17 +242,21 @@ impl FromRequestParts<AppState> for ProjectAccess {
         match &caller.kind {
             CallerKind::User(user) => {
                 let mut tx = state.db().system().await?;
-                let memberships = orgs::list_for_user(&mut tx, user.user_id).await?;
+                let memberships = memberships::for_user(&mut tx, user.user_id).await?;
                 tx.commit().await?;
                 for membership in memberships {
-                    let mut tx = state.db().tenant(membership.id).await?;
-                    let found = projects::get(&mut tx, membership.id, project_id).await?;
+                    let mut tx = state.db().tenant(membership.org_id).await?;
+                    let found = projects::get(&mut tx, membership.org_id, project_id).await?;
                     tx.commit().await?;
                     if found.is_some() {
-                        note_tenant(membership.id);
+                        if membership.is_suspended {
+                            return Err(AppError::forbidden()
+                                .message("Your access to this organisation is suspended."));
+                        }
+                        note_tenant(membership.org_id);
                         note_user(user.user_id);
                         return Ok(Self {
-                            org_id: membership.id,
+                            org_id: membership.org_id,
                             project_id,
                             caller,
                             role: Some(membership.role),

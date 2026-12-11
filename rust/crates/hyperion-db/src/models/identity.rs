@@ -136,6 +136,8 @@ pub struct Member {
     pub role: String,
     pub email: String,
     pub name: String,
+    pub is_suspended: bool,
+    pub is_role_from_groups: bool,
     #[serde(serialize_with = "crate::time::serialize")]
     pub created_at: DateTime<Utc>,
 }

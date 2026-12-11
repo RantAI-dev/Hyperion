@@ -34,6 +34,7 @@ pub mod reports;
 pub mod run_data;
 pub mod runs;
 pub mod schemas;
+pub mod scim;
 pub mod scores;
 pub mod secrets;
 pub mod sso;
@@ -90,4 +91,5 @@ pub fn router() -> Router<AppState> {
         .merge(redteam::routes())
         .merge(overview::routes())
         .merge(schemas::routes())
+        .merge(scim::routes())
 }

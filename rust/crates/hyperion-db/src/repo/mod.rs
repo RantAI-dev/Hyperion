@@ -25,6 +25,7 @@ pub mod prompts;
 pub mod redteam;
 pub mod response_cache;
 pub mod runs;
+pub mod scim;
 pub mod scores;
 pub mod secrets;
 pub mod sessions;
