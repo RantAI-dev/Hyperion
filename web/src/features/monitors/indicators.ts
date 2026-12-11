@@ -68,3 +68,13 @@ export function indicatorOf(id: string): Indicator {
     format: (v) => (v === null ? "No data" : v.toFixed(2)),
   };
 }
+
+/** A measured value as a person reads it; a partial value left out unpriced traces, so it is a floor. */
+export function indicatorValue(
+  indicator: Indicator,
+  value: number | null,
+  isPartial: boolean,
+): string {
+  if (value === null) return indicator.format(null);
+  return isPartial ? `at least ${indicator.format(value)}` : indicator.format(value);
+}

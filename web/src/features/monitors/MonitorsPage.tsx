@@ -12,7 +12,7 @@ import { api } from "../../lib/api";
 import { ago, span, when } from "../../lib/format";
 import { usePaged, useProjectId } from "../../lib/hooks";
 import type { Alert, Slo } from "../../lib/types";
-import { indicatorOf } from "./indicators";
+import { indicatorOf, indicatorValue } from "./indicators";
 import { Scoring } from "./Scoring";
 import { SloDialog } from "./SloDialog";
 import { Webhooks } from "./Webhooks";
@@ -117,7 +117,7 @@ function Slos({ projectId }: { projectId: string }) {
                       <td className="num-cell">
                         {s.comparator === "lte" ? "at most" : "at least"} {ind.format(s.objective)}
                       </td>
-                      <td className="num">{ind.format(s.lastValue)}</td>
+                      <td className="num">{indicatorValue(ind, s.lastValue, s.isValuePartial)}</td>
                       <td>
                         {s.isEnabled ? (
                           <Mark tone={state.tone}>{state.label}</Mark>
@@ -165,6 +165,15 @@ function Slos({ projectId }: { projectId: string }) {
 
 function Alerts({ projectId }: { projectId: string }) {
   const alerts = usePaged<Alert>(["alerts", projectId], `/v1/projects/${projectId}/alerts`);
+  // The same cached list the objectives tab reads: an alert carries its objective's id, not its units.
+  const slos = usePaged<Slo>(["slos", projectId], `/v1/projects/${projectId}/slos`);
+  const alertValue = (a: Alert) => {
+    const slo = slos.rows.find((s) => s.id === a.sloId);
+    if (slo) return indicatorValue(indicatorOf(slo.indicator), a.value, a.isValuePartial);
+    // The objective was deleted or is past the first page: show the number without units.
+    if (a.value === null) return "—";
+    return `${a.isValuePartial ? "at least " : ""}${a.value.toLocaleString()}`;
+  };
   if (alerts.isPending) return <SkeletonRows rows={6} />;
   if (alerts.isError) return <ErrorCallout error={alerts.error} retry={() => alerts.refetch()} />;
   if (alerts.rows.length === 0) {
@@ -197,7 +206,7 @@ function Alerts({ projectId }: { projectId: string }) {
                   <Mark tone="pass">Resolved</Mark>
                 )}
               </td>
-              <td className="num">{a.value === null ? "–" : a.value.toLocaleString()}</td>
+              <td className="num">{alertValue(a)}</td>
               <td>{when(a.firedAt)}</td>
               <td className="faint">{a.resolvedAt ? when(a.resolvedAt) : "Still firing"}</td>
             </tr>
