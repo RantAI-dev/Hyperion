@@ -502,15 +502,20 @@ pub async fn upsert_span(
 }
 
 /// The change one export makes to a trace row. The API maps a decoded delta onto it; the same
-/// merge rule applies: root text only from a request that carried a root span, earlier start and
-/// later end, and context fields never cleared.
+/// merge rule applies: explicit root text wins and is final; derived text keeps the earliest
+/// candidate start for input and the latest candidate end for output across batches; earlier start
+/// and later end, and context fields never cleared.
 pub struct NewTraceDelta<'a> {
     pub trace_id: &'a str,
     pub has_root_span: bool,
     pub has_error: bool,
     pub name: Option<&'a str>,
     pub input: Option<&'a str>,
+    /// The candidate span's start when `input` was derived; `None` with an input means explicit.
+    pub input_derived_at: Option<DateTime<Utc>>,
     pub output: Option<&'a str>,
+    /// The candidate span's end when `output` was derived; `None` with an output means explicit.
+    pub output_derived_at: Option<DateTime<Utc>>,
     pub model: Option<&'a str>,
     pub session_id: Option<&'a str>,
     pub external_user_id: Option<&'a str>,
@@ -523,9 +528,11 @@ pub struct NewTraceDelta<'a> {
     pub ended_at: Option<DateTime<Utc>>,
 }
 
-/// Merges one delta into the trace row, following the merge rule on [`NewTraceDelta`]. The second
-/// value is true when the row was created by this call, which is what a "new finished trace" means
-/// for online evaluation.
+/// Merges one delta into the trace row, following the merge rule on [`NewTraceDelta`]. Explicit
+/// text overwrites derived text; a derived input replaces the stored one only when its candidate
+/// started earlier, and a derived output only when its candidate ended later. The second value is
+/// true when the row was created by this call, which is what a "new finished trace" means for
+/// online evaluation.
 ///
 /// # Errors
 /// A driver error.
@@ -542,10 +549,10 @@ pub async fn upsert_trace(
     let inserted = sqlx::query_scalar::<_, Uuid>(
         "insert into traces
            (id, org_id, project_id, trace_id, session_id, external_user_id, name, target_key,
-            target_version, environment, status, input, output, model, tags, run_id, started_at,
-            ended_at)
+            target_version, environment, status, input, input_derived_at, output, output_derived_at,
+            model, tags, run_id, started_at, ended_at)
          values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
-                 $18)
+                 $18, $19, $20)
          on conflict (project_id, trace_id) do nothing
          returning id",
     )
@@ -561,7 +568,9 @@ pub async fn upsert_trace(
     .bind(delta.environment)
     .bind(status)
     .bind(delta.input)
+    .bind(delta.input_derived_at)
     .bind(delta.output)
+    .bind(delta.output_derived_at)
     .bind(delta.model)
     .bind(delta.tags)
     .bind(delta.run_id)
@@ -600,19 +609,51 @@ pub async fn upsert_trace(
                environment = coalesce(environment, $7),
                run_id = coalesce(run_id, $8),
                name = case when $9 then $10 else name end,
-               input = case when $9 then coalesce($11, input) else input end,
-               output = case when $9 then coalesce($12, output) else output end,
-               model = case when $9 then coalesce($13, model) else model end,
-               status = case when $14 then 'error' else status end,
+               -- Explicit text ($12/$14 null) replaces anything. A derived input wins when its
+               -- candidate started earlier; a derived output when its candidate ended later.
+               input = case
+                 when $11::text is null then input
+                 when $12::timestamptz is null then $11
+                 when input is null then $11
+                 when input_derived_at is null then input
+                 when $12 < input_derived_at then $11
+                 else input
+               end,
+               input_derived_at = case
+                 when $11::text is null then input_derived_at
+                 when $12::timestamptz is null then null
+                 when input is null then $12
+                 when input_derived_at is null then input_derived_at
+                 when $12 < input_derived_at then $12
+                 else input_derived_at
+               end,
+               output = case
+                 when $13::text is null then output
+                 when $14::timestamptz is null then $13
+                 when output is null then $13
+                 when output_derived_at is null then output
+                 when $14 > output_derived_at then $13
+                 else output
+               end,
+               output_derived_at = case
+                 when $13::text is null then output_derived_at
+                 when $14::timestamptz is null then null
+                 when output is null then $14
+                 when output_derived_at is null then output_derived_at
+                 when $14 > output_derived_at then $14
+                 else output_derived_at
+               end,
+               model = case when $9 then coalesce($15, model) else model end,
+               status = case when $16 then 'error' else status end,
                tags = (
                  select coalesce(array_agg(distinct tag), '{}')
-                 from unnest(tags || $15) as tag
+                 from unnest(tags || $17) as tag
                ),
-               started_at = least(started_at, $16),
+               started_at = least(started_at, $18),
                ended_at = case
-                 when $17::timestamptz is null then ended_at
-                 when ended_at is null then $17
-                 else greatest(ended_at, $17)
+                 when $19::timestamptz is null then ended_at
+                 when ended_at is null then $19
+                 else greatest(ended_at, $19)
                end,
                updated_at = now()
              where org_id = $1 and id = $2
@@ -629,7 +670,9 @@ pub async fn upsert_trace(
     .bind(delta.has_root_span)
     .bind(name)
     .bind(delta.input)
+    .bind(delta.input_derived_at)
     .bind(delta.output)
+    .bind(delta.output_derived_at)
     .bind(delta.model)
     .bind(delta.has_error)
     .bind(delta.tags)
