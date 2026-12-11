@@ -60,11 +60,12 @@ jobs:
       matrix:
         include:
           # Ubuntu 22.04 links glibc 2.35, so the binary runs on most distributions still supported.
-          - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04, run: "" }
-          - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm, run: "" }
-          - { target: aarch64-apple-darwin, os: macos-15, run: "" }
-          # Cross-built on Apple silicon and smoke-tested under Rosetta.
-          - { target: x86_64-apple-darwin, os: macos-15, run: "arch -x86_64" }
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04, run: "", install: true }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm, run: "", install: true }
+          - { target: aarch64-apple-darwin, os: macos-15, run: "", install: true }
+          # Cross-built on Apple silicon and smoke-tested under Rosetta. The install script on this
+          # runner rightly picks the arm64 archive, so it is tested by the job above.
+          - { target: x86_64-apple-darwin, os: macos-15, run: "arch -x86_64", install: false }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     name: build (${{ matrix.target }})
@@ -92,35 +93,21 @@ jobs:
           [ "$reported" = "hyperion $VERSION" ]
           test -f smoke/hyperion-${{ matrix.target }}/share/hyperion/web/index.html
           test -f smoke/hyperion-${{ matrix.target }}/share/hyperion/embed/hyperion.js
+      # The install script against this archive, from a local mirror, on the machine it is for.
+      # Here rather than in its own job, so it needs no second runner of a scarce kind.
+      - if: matrix.install
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          (cd dist && shasum -a 256 hyperion-*.tar.gz > SHA256SUMS && cat SHA256SUMS)
+          sh scripts/install.sh --base "file://$PWD/dist" --prefix "$RUNNER_TEMP/hyperion"
+          [ "$("$RUNNER_TEMP/hyperion/bin/hyperion" --version)" = "hyperion $VERSION" ]
+          test -f "$RUNNER_TEMP/hyperion/share/hyperion/web/index.html"
       - uses: actions/upload-artifact@v4
         with:
           name: archive-${{ matrix.target }}
           path: dist/hyperion-${{ matrix.target }}.tar.gz
           if-no-files-found: error
-
-  # The install script against the archives this run built, served from a local directory.
-  install:
-    needs: [version, build]
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-22.04, ubuntu-22.04-arm, macos-15]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: archive-*
-          path: mirror
-          merge-multiple: true
-      - env:
-          VERSION: ${{ needs.version.outputs.version }}
-        run: |
-          (cd mirror && shasum -a 256 *.tar.gz > SHA256SUMS && cat SHA256SUMS)
-          sh scripts/install.sh --base "file://$PWD/mirror" --prefix "$RUNNER_TEMP/hyperion"
-          [ "$("$RUNNER_TEMP/hyperion/bin/hyperion" --version)" = "hyperion $VERSION" ]
-          test -f "$RUNNER_TEMP/hyperion/share/hyperion/web/index.html"
 
   image:
     needs: [version, build]
@@ -181,7 +168,7 @@ jobs:
             'hyperion --version && test -f /opt/hyperion/share/hyperion/web/index.html'
 
   release:
-    needs: [version, build, install, image]
+    needs: [version, build, image]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 10
