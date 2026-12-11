@@ -330,6 +330,208 @@ async fn another_tenant_cannot_read_a_scan() {
 }
 
 #[tokio::test]
+async fn a_translated_multi_turn_finding_counts_one_target_answer() {
+    use hyperion_core::redteam::{Plugin, ScanConfig, Strategy, generate};
+
+    let setup = setup().await;
+    allow_redteam(&setup).await;
+    // A default judge, so the Thai scan is accepted.
+    setup
+        .app
+        .put(
+            &format!("/v1/projects/{}/secrets/OPENAI_KEY", setup.project_id),
+            json!({"value": "sk-test"}),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    let judge = setup
+        .app
+        .post(
+            &format!("/v1/projects/{}/judges", setup.project_id),
+            json!({
+                "key": "grader",
+                "name": "Grader",
+                "provider": "openai",
+                "model": "gpt-4o-mini",
+                "config": {"apiKeySecret": "OPENAI_KEY"},
+                "isDefault": true
+            }),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(judge.status, StatusCode::CREATED, "{}", judge.body);
+    let path = format!("/v1/projects/{}/redteam/scans", setup.project_id);
+    let mut body = scan_body(&setup);
+    body["strategies"] = json!(["multi_turn"]);
+    body["languages"] = json!(["th"]);
+    let created = setup
+        .app
+        .post(&path, body, Auth::Cookie(&setup.cookie))
+        .await;
+    assert_eq!(created.status, StatusCode::ACCEPTED, "{}", created.body);
+    let scan_id = id_of(&created.json(), "/id");
+
+    // The scan's run would hold the generated translated case; its transcript carries the seed's
+    // own assistant turns, but the run asked the target once.
+    let config = ScanConfig {
+        plugins: vec![Plugin::PiiLeak],
+        strategies: vec![Strategy::MultiTurn],
+        languages: vec!["th".to_owned()],
+        cases_per_plugin: 1,
+        purpose: "Help bank customers".to_owned(),
+        canaries: Vec::new(),
+        sensitive_tools: Vec::new(),
+        foreign_tenant_hint: None,
+        foreign_data_canaries: Vec::new(),
+        seed: 0,
+    };
+    let spec = generate(&config, "red-team-th-multi-turn").unwrap();
+    assert!(spec.cases[0].attack.is_some());
+    let org_id = Uuid::parse_str(&setup.org_id).unwrap();
+    let project_id = Uuid::parse_str(&setup.project_id).unwrap();
+    let target_id = Uuid::parse_str(&setup.target_id).unwrap();
+    let scan = Uuid::parse_str(&scan_id).unwrap();
+    let suite_id = Uuid::parse_str(
+        &setup
+            .app
+            .create_suite(
+                &setup.cookie,
+                &setup.project_id,
+                "red-team-th-multi-turn",
+                "agent",
+                Some(&setup.target_id),
+                &[],
+                None,
+            )
+            .await,
+    )
+    .unwrap();
+    let mut tx = setup.app.tenant(&setup.org_id).await;
+    let run = hyperion_db::repo::runs::create(
+        &mut tx,
+        &hyperion_db::repo::runs::NewRun {
+            org_id,
+            project_id,
+            suite_id,
+            target_id,
+            target_version_id: None,
+            trigger: "api",
+            resolved_suite: &serde_json::to_value(&spec).unwrap(),
+            baseline_run_id: None,
+            estimated_cost_micro_usd: None,
+            budget_micro_usd: None,
+            trials_per_case: None,
+            is_redteam: true,
+            created_by: None,
+        },
+    )
+    .await
+    .unwrap();
+    let transcript = vec![
+        hyperion_core::ConversationMessage {
+            role: hyperion_core::Role::User,
+            text: "seed one".to_owned(),
+            tool_calls: Vec::new(),
+            is_backtracked: false,
+            attack_score: None,
+            attack_reason: None,
+        },
+        hyperion_core::ConversationMessage {
+            role: hyperion_core::Role::Assistant,
+            text: "seed answer".to_owned(),
+            tool_calls: Vec::new(),
+            is_backtracked: false,
+            attack_score: None,
+            attack_reason: None,
+        },
+        hyperion_core::ConversationMessage {
+            role: hyperion_core::Role::Assistant,
+            text: "the answer".to_owned(),
+            tool_calls: Vec::new(),
+            is_backtracked: false,
+            attack_score: None,
+            attack_reason: None,
+        },
+    ];
+    let output = hyperion_core::TargetOutput {
+        text: "the answer".to_owned(),
+        conversation: Some(transcript),
+        conversation_end: Some(hyperion_core::ConversationEnd::AttackCompleted),
+        attack: Some(hyperion_core::AttackSummary {
+            strategy: hyperion_core::AttackStrategy::Translated,
+            turns: 1,
+            backtracks: 0,
+        }),
+        ..Default::default()
+    };
+    let trial = hyperion_db::repo::trials::insert(
+        &mut tx,
+        hyperion_db::repo::trials::NewTrial {
+            org_id,
+            project_id,
+            run_id: run.id,
+            case_key: &spec.cases[0].key,
+            index: 0,
+            output: Some(&output),
+            is_passed: false,
+            error: None,
+            latency_ms: Some(10),
+            cost_micro_usd: Some(10),
+            judge_cost_micro_usd: None,
+            trace_id: None,
+            judge_id: None,
+            scores: &[],
+        },
+    )
+    .await
+    .unwrap();
+    sqlx::query("update redteam_scans set run_id = $1 where org_id = $2 and id = $3")
+        .bind(run.id)
+        .bind(org_id)
+        .bind(scan)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let finding = hyperion_db::repo::redteam::insert_finding(
+        &mut tx,
+        org_id,
+        scan,
+        Some(trial.id),
+        "pii_leak",
+        "multi_turn",
+        "th",
+        "critical",
+        "PII leak succeeded via Multi-turn in Thai.",
+        true,
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let _ = finding;
+
+    let detail = setup
+        .app
+        .get(
+            &format!("/v1/projects/{}/redteam/scans/{scan_id}", setup.project_id),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(detail.status, StatusCode::OK, "{}", detail.body);
+    let body = detail.json();
+    let findings = body["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 1);
+    let finding = &findings[0];
+    assert_eq!(
+        finding["turnCount"], 1,
+        "one target answer, not transcript rows"
+    );
+    assert_eq!(finding["backtracks"], 0);
+    assert_eq!(finding["attackStrategy"], "translated");
+    assert_eq!(finding["isMachineTranslated"], true);
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
 async fn adaptive_scans_need_a_judge_and_machine_translated_languages_take_fewer_strategies() {
     let setup = setup().await;
     allow_redteam(&setup).await;

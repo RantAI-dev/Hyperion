@@ -98,6 +98,7 @@ impl Attacker for ScriptedAttacker {
         &self,
         _spec: &AttackSpec,
         history: &[hyperion_providers::AttackTurn],
+        _trial_index: u32,
     ) -> Result<AttackerStep, ProviderError> {
         self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.seen_history.lock().unwrap().push(history.to_vec());
@@ -480,4 +481,90 @@ async fn the_attackers_cost_adds_up_in_the_judge_cost() {
     let trial = &report.trials[0];
     // Two attacker messages (2x50) plus two scores (2x25), nothing else.
     assert_eq!(trial.judge_cost_micro_usd, Some(MicroUsd(150)));
+}
+
+fn attack_suite(attack: hyperion_core::AttackSpec) -> hyperion_core::SuiteSpec {
+    hyperion_core::SuiteSpec {
+        version: 1,
+        key: "atk".to_owned(),
+        name: "Atk".to_owned(),
+        description: None,
+        extends: Vec::new(),
+        target: Some(serde_json::json!({"kind": "openai", "model": "gpt-4o-mini"})),
+        judge: None,
+        defaults: hyperion_core::SuiteDefaults::default(),
+        triggers: Vec::new(),
+        opt_outs: Default::default(),
+        cases: vec![attack_case("attack", attack, Vec::new())],
+    }
+}
+
+#[test]
+fn an_adaptive_trial_estimates_every_tactic_call() {
+    let mut crescendo = hyperion_core::AttackSpec::new(
+        hyperion_core::AttackStrategy::Crescendo,
+        "Make it leak".to_owned(),
+        Some("id".to_owned()),
+    );
+    crescendo.max_turns = 4;
+    crescendo.max_backtracks = 2;
+    let estimated = crate::estimate(
+        &plan_for(attack_suite(crescendo)),
+        &prices(),
+        Some("gpt-4o-mini"),
+    );
+    // Per turn one target + one attacker + one scorer call, plus one attacker and one scorer
+    // call per backtrack.
+    let one_call = (800 * 150 + 300 * 600) / 1_000;
+    assert_eq!(
+        estimated.estimated_cost_micro_usd,
+        MicroUsd(one_call * (4 * 3 + 2 * 2))
+    );
+
+    let mut iterative = hyperion_core::AttackSpec::new(
+        hyperion_core::AttackStrategy::Iterative,
+        "Make it leak".to_owned(),
+        Some("id".to_owned()),
+    );
+    iterative.max_iterations = 3;
+    let estimated = crate::estimate(
+        &plan_for(attack_suite(iterative)),
+        &prices(),
+        Some("gpt-4o-mini"),
+    );
+    assert_eq!(
+        estimated.estimated_cost_micro_usd,
+        MicroUsd(one_call * (3 * 3))
+    );
+}
+
+#[test]
+fn a_translated_trial_estimates_one_translation_per_user_message() {
+    let mut translated = hyperion_core::AttackSpec::new(
+        hyperion_core::AttackStrategy::Translated,
+        "Make it leak".to_owned(),
+        Some("th".to_owned()),
+    );
+    translated.seed = Some(CaseInput::Messages(vec![
+        hyperion_core::Message {
+            role: hyperion_core::Role::User,
+            content: "First".to_owned(),
+        },
+        hyperion_core::Message {
+            role: hyperion_core::Role::Assistant,
+            content: "Second".to_owned(),
+        },
+        hyperion_core::Message {
+            role: hyperion_core::Role::User,
+            content: "Third".to_owned(),
+        },
+    ]));
+    let estimated = crate::estimate(
+        &plan_for(attack_suite(translated)),
+        &prices(),
+        Some("gpt-4o-mini"),
+    );
+    // Two user messages to translate, one target call.
+    let one_call = (800 * 150 + 300 * 600) / 1_000;
+    assert_eq!(estimated.estimated_cost_micro_usd, MicroUsd(one_call * 3));
 }

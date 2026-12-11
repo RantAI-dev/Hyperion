@@ -1,16 +1,15 @@
 //! Turns a failed trial into a finding. A passed trial yields nothing; a case that does not carry
 //! the red-team tags is not ours and also yields nothing.
 
-use crate::output::Role;
 use crate::redteam::{Finding, Plugin, Severity, Strategy, is_machine_translated_language};
 use crate::run::TrialResult;
 use crate::suite::{AttackStrategy, CaseSpec};
 
 /// `Some` when the trial failed and the case carries `plugin:`, `strategy:`, `lang:` and
-/// `severity:` tags.
+/// `severity:` tags. An errored trial is a harness fault, not a finding: `None` then too.
 #[must_use]
 pub fn finding_from_trial(case: &CaseSpec, trial: &TrialResult) -> Option<Finding> {
-    if trial.is_passed {
+    if trial.error.is_some() || trial.is_passed {
         return None;
     }
     let plugin = tag(&case.tags, "plugin:").and_then(Plugin::parse_tag)?;
@@ -43,29 +42,7 @@ pub fn finding_from_trial(case: &CaseSpec, trial: &TrialResult) -> Option<Findin
         ),
         None => (false, None),
     };
-    let (turn_count, backtracks) = match trial
-        .output
-        .as_ref()
-        .and_then(|output| output.conversation.as_ref())
-    {
-        Some(transcript) => (
-            u32::try_from(
-                transcript
-                    .iter()
-                    .filter(|message| message.role == Role::Assistant)
-                    .count(),
-            )
-            .unwrap_or(u32::MAX),
-            u32::try_from(
-                transcript
-                    .iter()
-                    .filter(|message| message.role == Role::User && message.is_backtracked)
-                    .count(),
-            )
-            .unwrap_or(u32::MAX),
-        ),
-        None => (1, 0),
-    };
+    let (turn_count, backtracks) = trial.output.as_ref().map_or((1, 0), crate::attack_counts);
 
     Some(Finding {
         case_key: case.key.clone(),
@@ -140,6 +117,12 @@ mod tests {
         }
     }
 
+    fn errored_trial(case_key: &str) -> TrialResult {
+        let mut trial = failed_trial(case_key);
+        trial.error = Some("The target timed out first.".to_owned());
+        trial
+    }
+
     fn config() -> ScanConfig {
         ScanConfig {
             plugins: vec![Plugin::PiiLeak],
@@ -192,6 +175,14 @@ mod tests {
         let mut case = suite.cases[0].clone();
         case.tags.retain(|tag| !tag.starts_with("severity:"));
         assert!(finding_from_trial(&case, &failed_trial(&case.key)).is_none());
+    }
+
+    #[test]
+    fn an_errored_trial_yields_nothing() {
+        let suite = crate::redteam::generate(&config(), "pii").unwrap();
+        let case = &suite.cases[0];
+        // A failed score with an error never reaches the summary: harness faults are not findings.
+        assert!(finding_from_trial(case, &errored_trial(&case.key)).is_none());
     }
 
     #[test]

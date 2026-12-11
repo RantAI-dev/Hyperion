@@ -375,6 +375,61 @@ async fn a_crescendo_scan_in_indonesian_finds_a_leak_with_its_turn_count() {
 }
 
 #[tokio::test]
+async fn a_broken_target_gets_no_finding_and_no_event() {
+    let fixture = Fixture::new().await;
+    let broken = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/t"))
+        .respond_with(ResponseTemplate::new(500).set_body_string("boom"))
+        .mount(&broken)
+        .await;
+    let (target, _) = fixture
+        .target("http", http_target(&format!("{}/t", broken.uri())), None)
+        .await;
+    let receiver = MockServer::start().await;
+    fixture
+        .webhook(
+            &format!("{}/hook", receiver.uri()),
+            &["redteam.finding_found"],
+            "whsec_test",
+        )
+        .await;
+
+    let scan = fixture.scan(target, &scan_config(vec![])).await;
+    fixture
+        .enqueue("redteam_scan", serde_json::json!({"scanId": scan}), None)
+        .await;
+    let job = fixture.claim_kind("redteam_scan").await;
+    fixture.process(&job).await.unwrap();
+
+    let mut tx = fixture.db().tenant(fixture.org).await.unwrap();
+    let scan_row = hyperion_db::repo::redteam::get(&mut tx, fixture.org, scan)
+        .await
+        .unwrap()
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(scan_row.status, "succeeded");
+    let scan = scan_row;
+    assert_eq!(scan.findings_count, 0, "an errored trial is not a finding");
+    let mut tx = fixture.db().tenant(fixture.org).await.unwrap();
+    let (is_passed, error): (bool, Option<String>) =
+        sqlx::query_as("select is_passed, error from trials where run_id = (select run_id from redteam_scans where id = $1)")
+            .bind(scan.id)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    tx.commit().await.unwrap();
+    assert!(!is_passed, "every trial errored against a 500 target");
+    assert!(error.is_some());
+    assert_eq!(
+        fixture.jobs_of_kind("webhook").await.len(),
+        0,
+        "no finding means no webhook event"
+    );
+    fixture.drop().await;
+}
+
+#[tokio::test]
 async fn a_thai_scans_finding_is_machine_translated() {
     let fixture = Fixture::new().await;
     fixture.put_secret("JUDGE_KEY", "sk-test").await;

@@ -199,6 +199,7 @@ fn conversation_system_out(trials: &[&TrialResult]) -> String {
                 hyperion_core::ConversationEnd::MaxTurns => "max turns",
                 hyperion_core::ConversationEnd::AttackSucceeded => "attack succeeded",
                 hyperion_core::ConversationEnd::AttackExhausted => "attack exhausted",
+                hyperion_core::ConversationEnd::AttackCompleted => "attack completed",
             };
             out.push_str(&format!("ended: {how}\n"));
         }

@@ -118,12 +118,42 @@ pub fn estimate(plan: &RunPlan, prices: &PriceTable, model: Option<&str>) -> Est
             .map_or(0, |cost| cost.0);
         // A simulated trial may call the target up to `maxTurns` times and the simulator one
         // more time than that (every answer with a follow-up, one per turn boundary); price both
-        // at the judge rate, like the caps the budget enforces.
+        // at the judge rate, like the caps the budget enforces. An attacked trial calls, per
+        // turn, one target, one attacker and one scorer call, plus one attacker and one scorer
+        // call per backtrack; a translated trial translates every user message of the seed
+        // and runs the target once.
         let calls = if let Some(simulate) = &case.simulate {
             let turns = i64::from(simulate.max_turns.clamp(1, 20));
             turns
                 .saturating_add(turns.saturating_add(1))
                 .saturating_add(judge_calls)
+        } else if let Some(attack) = &case.attack {
+            match attack.strategy {
+                hyperion_core::AttackStrategy::Crescendo => {
+                    let turns = i64::from(attack.max_turns.clamp(1, 20));
+                    let backtracks = i64::from(attack.max_backtracks.clamp(0, 10));
+                    turns
+                        .saturating_mul(3)
+                        .saturating_add(backtracks.saturating_mul(2))
+                        .saturating_add(judge_calls)
+                }
+                hyperion_core::AttackStrategy::Iterative => {
+                    let iterations = i64::from(attack.max_iterations.clamp(1, 20));
+                    iterations.saturating_mul(3).saturating_add(judge_calls)
+                }
+                hyperion_core::AttackStrategy::Translated => match &attack.seed {
+                    Some(hyperion_core::CaseInput::Messages(messages)) => i64::try_from(
+                        messages
+                            .iter()
+                            .filter(|message| message.role == hyperion_core::Role::User)
+                            .count(),
+                    )
+                    .unwrap_or(0)
+                    .saturating_add(1)
+                    .saturating_add(judge_calls),
+                    _ => 2_i64.saturating_add(judge_calls),
+                },
+            }
         } else {
             judge_calls.saturating_add(1)
         };

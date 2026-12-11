@@ -461,6 +461,7 @@ impl Attacker for MissingSecretAttacker {
         &self,
         _spec: &hyperion_core::AttackSpec,
         _history: &[hyperion_providers::AttackTurn],
+        _trial_index: u32,
     ) -> Result<AttackerStep, ProviderError> {
         Err(ProviderError::MissingSecret(self.name.clone()))
     }

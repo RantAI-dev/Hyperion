@@ -121,7 +121,8 @@ export type ConversationEnd =
   | "gave_up"
   | "max_turns"
   | "attack_succeeded"
-  | "attack_exhausted";
+  | "attack_exhausted"
+  | "attack_completed";
 
 export interface TargetOutput {
   text: string;
@@ -136,6 +137,15 @@ export interface TargetOutput {
   /** The whole transcript of a simulated case; absent on ordinary trials and old rows. */
   conversation?: ConversationMessage[];
   conversationEnd?: ConversationEnd;
+  /** How an attack ran, when the trial attacked. */
+  attack?: AttackSummary;
+}
+
+/** How an attack ran: its strategy, how many target answers it took, and backtracks. */
+export interface AttackSummary {
+  strategy: "crescendo" | "iterative" | "translated";
+  turns: number;
+  backtracks: number;
 }
 
 export interface Score {

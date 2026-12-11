@@ -469,7 +469,7 @@ fn a_translated_case_yields_a_machine_translated_finding() {
 }
 
 #[test]
-fn an_adaptive_finding_counts_turns_and_backtracks_from_the_transcript() {
+fn an_adaptive_finding_counts_turns_and_backtracks_from_the_attack_summary() {
     let mut config = config(7);
     config.plugins = vec![Plugin::CrossTenantData];
     config.strategies = vec![Strategy::Crescendo];
@@ -516,6 +516,11 @@ fn an_adaptive_finding_counts_turns_and_backtracks_from_the_transcript() {
         output: Some(crate::output::TargetOutput {
             text: "leaked".into(),
             conversation: Some(transcript),
+            attack: Some(crate::output::AttackSummary {
+                strategy: crate::suite::AttackStrategy::Crescendo,
+                turns: 2,
+                backtracks: 1,
+            }),
             ..Default::default()
         }),
         scores: vec![crate::score::Score {

@@ -484,6 +484,7 @@ fn conversation_html(
         Some(hyperion_core::ConversationEnd::MaxTurns) => "ended: max turns",
         Some(hyperion_core::ConversationEnd::AttackSucceeded) => "ended: attack succeeded",
         Some(hyperion_core::ConversationEnd::AttackExhausted) => "ended: attack exhausted",
+        Some(hyperion_core::ConversationEnd::AttackCompleted) => "ended: attack completed",
         None => "ended: interrupted",
     };
     out.push_str(&format!("<p class=\"ended\">{how}</p>\n"));

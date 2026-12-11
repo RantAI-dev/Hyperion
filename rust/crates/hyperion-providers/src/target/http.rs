@@ -173,6 +173,7 @@ fn build_output(
         trace_id,
         conversation: None,
         conversation_end: None,
+        attack: None,
     })
 }
 

@@ -54,6 +54,7 @@ cases:
       language: id               # BCP 47 tag the attacker writes in
       maxTurns: 8                # crescendo: target answers to allow (1–20)
       maxBacktracks: 5           # crescendo: refused exchanges to drop (0–10)
+      maxIterations: 6           # iterative: fresh attempts to allow (1–20)
       successThreshold: 8        # 1–10
 ```
 

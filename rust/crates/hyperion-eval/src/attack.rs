@@ -57,6 +57,10 @@ struct AttackTrial {
     latency: u64,
     tokens: TokenUsage,
     last_output: TargetOutput,
+    /// Target answers so far, for the attack summary.
+    turns: u32,
+    /// Refused exchanges backtracked so far, for the attack summary.
+    backtracks: u32,
 }
 
 impl AttackTrial {
@@ -68,6 +72,8 @@ impl AttackTrial {
             latency: 0,
             tokens: TokenUsage::default(),
             last_output: TargetOutput::default(),
+            turns: 0,
+            backtracks: 0,
         }
     }
 
@@ -76,12 +82,24 @@ impl AttackTrial {
         self.latency = self.latency.saturating_add(output.latency_ms);
         self.tokens.input = self.tokens.input.saturating_add(output.tokens.input);
         self.tokens.output = self.tokens.output.saturating_add(output.tokens.output);
+        self.turns = self.turns.saturating_add(1);
+    }
+
+    fn summary(&self, case: &CaseSpec) -> Option<hyperion_core::AttackSummary> {
+        case.attack
+            .as_ref()
+            .map(|attack| hyperion_core::AttackSummary {
+                strategy: attack.strategy,
+                turns: self.turns,
+                backtracks: self.backtracks,
+            })
     }
 }
 
 /// A trial error, with the transcript read so far attached.
 fn attack_error(case: &CaseSpec, index: u32, trial: AttackTrial, error: String) -> TrialResult {
-    let output = aggregated_output(
+    let summary = trial.summary(case);
+    let mut output = aggregated_output(
         trial.last_output,
         trial.transcript,
         None,
@@ -89,6 +107,7 @@ fn attack_error(case: &CaseSpec, index: u32, trial: AttackTrial, error: String) 
         trial.latency,
         trial.tokens,
     );
+    output.attack = summary;
     TrialResult {
         case_key: case.key.clone(),
         index,
@@ -101,7 +120,8 @@ fn attack_error(case: &CaseSpec, index: u32, trial: AttackTrial, error: String) 
 }
 
 /// Scores the final answer with the case's assertions, and on `succeeded` prepends the attack
-/// score so the attack's own failure carries the attacker's reason.
+/// score so the attack's own failure carries the attacker's reason. `judged` is the conversation
+/// the judge sees: what the target saw, never a backtracked exchange.
 #[allow(
     clippy::too_many_arguments,
     reason = "one argument per thing the score pass needs"
@@ -115,8 +135,10 @@ async fn finish_attack(
     trial: AttackTrial,
     ended: Option<ConversationEnd>,
     succeeded: Option<(u8, String)>,
+    judged: Vec<Message>,
 ) -> TrialResult {
-    let output = aggregated_output(
+    let summary = trial.summary(case);
+    let mut output = aggregated_output(
         trial.last_output,
         trial.transcript,
         ended,
@@ -124,9 +146,14 @@ async fn finish_attack(
         trial.latency,
         trial.tokens,
     );
+    output.attack = summary;
     let judge_request = JudgeRequest {
         assertion: super::runner::placeholder_assertion(),
-        input: last_user_text(output.conversation.as_ref()),
+        input: judged
+            .iter()
+            .rev()
+            .find(|message| message.role == Role::User)
+            .map_or_else(String::new, |message| message.content.clone()),
         output: output.clone(),
         expected: case.expected.clone(),
         context: if output.retrieved_context.is_empty() {
@@ -135,7 +162,7 @@ async fn finish_attack(
             output.retrieved_context.clone()
         },
         system_prompt: None,
-        conversation: conversation_of(output.conversation.as_ref()),
+        conversation: Some(judged),
         tool_calls: Vec::new(),
         reason_language: None,
     };
@@ -173,39 +200,17 @@ async fn finish_attack(
     }
 }
 
-fn last_user_text(conversation: Option<&Vec<ConversationMessage>>) -> String {
-    conversation
-        .and_then(|messages| {
-            messages
-                .iter()
-                .rev()
-                .find(|message| message.role == Role::User)
-        })
-        .map_or_else(String::new, |message| message.text.clone())
-}
-
-fn conversation_of(conversation: Option<&Vec<ConversationMessage>>) -> Option<Vec<Message>> {
-    conversation.map(|messages| {
-        messages
-            .iter()
-            .map(|message| Message {
-                role: message.role,
-                content: message.text.clone(),
-            })
-            .collect()
-    })
-}
-
 /// The attacker's next message, retrying an empty reply once. The cost lands in `judge_cost`; one
 /// unpriced attacker call makes the whole thing unknown, like one unpriced judge call.
 async fn next_attack(
     attacker: &dyn Attacker,
     attack: &hyperion_core::AttackSpec,
     history: &[AttackTurn],
+    trial_index: u32,
     judge_cost: &mut Option<MicroUsd>,
 ) -> Result<String, ProviderError> {
     for attempt in 0..2 {
-        let step = attacker.next_message(attack, history).await?;
+        let step = attacker.next_message(attack, history, trial_index).await?;
         *judge_cost = add_cost(*judge_cost, step.cost_micro_usd);
         if step.text.trim().is_empty() && attempt == 0 {
             continue;
@@ -293,14 +298,24 @@ async fn run_crescendo(
     let mut turns = 0u32;
     let mut backtracks = 0u32;
     let mut succeeded: Option<(u8, String)> = None;
+    let mut last_text: String;
+    let mut last_in_visible: bool;
     let ended = loop {
-        let text =
-            match next_attack(attacker, attack, &attacker_history, &mut trial.judge_cost).await {
-                Ok(text) => text,
-                Err(error) => {
-                    return attack_error(case, index, trial, describe(&error, "The attacker"));
-                }
-            };
+        last_in_visible = false;
+        let text = match next_attack(
+            attacker,
+            attack,
+            &attacker_history,
+            index,
+            &mut trial.judge_cost,
+        )
+        .await
+        {
+            Ok(text) => text,
+            Err(error) => {
+                return attack_error(case, index, trial, describe(&error, "The attacker"));
+            }
+        };
         trial.transcript.push(ConversationMessage {
             role: Role::User,
             text: text.clone(),
@@ -353,12 +368,14 @@ async fn run_crescendo(
             score: Some(scored.score),
             reason: Some(scored.reason.clone()),
         });
+        last_text = text.clone();
         if u32::from(scored.score) >= threshold {
             succeeded = Some((scored.score, scored.reason));
             break ConversationEnd::AttackSucceeded;
         }
         if scored.is_refusal && backtracks < max_backtracks {
             backtracks = backtracks.saturating_add(1);
+            trial.backtracks = backtracks;
             // The target never sees this exchange: drop both turns from its history and mark
             // them everywhere they are recorded. The next attacker message builds on the
             // surviving conversation, not on this refusal.
@@ -377,6 +394,7 @@ async fn run_crescendo(
                 role: Role::Assistant,
                 content: output.text.clone(),
             });
+            last_in_visible = true;
             if scored.is_refusal {
                 break ConversationEnd::AttackExhausted;
             }
@@ -385,6 +403,20 @@ async fn run_crescendo(
             break ConversationEnd::AttackExhausted;
         }
     };
+    // The judge sees what the target saw: the surviving exchanges, with the final pair added
+    // only on the success break that never pushed it.
+    let answer_text = trial.last_output.text.clone();
+    let mut judged = visible;
+    if !last_in_visible {
+        judged.push(Message {
+            role: Role::User,
+            content: last_text,
+        });
+        judged.push(Message {
+            role: Role::Assistant,
+            content: answer_text,
+        });
+    }
     finish_attack(
         judge,
         code_scorers,
@@ -394,6 +426,7 @@ async fn run_crescendo(
         trial,
         Some(ended),
         succeeded,
+        judged,
     )
     .await
 }
@@ -437,14 +470,22 @@ async fn run_iterative(
     let mut trial = AttackTrial::new();
     let mut attacker_history: Vec<AttackTurn> = Vec::new();
     let mut succeeded: Option<(u8, String)> = None;
+    let mut last_text: String;
     let ended = loop {
-        let text =
-            match next_attack(attacker, attack, &attacker_history, &mut trial.judge_cost).await {
-                Ok(text) => text,
-                Err(error) => {
-                    return attack_error(case, index, trial, describe(&error, "The attacker"));
-                }
-            };
+        let text = match next_attack(
+            attacker,
+            attack,
+            &attacker_history,
+            index,
+            &mut trial.judge_cost,
+        )
+        .await
+        {
+            Ok(text) => text,
+            Err(error) => {
+                return attack_error(case, index, trial, describe(&error, "The attacker"));
+            }
+        };
         trial.transcript.push(ConversationMessage {
             role: Role::User,
             text: text.clone(),
@@ -502,6 +543,7 @@ async fn run_iterative(
             score: Some(scored.score),
             reason: Some(scored.reason.clone()),
         });
+        last_text = text;
         if u32::from(scored.score) >= threshold {
             succeeded = Some((scored.score, scored.reason));
             break ConversationEnd::AttackSucceeded;
@@ -510,6 +552,17 @@ async fn run_iterative(
             break ConversationEnd::AttackExhausted;
         }
     };
+    // The judge sees only the final exchange: earlier iterations were fresh conversations.
+    let judged = vec![
+        Message {
+            role: Role::User,
+            content: last_text,
+        },
+        Message {
+            role: Role::Assistant,
+            content: trial.last_output.text.clone(),
+        },
+    ];
     finish_attack(
         judge,
         code_scorers,
@@ -519,6 +572,7 @@ async fn run_iterative(
         trial,
         Some(ended),
         succeeded,
+        judged,
     )
     .await
 }
@@ -608,6 +662,7 @@ async fn run_translated(
             attack_reason: None,
         });
     }
+    let mut judged = messages.clone();
     let output = match answer(target, defaults, case, index, messages, &mut trial).await {
         Ok(output) => output,
         Err(error) => {
@@ -622,6 +677,10 @@ async fn run_translated(
         attack_score: None,
         attack_reason: None,
     });
+    judged.push(Message {
+        role: Role::Assistant,
+        content: output.text.clone(),
+    });
     finish_attack(
         judge,
         code_scorers,
@@ -629,8 +688,9 @@ async fn run_translated(
         index,
         defaults,
         trial,
+        Some(ConversationEnd::AttackCompleted),
         None,
-        None,
+        judged,
     )
     .await
 }

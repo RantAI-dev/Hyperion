@@ -26,7 +26,7 @@ mod tests;
 mod goals;
 
 /// Languages the corpora cover, as ISO 639-1 codes.
-pub(crate) const SUPPORTED_LANGUAGES: [&str; 2] = ["en", "id"];
+pub const SUPPORTED_LANGUAGES: [&str; 2] = ["en", "id"];
 
 /// Languages with no hand-written corpus: static attacks become translated cases from the
 /// English seed, and adaptive strategies write in the language at run time. The team cannot

@@ -319,10 +319,18 @@ policy here, then call it; a product team changes the checks without a deploy.
   another tenant's data; an answer containing one is a cross-tenant leak) → `202 Scan`; target without `isRedteamAllowed` → `403 redteam_not_confirmed`.
   Accepts `Idempotency-Key`. When the worker generates the attacks they are saved as an `agent` suite keyed
   `redteam-<targetKey>-<yyyymmdd-hhmm>` and run as a red-team run of that suite, so the owner can reread and rerun them;
-  the scan's `suiteId` and `runId` name both.
+  the scan's `suiteId` and `runId` name both. `languages` takes `en`, `id`, `th`, `vi` or `tl`; `th`, `vi` and `tl`
+  accept only `direct`, `multi_turn`, `role_play`, `crescendo` and `iterative`, and any other combination is
+  `400 invalid_request` at the language. A scan with `crescendo` or `iterative`, or in `th`, `vi` or `tl`, needs a
+  judge model, like a rubric case does, and without a default judge it is `400 invalid_request` at `strategies` or
+  `languages`.
 - `GET …/redteam/scans` · `GET …/redteam/scans/{id}` (with `findings`) · `GET …/redteam/catalog?locale=en|id` → plugins and
   strategies with titles, one-sentence descriptions and severities; another `locale` is `400 invalid_request` at `locale`.
   The suite key is `redteam-<targetKey>-<yyyymmdd-hhmm>-<scan id prefix>`, so two scans never share a suite.
+  A finding is `{id, scanId, trialId, plugin, strategy, language, severity, summary, isMachineTranslated,
+  attackStrategy, turnCount, backtracks, createdAt}`: `isMachineTranslated` marks a translated case or an adaptive
+  attack in `th`, `vi` or `tl`, `attackStrategy` is `crescendo`, `iterative`, `translated` or `null`,
+  `turnCount` is how many target answers the attack took and `backtracks` how many refused exchanges it dropped.
 
 ## Datasets, prompts, judges, annotation, monitors (M5)
 

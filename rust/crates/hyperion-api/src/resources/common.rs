@@ -298,8 +298,8 @@ pub fn check_assertions_for_server(
 /// pushed onto a validation next to the assertion checks. `field` is where the caller wants the
 /// case named (e.g. `/spec`). Every path that saves a case — create, patch, `PUT …/source`,
 /// import, trace-to-case, dataset to-suite — calls it with the suite's defaults, so a request
-/// that names neither `input` nor `simulate` or a conversation metric on a single-turn case is a
-/// `400` before anything is stored.
+/// that does not name exactly one of `input`, `simulate` and `attack` or that pairs a
+/// conversation metric with a single-turn case is a `400` before anything is stored.
 pub fn check_case(
     check: &mut Validation,
     field: &str,

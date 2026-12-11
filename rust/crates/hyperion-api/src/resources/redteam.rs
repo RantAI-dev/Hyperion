@@ -8,8 +8,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use hyperion_core::redteam::{
-    Plugin, ScanConfig, Severity, Strategy, is_machine_translated_language, scan_needs_judge,
-    severity_of,
+    MACHINE_TRANSLATED_LANGUAGES, Plugin, SUPPORTED_LANGUAGES, ScanConfig, Severity, Strategy,
+    is_machine_translated_language, scan_needs_judge, severity_of,
 };
 use hyperion_db::repo::idempotency::{self, Begin};
 use hyperion_db::repo::{jobs, judges, redteam, runs, trials};
@@ -287,7 +287,7 @@ async fn get_scan(
         .ok_or_else(AppError::not_found)?;
     access.require_target(scan.target_id)?;
     let findings = redteam::findings(&mut tx, access.org_id, scan.id).await?;
-    let (attacks, transcripts) = attack_details(&mut tx, access.org_id, &scan).await?;
+    let (attacks, transcripts) = attack_details(&mut tx, access.org_id, &scan, &findings).await?;
     tx.commit().await?;
     Ok(Json(ScanDetailView {
         scan: ScanView::from(scan),
@@ -298,23 +298,32 @@ async fn get_scan(
     }))
 }
 
-/// The attack strategy of each case and the transcript counts of each trial, read from the
-/// scan's run and its trials: a finding's `attackStrategy`, `turnCount` and `backtracks`. Older
-/// findings without a trial keep the defaults.
+/// The attack strategy of each case and the real counts of each trial, read from the scan's run
+/// and only the trials its findings reference: a finding's `attackStrategy`, `turnCount` and
+/// `backtracks`. No findings means no run and no trial reads at all, so a polled detail stays
+/// cheap. Older findings without a trial keep the defaults.
 async fn attack_details(
     tx: &mut sqlx::PgConnection,
     org_id: uuid::Uuid,
     scan: &hyperion_db::models::redteam::RedteamScan,
+    findings: &[hyperion_db::models::redteam::RedteamFinding],
 ) -> ApiResult<(
     std::collections::BTreeMap<String, Option<String>>,
     std::collections::BTreeMap<uuid::Uuid, (String, u32, u32)>,
 )> {
-    use hyperion_core::Role;
+    use hyperion_core::attack_counts;
 
     let mut attacks: std::collections::BTreeMap<String, Option<String>> =
         std::collections::BTreeMap::new();
     let mut transcripts: std::collections::BTreeMap<uuid::Uuid, (String, u32, u32)> =
         std::collections::BTreeMap::new();
+    let trial_ids: Vec<uuid::Uuid> = findings
+        .iter()
+        .filter_map(|finding| finding.trial_id)
+        .collect();
+    if trial_ids.is_empty() {
+        return Ok((attacks, transcripts));
+    }
     let Some(run_id) = scan.run_id else {
         return Ok((attacks, transcripts));
     };
@@ -331,30 +340,10 @@ async fn attack_details(
             );
         }
     }
-    for row in trials::list(tx, org_id, run_id).await? {
-        let transcript = row
-            .output
-            .as_ref()
-            .and_then(|output| output.0.conversation.as_ref());
-        let turn_count = transcript.map_or(1, |turns| {
-            u32::try_from(
-                turns
-                    .iter()
-                    .filter(|message| message.role == Role::Assistant)
-                    .count(),
-            )
-            .unwrap_or(u32::MAX)
-        });
-        let backtracks = transcript.map_or(0, |turns| {
-            u32::try_from(
-                turns
-                    .iter()
-                    .filter(|message| message.role == Role::User && message.is_backtracked)
-                    .count(),
-            )
-            .unwrap_or(u32::MAX)
-        });
-        transcripts.insert(row.id, (row.case_key.clone(), turn_count, backtracks));
+    for row in trials::list_by_ids(tx, org_id, &trial_ids).await? {
+        let output = row.output.as_ref().map(|output| &output.0);
+        let counts = output.map_or((1, 0), attack_counts);
+        transcripts.insert(row.id, (row.case_key.clone(), counts.0, counts.1));
     }
     Ok((attacks, transcripts))
 }
@@ -502,7 +491,9 @@ fn parse_names<T: Copy>(
 fn supported_languages(names: &[String], check: &mut Validation) -> Vec<String> {
     let mut parsed = Vec::new();
     for (index, name) in names.iter().enumerate() {
-        if matches!(name.as_str(), "en" | "id" | "th" | "vi" | "tl") {
+        if SUPPORTED_LANGUAGES.contains(&name.as_str())
+            || MACHINE_TRANSLATED_LANGUAGES.contains(&name.as_str())
+        {
             parsed.push(name.clone());
         } else {
             check.push(&format!("/languages/{index}"), "Use en, id, th, vi or tl.");
