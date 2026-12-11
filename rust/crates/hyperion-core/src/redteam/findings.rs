@@ -76,6 +76,7 @@ mod tests {
                 is_passed: false,
                 source: ScoreSource::Rule,
                 reason: Some("an email address was present".into()),
+                cost_micro_usd: Some(crate::money::MicroUsd(0)),
             }],
             is_passed: false,
             error: None,

@@ -439,6 +439,18 @@ pub fn contains(value: &str) -> Assertion {
     }
 }
 
+pub fn rubric(value: &str) -> Assertion {
+    Assertion {
+        kind: AssertionKind::LlmRubric {
+            value: value.to_owned(),
+        },
+        metric: None,
+        threshold: None,
+        negate: false,
+        weight: None,
+    }
+}
+
 pub fn negated_contains(value: &str) -> Assertion {
     Assertion {
         kind: AssertionKind::Contains {

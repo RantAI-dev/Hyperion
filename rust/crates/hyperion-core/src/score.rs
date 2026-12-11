@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::money::MicroUsd;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScoreSource {
@@ -25,4 +27,8 @@ pub struct Score {
     /// Why, in a sentence: the rule that failed or the judge's reasoning.
     #[serde(default)]
     pub reason: Option<String>,
+    /// What producing this score cost, in micro-USD: the judge call's price for a judge score, 0
+    /// for a deterministic rule or a person, `None` when the judge's model has no price row.
+    #[serde(default)]
+    pub cost_micro_usd: Option<MicroUsd>,
 }

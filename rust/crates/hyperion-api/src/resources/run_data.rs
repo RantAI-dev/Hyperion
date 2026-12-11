@@ -104,6 +104,7 @@ fn score_of(score: &ScoreRecord) -> Score {
             _ => ScoreSource::Rule,
         },
         reason: score.reason.clone(),
+        cost_micro_usd: score.cost_micro_usd.map(hyperion_core::MicroUsd),
     }
 }
 

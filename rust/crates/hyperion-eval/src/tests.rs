@@ -221,6 +221,10 @@ async fn all_assertions_pass() {
     assert_eq!(report.summary.as_ref().unwrap().trials_passed, 1);
     // The judge cost is summed into the trial, not into the target's output.
     assert_eq!(report.trials[0].judge_cost_micro_usd, Some(MicroUsd(5_000)));
+    // Each score carries what it cost: the rule nothing, the judge its own call.
+    let trial = serde_json::to_value(&report.trials[0]).unwrap();
+    assert_eq!(trial["scores"][0]["costMicroUsd"], 0);
+    assert_eq!(trial["scores"][1]["costMicroUsd"], 5_000);
     assert_eq!(
         report.summary.as_ref().unwrap().cost_micro_usd,
         Some(MicroUsd(300 + 5_000))

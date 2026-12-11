@@ -15,6 +15,8 @@ pub struct DbObserver {
     org_id: Uuid,
     project_id: Uuid,
     run_id: Uuid,
+    /// The judge that scores every judge assertion of this run, when the project has one.
+    judge_id: Option<Uuid>,
     cancelled: Arc<AtomicBool>,
 }
 
@@ -25,6 +27,7 @@ impl DbObserver {
         org_id: Uuid,
         project_id: Uuid,
         run_id: Uuid,
+        judge_id: Option<Uuid>,
         cancelled: Arc<AtomicBool>,
     ) -> Self {
         Self {
@@ -32,6 +35,7 @@ impl DbObserver {
             org_id,
             project_id,
             run_id,
+            judge_id,
             cancelled,
         }
     }
@@ -100,6 +104,7 @@ impl RunObserver for DbObserver {
                 cost_micro_usd: cost.map(|cost| cost.0),
                 judge_cost_micro_usd: trial.judge_cost_micro_usd.map(|cost| cost.0),
                 trace_id,
+                judge_id: self.judge_id,
                 scores: &trial.scores,
             },
         )

@@ -11,6 +11,7 @@ mod structure;
 mod text;
 
 use crate::assertion::{Assertion, AssertionKind, MetricFamily};
+use crate::money::MicroUsd;
 use crate::output::TargetOutput;
 use crate::score::{Score, ScoreSource};
 use crate::suite::CaseSpec;
@@ -173,6 +174,7 @@ fn evaluate_rule_with(
                 is_passed: false,
                 source: ScoreSource::Rule,
                 reason: Some(message),
+                cost_micro_usd: Some(MicroUsd(0)),
             });
         }
     };
@@ -184,6 +186,7 @@ fn evaluate_rule_with(
             is_passed: true,
             source: ScoreSource::Rule,
             reason: Some(reason),
+            cost_micro_usd: Some(MicroUsd(0)),
         });
     }
     let value = if assertion.negate {
@@ -205,6 +208,7 @@ fn evaluate_rule_with(
         is_passed,
         source: ScoreSource::Rule,
         reason,
+        cost_micro_usd: Some(MicroUsd(0)),
     })
 }
 

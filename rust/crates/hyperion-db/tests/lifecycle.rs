@@ -483,6 +483,7 @@ async fn trials_scores_and_cancelling_a_runs_jobs() {
         is_passed: true,
         source: ScoreSource::Rule,
         reason: Some("the answer mentions the refund".to_owned()),
+        cost_micro_usd: Some(MicroUsd(0)),
     };
     {
         let mut tx = db.tenant(fixture.org_id).await.unwrap();
@@ -501,6 +502,7 @@ async fn trials_scores_and_cancelling_a_runs_jobs() {
                 cost_micro_usd: Some(3),
                 judge_cost_micro_usd: Some(0),
                 trace_id: Some("trace-1"),
+                judge_id: None,
                 scores: std::slice::from_ref(&score),
             },
         )

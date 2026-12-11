@@ -160,6 +160,7 @@ fn trial_result(trial: &Trial, scores: Vec<ScoreRecord>) -> TrialResult {
                 is_passed: score.is_passed,
                 source: score_source(&score.source),
                 reason: score.reason,
+                cost_micro_usd: score.cost_micro_usd.map(hyperion_core::MicroUsd),
             })
             .collect(),
         is_passed: trial.is_passed,
@@ -381,6 +382,7 @@ pub(super) async fn execute(
         org_id,
         run.project_id,
         run.id,
+        judge_row.as_ref().map(|row| row.id),
         Arc::clone(&cancelled),
     );
     let watcher = observer.watch_cancellation();
