@@ -1,5 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate, useSearch } from "@tanstack/react-router";
+import { AlertTriangle, CircleAlert } from "lucide-react";
 import { type FormEvent, useState } from "react";
 import { ErrorCallout } from "../../components/Feedback";
 import { Field } from "../../components/Field";
@@ -7,6 +8,7 @@ import { Logo } from "../../components/Logo";
 import { ApiError, api } from "../../lib/api";
 import { meKey } from "../../lib/session";
 import type { Me, Org, Project, User } from "../../lib/types";
+import { SsoSignIn, ssoErrorText } from "./SsoSignIn";
 
 function AuthFrame({ title, children }: { title: string; children: React.ReactNode }) {
   return (
@@ -26,6 +28,9 @@ function AuthFrame({ title, children }: { title: string; children: React.ReactNo
 export function LoginPage() {
   const client = useQueryClient();
   const navigate = useNavigate();
+  // `org` comes from a team's shared link; `ssoError` from a provider sign-in that did not finish.
+  const search = useSearch({ strict: false }) as { org?: string; ssoError?: string };
+  const [mode, setMode] = useState<"password" | "sso">(search.org ? "sso" : "password");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const login = useMutation({
@@ -34,50 +39,81 @@ export function LoginPage() {
       await client.invalidateQueries({ queryKey: meKey });
       navigate({ to: "/" });
     },
+    onError: (error) => {
+      if (error instanceof ApiError && error.is("sso_required")) setMode("sso");
+    },
   });
   const submit = (e: FormEvent) => {
     e.preventDefault();
     login.mutate();
   };
+  const isSsoRequired = login.error instanceof ApiError && login.error.is("sso_required");
+  const notice = search.ssoError
+    ? ssoErrorText(search.ssoError)
+    : isSsoRequired
+      ? ssoErrorText("sso_required")
+      : null;
   return (
     <AuthFrame title="Sign in">
-      <form className="form-grid" onSubmit={submit} noValidate>
-        {login.error ? <ErrorCallout error={login.error} /> : null}
-        <Field label="Email">
-          {(p) => (
-            <input
-              {...p}
-              className="input"
-              type="email"
-              autoComplete="email"
-              required
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-            />
-          )}
-        </Field>
-        <Field label="Password">
-          {(p) => (
-            <input
-              {...p}
-              className="input"
-              type="password"
-              autoComplete="current-password"
-              required
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-            />
-          )}
-        </Field>
+      {notice ? (
+        <div className="callout" data-tone={isSsoRequired ? "warn" : "error"} role="alert">
+          {isSsoRequired ? <AlertTriangle size={16} /> : <CircleAlert size={16} />}
+          <div>
+            <p>{notice}</p>
+          </div>
+        </div>
+      ) : null}
+      {mode === "sso" ? (
+        <SsoSignIn initialOrg={search.org ?? ""} />
+      ) : (
+        <form className="form-grid" onSubmit={submit} noValidate>
+          {login.error && !isSsoRequired ? <ErrorCallout error={login.error} /> : null}
+          <Field label="Email">
+            {(p) => (
+              <input
+                {...p}
+                className="input"
+                type="email"
+                autoComplete="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+              />
+            )}
+          </Field>
+          <Field label="Password">
+            {(p) => (
+              <input
+                {...p}
+                className="input"
+                type="password"
+                autoComplete="current-password"
+                required
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+              />
+            )}
+          </Field>
+          <button
+            type="submit"
+            className="btn btn-primary"
+            data-loading={login.isPending}
+            disabled={login.isPending}
+          >
+            Sign in
+          </button>
+        </form>
+      )}
+      <div className="auth-switch">
+        <span className="auth-or">or</span>
         <button
-          type="submit"
-          className="btn btn-primary"
-          data-loading={login.isPending}
-          disabled={login.isPending}
+          type="button"
+          className="btn"
+          onClick={() => setMode((m) => (m === "sso" ? "password" : "sso"))}
         >
-          Sign in
+          {mode === "sso" ? "Sign in with email and password" : "Sign in with single sign-on"}
         </button>
-      </form>
+      </div>
       <p className="muted auth-alt">
         First time on this instance? <Link to="/signup">Create the first account</Link>
       </p>

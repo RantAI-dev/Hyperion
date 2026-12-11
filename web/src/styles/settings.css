@@ -48,3 +48,66 @@
   gap: var(--s-2);
   flex-wrap: wrap;
 }
+
+/* Single sign-on: the connection's facts sit above the form that changes them. */
+
+.sso {
+  display: grid;
+  gap: var(--s-5);
+  max-width: 40rem;
+}
+
+.sso-lede {
+  max-width: 65ch;
+  color: var(--ink-2);
+}
+
+.sso-facts {
+  display: grid;
+  gap: var(--s-4);
+  margin: 0;
+  padding-bottom: var(--s-5);
+  border-bottom: 1px solid var(--grid);
+}
+
+.sso-facts > div {
+  display: grid;
+  grid-template-columns: 9rem minmax(0, 1fr);
+  gap: var(--s-1) var(--s-4);
+  align-items: baseline;
+}
+
+.sso-facts dt {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+.sso-facts dd {
+  margin: 0;
+  display: grid;
+  gap: var(--s-1);
+  justify-items: start;
+}
+
+.sso-facts dd .secret-box {
+  justify-self: stretch;
+}
+
+.sso-actions {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 40rem) {
+  .sso-facts > div {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.sso-status {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--s-2);
+  flex-wrap: wrap;
+}

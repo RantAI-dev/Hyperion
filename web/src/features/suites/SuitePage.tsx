@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
 import { useState } from "react";
 import { useTopbar } from "../../app/Shell";
+import { useCopy } from "../../components/CopyValue";
 import { Empty, ErrorCallout, SkeletonRows, Warning } from "../../components/Feedback";
 import { Mark } from "../../components/Mark";
 import { PageHead, Section } from "../../components/Page";
@@ -331,7 +332,7 @@ function InheritedCases({ projectId, suite }: { projectId: string; suite: SuiteD
 }
 
 function SourceTab({ projectId, suite }: { projectId: string; suite: SuiteDetail }) {
-  const toast = useToast();
+  const copy = useCopy();
   const source = useQuery({
     queryKey: ["suite-source", suite.id, suite.revision],
     queryFn: () => api.get<string>(`/v1/projects/${projectId}/suites/${suite.id}/source`),
@@ -353,12 +354,7 @@ function SourceTab({ projectId, suite }: { projectId: string; suite: SuiteDetail
           <button
             type="button"
             className="btn btn-sm"
-            onClick={() =>
-              navigator.clipboard.writeText(source.data).then(
-                () => toast("YAML copied"),
-                () => toast("Copy failed. Select the text and copy it instead.", "error"),
-              )
-            }
+            onClick={() => copy(source.data, "YAML copied")}
           >
             Copy YAML
           </button>

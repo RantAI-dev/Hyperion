@@ -1158,6 +1158,28 @@ pre.code {
   font-size: var(--text-sm);
 }
 
+/* "or" between two ways to sign in: a rule either side of the word, the other method below. */
+.auth-switch {
+  display: grid;
+  gap: var(--s-3);
+}
+
+.auth-or {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  font-size: var(--text-sm);
+  color: var(--ink-2);
+}
+
+.auth-or::before,
+.auth-or::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--grid);
+}
+
 .day-strip {
   font-size: var(--text-md);
   color: var(--ink-2);

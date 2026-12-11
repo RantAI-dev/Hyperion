@@ -12,14 +12,16 @@ import { Members } from "./Members";
 import { ModelPrices } from "./ModelPrices";
 import { ProjectForm } from "./ProjectForm";
 import { Secrets } from "./Secrets";
+import { SingleSignOn } from "./SingleSignOn";
 
-type Tab = "project" | "keys" | "secrets" | "members" | "embed" | "audit" | "prices";
+type Tab = "project" | "keys" | "secrets" | "members" | "sso" | "embed" | "audit" | "prices";
 
 const TABS: [Tab, string][] = [
   ["project", "Project"],
   ["keys", "API keys"],
   ["secrets", "Secrets"],
   ["members", "Members"],
+  ["sso", "Single sign-on"],
   ["embed", "Embedding"],
   ["audit", "Audit log"],
   ["prices", "Model prices"],
@@ -43,10 +45,10 @@ export function SettingsPage() {
   const role = me.data.orgs.find((o) => o.org.id === p.orgId)?.role;
   const isAdmin = role === "owner" || role === "admin";
   const isInstanceAdmin = me.data.user.isInstanceAdmin;
-  // The audit log is for owners and admins, and the price list for whoever runs this instance;
-  // anyone else lands on the project tab.
+  // Single sign-on and the audit log are for owners and admins, and the price list for whoever
+  // runs this instance; anyone else lands on the project tab.
   const tabs = TABS.filter(
-    ([id]) => (id !== "audit" || isAdmin) && (id !== "prices" || isInstanceAdmin),
+    ([id]) => ((id !== "audit" && id !== "sso") || isAdmin) && (id !== "prices" || isInstanceAdmin),
   );
   const tab: Tab = tabs.find(([id]) => id === search.tab)?.[0] ?? "project";
   return (
@@ -56,7 +58,7 @@ export function SettingsPage() {
         description={`${p.name}, in ${me.data.orgs.find((o) => o.org.id === p.orgId)?.org.name ?? "your organisation"}.`}
       />
       <Tabs label="Settings" tabs={tabs} value={tab} onChange={setTab} />
-      {!isAdmin && tab !== "members" && tab !== "audit" && tab !== "prices" ? (
+      {!isAdmin && tab !== "members" && tab !== "audit" && tab !== "prices" && tab !== "sso" ? (
         <p className="muted">
           Only owners and admins can change these settings. You can still read them.
         </p>
@@ -66,6 +68,12 @@ export function SettingsPage() {
       {tab === "secrets" ? <Secrets projectId={p.id} /> : null}
       {tab === "members" ? (
         <Members orgId={p.orgId} myUserId={me.data.user.id} canManage={isAdmin} />
+      ) : null}
+      {tab === "sso" ? (
+        <SingleSignOn
+          orgId={p.orgId}
+          orgName={me.data.orgs.find((o) => o.org.id === p.orgId)?.org.name ?? "your organisation"}
+        />
       ) : null}
       {tab === "embed" ? <Embedding orgId={p.orgId} projectId={p.id} /> : null}
       {tab === "audit" ? <AuditLog orgId={p.orgId} projectId={p.id} /> : null}
