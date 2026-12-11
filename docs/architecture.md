@@ -35,6 +35,9 @@ rust/crates/
   hyperion-db         Postgres: migrations, repositories, RLS session, job queue. Depends on core.
   hyperion-api        axum HTTP server: REST /v1, OTLP/HTTP ingest, auth, embed tokens, static web.
                       Depends on core, db, eval (for gate/compare logic only through core).
+  hyperion-mcp        the MCP server: the twenty tools of docs/mcp.md, each a call through a
+                      backend trait into the REST API, so no rule is copied. Imports no other
+                      workspace crate; hyperion-cli composes the transports.
   hyperion-worker     job loop: eval runs, online evals, webhooks, alert evaluation, retention.
                       Depends on core, db, eval, providers.
   hyperion-cli        the `hyperion` binary: composition root for all of the above.

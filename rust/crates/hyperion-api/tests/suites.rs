@@ -393,3 +393,47 @@ async fn a_promptfoo_file_imports_as_suite_yaml_that_saves() {
 
     app.shutdown().await;
 }
+
+#[tokio::test]
+async fn the_suite_list_filters_by_exact_key() {
+    let app = TestApp::new().await;
+    let (cookie, signup) = app.signup("owner@example.com", "Acme").await;
+    let org_id = common::id_of(&signup, "/org/id");
+    let project_id = app.create_project(&cookie, &org_id, "Support").await;
+    let target_id = app.create_target(&cookie, &project_id, "support-bot").await;
+    for key in ["support-bot", "support-bot-extra"] {
+        app.create_suite(
+            &cookie,
+            &project_id,
+            key,
+            "agent",
+            Some(&target_id),
+            &["manual"],
+            None,
+        )
+        .await;
+    }
+
+    let exact = app
+        .get(
+            &format!("/v1/projects/{project_id}/suites?key=support-bot"),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(exact.status, StatusCode::OK, "{}", exact.body);
+    let body = exact.json();
+    let data = body["data"].as_array().unwrap();
+    assert_eq!(data.len(), 1, "{body}");
+    assert_eq!(data[0]["key"], "support-bot");
+
+    let none = app
+        .get(
+            &format!("/v1/projects/{project_id}/suites?key=nope"),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(none.status, StatusCode::OK);
+    assert!(none.json()["data"].as_array().unwrap().is_empty());
+
+    app.shutdown().await;
+}

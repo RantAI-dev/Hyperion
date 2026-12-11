@@ -72,6 +72,8 @@ struct SuiteFilterQuery {
     target_id: Option<Uuid>,
     #[serde(default)]
     level: Option<String>,
+    #[serde(default)]
+    key: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -171,6 +173,7 @@ async fn list_suites(
             project_id: Some(access.project_id),
             target_id,
             level: filter.level.as_deref(),
+            key: filter.key.as_deref(),
         },
         &request,
     )

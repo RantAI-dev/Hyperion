@@ -6,6 +6,7 @@
 
 use std::future::Future;
 
+use axum::response::IntoResponse;
 use hyperion_api::{ApiConfig, ApiStartError};
 use hyperion_db::Db;
 use hyperion_worker::{Worker, WorkerConfig, WorkerError};
@@ -91,7 +92,16 @@ pub async fn run(
     halves.spawn({
         let stopped = stopped.clone();
         async move {
-            hyperion_api::serve_until(db, api, listener, wait_for_stop(stopped)).await?;
+            // The MCP server dispatches into the same router in process, so the API's auth,
+            // tenancy, scopes, rate limits, body limit and timeout apply to a tool call exactly
+            // as they do to any other request.
+            let max_body_bytes = api.max_body_bytes;
+            let state = hyperion_api::AppState::new(db, api)?;
+            let api_router = hyperion_api::router(state);
+            let backend = hyperion_mcp::DispatchBackend::new(api_router.clone());
+            let mcp = mcp_router(backend, max_body_bytes);
+            hyperion_api::serve_router(listener, api_router.merge(mcp), wait_for_stop(stopped))
+                .await?;
             Ok(())
         }
     });
@@ -132,4 +142,37 @@ async fn wait_for_stop(mut stop: watch::Receiver<bool>) {
         return;
     }
     let _ = stop.changed().await;
+}
+
+/// The MCP server at `/v1/mcp`, behind the API-key check.
+///
+/// Only `Authorization: Bearer hyp_sk_…` reaches the tool service: a session cookie or an embed
+/// token is `401 unauthenticated`, because a browser cookie must not drive tools (CSRF). The 401
+/// carries the standard error body from the same builder as every other route.
+fn mcp_router(backend: hyperion_mcp::DispatchBackend, max_body_bytes: usize) -> axum::Router<()> {
+    let service = hyperion_mcp::streamable_http_service(backend, max_body_bytes);
+    axum::Router::new()
+        .route_service("/v1/mcp", service)
+        .layer(axum::middleware::from_fn(api_key_only))
+}
+
+/// Passes only a `Bearer hyp_sk_…` credential through to the tool service.
+async fn api_key_only(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let is_key = request
+        .headers()
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value.split_once(' ').is_some_and(|(scheme, token)| {
+                scheme.eq_ignore_ascii_case("bearer") && token.starts_with("hyp_sk_")
+            })
+        });
+    if is_key {
+        next.run(request).await
+    } else {
+        hyperion_api::error::AppError::unauthenticated().into_response()
+    }
 }
