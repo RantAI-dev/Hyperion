@@ -195,6 +195,17 @@ export interface PromptDetail extends Prompt {
   versions: PromptVersion[];
 }
 
+/** One move of a prompt label; moving a label back to an older version is how a prompt rolls back. */
+export interface PromptLabelEvent {
+  label: string;
+  /** `null` when the label was removed. */
+  version: number | null;
+  /** `null` when the label was new. */
+  previousVersion: number | null;
+  actor: { kind: "user" | "api_key"; id: Id; name: string };
+  createdAt: Instant;
+}
+
 export interface AnnotationItem {
   id: Id;
   queueId: Id;

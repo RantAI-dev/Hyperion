@@ -11,6 +11,7 @@ import { ago, cost, count, ms, usd, when } from "../../lib/format";
 import { useProjectId } from "../../lib/hooks";
 import { useMe } from "../../lib/session";
 import type { Span, TraceDetail } from "../../lib/types";
+import { promptsOf } from "./prompts";
 import { ReplayDialog } from "./ReplayDialog";
 import { TraceToCaseDialog } from "./TraceToCaseDialog";
 import { spanKindLabel, Waterfall } from "./Waterfall";
@@ -32,6 +33,7 @@ export function TracePage() {
   if (trace.isPending) return <SkeletonRows rows={10} />;
   if (trace.isError) return <ErrorCallout error={trace.error} retry={() => trace.refetch()} />;
   const t = trace.data;
+  const prompts = promptsOf(t.spans);
   const span =
     t.spans.find((s) => s.spanId === selected) ??
     t.spans.find((s) => !s.parentSpanId) ??
@@ -86,6 +88,19 @@ export function TracePage() {
             <dd className="data">{t.model}</dd>
           </>
         ) : null}
+        {prompts.length > 0 ? (
+          <>
+            <dt>{prompts.length === 1 ? "Prompt" : "Prompts"}</dt>
+            <dd>
+              {prompts.map((pr, n) => (
+                <span key={`${pr.key}@${pr.version ?? "any"}`}>
+                  {n > 0 ? ", " : ""}
+                  <PromptRef base={base} promptKey={pr.key} version={pr.version} />
+                </span>
+              ))}
+            </dd>
+          </>
+        ) : null}
         {t.sessionId ? (
           <>
             <dt>Conversation</dt>
@@ -124,7 +139,7 @@ export function TracePage() {
       ) : (
         <div className="split split-trace">
           <Waterfall spans={t.spans} selected={span?.spanId ?? null} onSelect={setSelected} />
-          {span ? <SpanDetail span={span} /> : null}
+          {span ? <SpanDetail span={span} base={base} /> : null}
         </div>
       )}
       <div className="split">
@@ -190,7 +205,24 @@ export function TracePage() {
   );
 }
 
-function SpanDetail({ span }: { span: Span }) {
+function PromptRef({
+  base,
+  promptKey,
+  version,
+}: {
+  base: string;
+  promptKey: string;
+  version: number | null;
+}) {
+  return (
+    <Link to={`${base}/prompts/${encodeURIComponent(promptKey)}`} className="data">
+      {promptKey}
+      {version !== null ? ` v${version}` : ""}
+    </Link>
+  );
+}
+
+function SpanDetail({ span, base }: { span: Span; base: string }) {
   const attributes = Object.entries(span.attributes);
   return (
     <section className="span-detail" aria-label={`Step ${span.name}`}>
@@ -203,6 +235,12 @@ function SpanDetail({ span }: { span: Span }) {
             ? `, ${count(span.tokensInput)} in / ${count(span.tokensOutput)} out tokens, ${usd(span.costMicroUsd)}`
             : ""}
         </p>
+        {span.promptKey ? (
+          <p className="muted">
+            Sent prompt{" "}
+            <PromptRef base={base} promptKey={span.promptKey} version={span.promptVersion} />
+          </p>
+        ) : null}
         {span.status === "error" ? (
           <p>
             <Mark tone="fail">Error</Mark> {span.statusMessage}

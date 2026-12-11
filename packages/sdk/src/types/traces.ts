@@ -46,6 +46,9 @@ export interface Span {
   tokensOutput: number;
   /** `null` when the span's model has no price row. */
   costMicroUsd: number | null;
+  /** The prompt this span sent, from `hyperion.prompt.key` and `hyperion.prompt.version`. */
+  promptKey: string | null;
+  promptVersion: number | null;
   attributes: Record<string, unknown>;
   events: unknown[];
   startedAt: Instant;

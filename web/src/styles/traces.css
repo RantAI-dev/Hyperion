@@ -234,3 +234,38 @@
     display: none;
   }
 }
+
+/* A filter that arrived in the URL (a prompt version's traces), shown so it can be removed. */
+.filter-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-1);
+  padding-block: var(--s-1);
+  padding-inline: var(--s-3) var(--s-1);
+  border: 1px solid var(--grid);
+  border-radius: 999px;
+  background: var(--paper-raised);
+  font-size: var(--text-sm);
+}
+
+.filter-pill-clear {
+  display: inline-grid;
+  place-items: center;
+  inline-size: 1.5rem;
+  block-size: 1.5rem;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.filter-pill-clear:hover {
+  background: var(--paper-sunken);
+  color: var(--ink);
+}
+
+.filter-pill-clear:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
