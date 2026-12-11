@@ -9,6 +9,7 @@ import type {
   Page,
   Project,
   Run,
+  Score,
   Suite,
   Target,
   TargetVersion,
@@ -209,6 +210,30 @@ export class Hyperion {
     /** A user's thumbs up (1) or down (-1) on one traced answer. */
     create: (body: { traceId: string; value: 1 | -1; comment?: string; externalUserId?: string }) =>
       this.http.request<Feedback>("POST", this.project("/feedback"), { body }),
+  };
+
+  readonly scores = {
+    /**
+     * Posts scores production code produced for traces. One to 100 items; the whole batch is
+     * stored or none of it. A trace that has not arrived yet still gets its scores.
+     */
+    create: (
+      entries: {
+        traceId: string;
+        spanId?: string;
+        metric: string;
+        value: number;
+        isPassed?: boolean;
+        reason?: string;
+      }[],
+      idempotencyKey = randomKey(),
+    ) =>
+      this.http
+        .request<{ data: Score[] }>("POST", this.project("/scores"), {
+          body: { scores: entries },
+          idempotencyKey,
+        })
+        .then((r) => r.data),
   };
 
   /**
