@@ -689,3 +689,24 @@ async fn an_http_scorer_private_url_and_raw_secret_are_refused() {
     assert_eq!(saves.status, StatusCode::CREATED, "{}", saves.body);
     setup.app.shutdown().await;
 }
+
+#[tokio::test]
+async fn an_online_evaluator_refuses_a_conversation_metric() {
+    // A trace-scoped evaluator reads one answer; a conversation metric would fail on every trace.
+    let setup = setup().await;
+    let created = setup
+        .app
+        .post(
+            &format!("/v1/projects/{}/online-evaluators", setup.project_id),
+            json!({
+                "name": "remembers",
+                "assertion": {"type": "knowledge_retention"},
+                "sampleRate": 1.0,
+                "filter": {},
+            }),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    created.assert_invalid_fields(&["/assertion"]);
+    setup.app.shutdown().await;
+}
