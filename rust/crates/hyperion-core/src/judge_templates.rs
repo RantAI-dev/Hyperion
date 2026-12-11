@@ -128,7 +128,9 @@ const FILES: &[&str] = &[
     include_str!("judge_templates/data/register_id/v1.yaml"),
 ];
 
-/// The released `(key, version)` pairs. A file must be both released and present.
+/// The released `(key, version)` pairs. A file must be both released and present. Only the
+/// catalogue test reads it, so it compiles only for tests.
+#[cfg(test)]
 const RELEASED: &str = include_str!("judge_templates/data/RELEASED");
 
 static CATALOGUE: OnceLock<Result<Catalogue, CatalogueError>> = OnceLock::new();
