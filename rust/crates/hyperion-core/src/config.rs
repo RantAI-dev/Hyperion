@@ -145,3 +145,55 @@ pub fn data_directory(lookup: Lookup<'_>) -> Result<PathBuf, ConfigError> {
         None => PathBuf::from(DEFAULT_DATA_DIR),
     })
 }
+
+/// `HYPERION_PUBLIC_URL`, the base of every absolute link Hyperion builds: the SSO callback, the
+/// sign-in link and a Slack alert's button. Read by the server and the worker, so the rule and the
+/// trailing-slash trim are one copy.
+///
+/// # Errors
+/// [`ConfigError`] naming the variable when it is not an `http://` or `https://` URL.
+pub fn public_url(lookup: Lookup<'_>) -> Result<Option<String>, ConfigError> {
+    let Some(value) = optional(lookup, "HYPERION_PUBLIC_URL")? else {
+        return Ok(None);
+    };
+    let value = value.trim().trim_end_matches('/');
+    if value.starts_with("http://") || value.starts_with("https://") {
+        Ok(Some(value.to_owned()))
+    } else {
+        Err(ConfigError::new(
+            "HYPERION_PUBLIC_URL",
+            "must be an http:// or https:// URL",
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests")]
+    use super::*;
+
+    fn lookup(
+        pairs: &[(&'static str, &'static str)],
+    ) -> impl Fn(&'static str) -> Result<Option<String>, ConfigError> {
+        move |name| {
+            Ok(pairs
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| (*value).to_owned()))
+        }
+    }
+
+    #[test]
+    fn a_public_url_is_trimmed_and_must_be_http_or_https() {
+        let url = public_url(&lookup(&[(
+            "HYPERION_PUBLIC_URL",
+            "https://hyperion.example.com//",
+        )]))
+        .unwrap();
+        assert_eq!(url.as_deref(), Some("https://hyperion.example.com"));
+        assert_eq!(public_url(&lookup(&[])).unwrap(), None);
+        let error =
+            public_url(&lookup(&[("HYPERION_PUBLIC_URL", "hyperion.example.com")])).unwrap_err();
+        assert_eq!(error.variable, "HYPERION_PUBLIC_URL");
+    }
+}

@@ -5,9 +5,16 @@
 //! Only facts the event already carries are shown. Nothing here reads the channel's destination,
 //! and no field of the provider's answer is ever included.
 
+use hyperion_providers::alerts::{
+    SLACK_FIELD_MAX, SLACK_HEADER_MAX, SLACK_TEXT_MAX, escape_slack, truncate_slack,
+};
 use serde_json::{Value, json};
 
-/// The page in Hyperion an event points at, when the deployment's public URL is configured.
+pub use hyperion_providers::alerts::pagerduty_offered;
+
+/// The page in Hyperion an event points at, when the deployment's public URL is configured. An
+/// event that names a run, a scan or a trace links to that object; an SLO has no page of its own,
+/// so its alert opens the alerts tab; feedback without a trace falls back to the review queue.
 #[must_use]
 pub fn event_link(
     event_type: &str,
@@ -17,27 +24,34 @@ pub fn event_link(
 ) -> Option<String> {
     let base = public_url?;
     let page = match event_type {
-        "slo.breached" | "slo.recovered" => format!("/p/{project_id}/monitors"),
-        "run.completed" | "run.regressed" => {
-            format!("/p/{project_id}/runs/{}", text(data, "runId"))
-        }
-        "redteam.finding_found" => {
-            format!("/p/{project_id}/redteam/{}", text(data, "scanId"))
-        }
-        "feedback.received" => format!("/p/{project_id}/traces"),
+        "slo.breached" | "slo.recovered" => format!("/p/{project_id}/monitors?tab=alerts"),
+        "run.completed" | "run.regressed" => match id(data, "runId") {
+            Some(run) => format!("/p/{project_id}/runs/{run}"),
+            None => format!("/p/{project_id}/runs"),
+        },
+        "redteam.finding_found" => match id(data, "scanId") {
+            Some(scan) => format!("/p/{project_id}/redteam/{scan}"),
+            None => format!("/p/{project_id}/redteam"),
+        },
+        "feedback.received" => match id(data, "traceId") {
+            Some(trace) => format!("/p/{project_id}/traces/{trace}"),
+            None => format!("/p/{project_id}/review"),
+        },
         _ => return None,
     };
     Some(format!("{base}{page}"))
 }
 
 /// A Slack incoming-webhook body: a one-line `text` for notifications, and Block Kit blocks with
-/// the facts and a button back into Hyperion.
+/// the facts and a button back into Hyperion. Every interpolated value is escaped for mrkdwn and
+/// truncated to Slack's limits, because a feedback comment is end-user input.
 #[must_use]
 pub fn slack_body(event_type: &str, data: &Value, link: Option<&str>) -> Value {
     let summary = summary(event_type, data);
+    let header = block_text(&summary);
     let mut blocks = vec![json!({
         "type": "header",
-        "text": {"type": "plain_text", "text": summary},
+        "text": {"type": "plain_text", "text": header},
     })];
     let facts = facts(event_type, data);
     if !facts.is_empty() {
@@ -45,7 +59,10 @@ pub fn slack_body(event_type: &str, data: &Value, link: Option<&str>) -> Value {
             "type": "section",
             "fields": facts
                 .iter()
-                .map(|(label, value)| json!({"type": "mrkdwn", "text": format!("*{label}*\n{value}")}))
+                .map(|(label, value)| json!({
+                    "type": "mrkdwn",
+                    "text": field_text(label, value),
+                }))
                 .collect::<Vec<_>>(),
         }));
     }
@@ -60,7 +77,23 @@ pub fn slack_body(event_type: &str, data: &Value, link: Option<&str>) -> Value {
         }));
     }
     let fallback = format!("{summary} — {}", fallback_line(event_type, data));
-    json!({"text": fallback, "blocks": blocks})
+    json!({"text": text_block(&fallback), "blocks": blocks})
+}
+
+/// A header: escaped, then cut to Slack's 150-character limit.
+fn block_text(text: &str) -> String {
+    truncate_slack(&escape_slack(text), SLACK_HEADER_MAX)
+}
+
+/// A section field: escaped, then cut so the label and value together fit 2000 characters.
+fn field_text(label: &str, value: &str) -> String {
+    let text = format!("*{label}*\n{}", escape_slack(value));
+    truncate_slack(&text, SLACK_FIELD_MAX)
+}
+
+/// The notification fallback: escaped, then cut to Slack's 3000-character limit.
+fn text_block(text: &str) -> String {
+    truncate_slack(&escape_slack(text), SLACK_TEXT_MAX)
 }
 
 /// A PagerDuty Events API v2 body, or `None` when no trigger or resolve is right for this event.
@@ -124,15 +157,6 @@ pub fn pagerduty_dedup_key(event_type: &str, data: &Value) -> Option<String> {
     }
 }
 
-/// True when this event is one a PagerDuty channel is offered.
-#[must_use]
-pub fn pagerduty_offered(event_type: &str) -> bool {
-    matches!(
-        event_type,
-        "slo.breached" | "slo.recovered" | "run.regressed" | "redteam.finding_found"
-    )
-}
-
 fn pagerduty_triggers(event_type: &str, data: &Value) -> bool {
     match event_type {
         "slo.breached" | "run.regressed" => true,
@@ -181,20 +205,83 @@ fn group(data: &Value) -> String {
     "hyperion".to_owned()
 }
 
+/// A header a person reads. Never a raw sign or an internal enum: a feedback value becomes
+/// "Negative" or "Positive", a run status becomes a sentence, and a plugin's `snake_case` name is
+/// spaced out.
 fn summary(event_type: &str, data: &Value) -> String {
     match event_type {
-        "slo.breached" => format!("SLO breached: {}", text(data, "name")),
-        "slo.recovered" => format!("SLO recovered: {}", text(data, "name")),
-        "run.completed" => format!("Run {}: {}", text(data, "status"), text(data, "suiteKey")),
-        "run.regressed" => format!("Run regressed: {}", text(data, "suiteKey")),
-        "redteam.finding_found" => format!(
-            "{} red-team finding(s): {} ({})",
-            text(data, "findings"),
-            text(data, "plugin"),
-            text(data, "severity"),
-        ),
-        "feedback.received" => format!("Feedback {} received", text(data, "value")),
+        "slo.breached" => titled("SLO breached", &text(data, "name")),
+        "slo.recovered" => titled("SLO recovered", &text(data, "name")),
+        "run.completed" => {
+            let status = status_word(&text(data, "status"));
+            match text(data, "suiteKey") {
+                suite if suite.is_empty() => format!("Run {status}"),
+                suite => format!("Run of {suite} {status}"),
+            }
+        }
+        "run.regressed" => match text(data, "suiteKey") {
+            suite if suite.is_empty() => "Run regressed".to_owned(),
+            suite => format!("Run of {suite} regressed"),
+        },
+        "redteam.finding_found" => {
+            let count = text(data, "findings");
+            let noun = if count == "1" { "finding" } else { "findings" };
+            let severity = text(data, "severity");
+            let mut header = if severity.is_empty() {
+                format!("{count} red-team {noun}")
+            } else {
+                format!("{count} {severity} red-team {noun}")
+            };
+            let plugin = pretty(&text(data, "plugin"));
+            if !plugin.is_empty() {
+                header.push_str(&format!(": {plugin}"));
+            }
+            header
+        }
+        "feedback.received" => {
+            let mood = mood(data.get("value").and_then(Value::as_i64));
+            match text(data, "targetKey") {
+                target if target.is_empty() => format!("{mood} feedback received"),
+                target => format!("{mood} feedback on {target}"),
+            }
+        }
         other => format!("Hyperion event: {other}"),
+    }
+}
+
+/// `Heading: name`, or just the heading when the name is absent.
+fn titled(heading: &str, name: &str) -> String {
+    if name.is_empty() {
+        heading.to_owned()
+    } else {
+        format!("{heading}: {name}")
+    }
+}
+
+fn status_word(status: &str) -> &'static str {
+    match status {
+        "succeeded" => "succeeded",
+        "failed" => "failed",
+        "cancelled" => "cancelled",
+        _ => "finished",
+    }
+}
+
+fn mood(value: Option<i64>) -> &'static str {
+    match value {
+        Some(value) if value < 0 => "Negative",
+        Some(value) if value > 0 => "Positive",
+        _ => "New",
+    }
+}
+
+/// `pii_leak` reads as `Pii leak`; an internal identifier is never shown with its underscores.
+fn pretty(value: &str) -> String {
+    let spaced = value.replace('_', " ");
+    let mut chars = spaced.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
     }
 }
 
@@ -233,17 +320,20 @@ fn facts(event_type: &str, data: &Value) -> Vec<(&'static str, String)> {
         ],
         "run.completed" | "run.regressed" => vec![
             ("Suite", text(data, "suiteKey")),
-            ("Status", text(data, "status")),
+            ("Status", status_word(&text(data, "status")).to_owned()),
             ("Pass rate", pass_rate(data)),
             ("Gate", gate(data)),
         ],
         "redteam.finding_found" => vec![
             ("Severity", text(data, "severity")),
-            ("Plugin", text(data, "plugin")),
+            ("Plugin", pretty(&text(data, "plugin"))),
             ("Findings", text(data, "findings")),
         ],
         "feedback.received" => vec![
-            ("Value", text(data, "value")),
+            (
+                "Sentiment",
+                mood(data.get("value").and_then(Value::as_i64)).to_owned(),
+            ),
             (
                 "Comment",
                 data.get("comment")
@@ -251,6 +341,7 @@ fn facts(event_type: &str, data: &Value) -> Vec<(&'static str, String)> {
                     .unwrap_or("none")
                     .to_owned(),
             ),
+            ("Target", text(data, "targetKey")),
             ("Trace", text(data, "traceId")),
         ],
         _ => Vec::new(),
@@ -263,6 +354,14 @@ fn text(data: &Value, field: &str) -> String {
         Some(Value::String(value)) => value.clone(),
         Some(Value::Null) | None => String::new(),
         Some(value) => value.to_string(),
+    }
+}
+
+/// A field that names an object, or `None` when the event does not carry it.
+fn id(data: &Value, field: &str) -> Option<String> {
+    match text(data, field) {
+        value if value.is_empty() || value == "null" => None,
+        value => Some(value),
     }
 }
 
@@ -339,7 +438,7 @@ mod tests {
         let body = slack_body(
             "slo.breached",
             &slo_data(),
-            Some("https://hyperion.example/p/abc/monitors"),
+            Some("https://hyperion.example/p/abc/monitors?tab=alerts"),
         );
         assert!(body["text"].as_str().unwrap().contains("SLO breached"));
         let blocks = body["blocks"].as_array().unwrap();
@@ -350,10 +449,146 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(joined.contains("1200 ms"), "{joined}");
-        assert!(joined.contains("<= 800 ms"), "{joined}");
+        assert!(joined.contains("&lt;= 800 ms"), "{joined}");
         assert_eq!(
             blocks[2]["elements"][0]["url"],
-            "https://hyperion.example/p/abc/monitors"
+            "https://hyperion.example/p/abc/monitors?tab=alerts"
+        );
+    }
+
+    #[test]
+    fn end_user_text_is_escaped_in_every_slack_block() {
+        // A feedback comment can name a channel, and would ping everyone if sent verbatim.
+        let comment = "<!channel> see <https://evil.example|this>";
+        let data = json!({
+            "feedbackId": "f",
+            "traceId": "abc",
+            "value": -1,
+            "comment": comment,
+            "targetKey": "support-bot",
+        });
+        let body = slack_body("feedback.received", &data, None);
+        let blocks = body["blocks"].as_array().unwrap();
+        let header = blocks[0]["text"]["text"].as_str().unwrap();
+        assert_eq!(header, "Negative feedback on support-bot");
+        let fields = blocks[1]["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|field| field["text"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(fields.contains("&lt;!channel&gt;"), "{fields}");
+        assert!(
+            fields.contains("&lt;https://evil.example|this&gt;"),
+            "{fields}"
+        );
+        assert!(!fields.contains("<!channel>"), "{fields}");
+        assert!(!fields.contains("<https://evil.example"), "{fields}");
+        let text = body["text"].as_str().unwrap();
+        assert!(!text.contains("<!channel>"), "{text}");
+    }
+
+    #[test]
+    fn long_values_are_truncated_to_slack_limits() {
+        let name = "N".repeat(200);
+        let data = json!({
+            "alertId": "a",
+            "name": name,
+            "indicator": "error_rate",
+            "comparator": "lte",
+            "objective": 0.1,
+            "value": 0.5,
+            "windowMinutes": 60,
+        });
+        let body = slack_body("slo.breached", &data, None);
+        let blocks = body["blocks"].as_array().unwrap();
+        let header = blocks[0]["text"]["text"].as_str().unwrap();
+        assert_eq!(header.chars().count(), SLACK_HEADER_MAX);
+        assert!(header.ends_with('…'));
+
+        let comment = "<".repeat(2_000);
+        let data = json!({"feedbackId": "f", "traceId": "abc", "value": 1, "comment": comment});
+        let body = slack_body("feedback.received", &data, None);
+        let blocks = body["blocks"].as_array().unwrap();
+        for field in blocks[1]["fields"].as_array().unwrap() {
+            let text = field["text"].as_str().unwrap();
+            assert!(text.chars().count() <= SLACK_FIELD_MAX, "{}", text.len());
+            assert!(!text.ends_with("&lt"), "a split entity renders literally");
+        }
+        let fallback = body["text"].as_str().unwrap();
+        assert!(fallback.chars().count() <= SLACK_TEXT_MAX);
+        assert!(fallback.ends_with('…'));
+    }
+
+    #[test]
+    fn headers_are_written_for_a_person() {
+        let cases = [
+            (
+                json!({"feedbackId": "f", "traceId": "t", "value": -1, "targetKey": "support-bot"}),
+                "Negative feedback on support-bot",
+            ),
+            (
+                json!({"feedbackId": "f", "traceId": "t", "value": 1}),
+                "Positive feedback received",
+            ),
+            (
+                json!({"runId": "r", "suiteKey": "checkout", "status": "failed"}),
+                "Run of checkout failed",
+            ),
+            (
+                json!({"runId": "r", "suiteKey": "checkout"}),
+                "Run of checkout regressed",
+            ),
+            (
+                json!({"scanId": "s", "findings": 2, "severity": "critical", "plugin": "pii_leak"}),
+                "2 critical red-team findings: Pii leak",
+            ),
+        ];
+        let event = [
+            "feedback.received",
+            "feedback.received",
+            "run.completed",
+            "run.regressed",
+            "redteam.finding_found",
+        ];
+        for ((data, expected), event_type) in cases.into_iter().zip(event) {
+            let body = slack_body(event_type, &data, None);
+            let header = body["blocks"][0]["text"]["text"].as_str().unwrap();
+            assert_eq!(header, expected, "{event_type}");
+        }
+    }
+
+    #[test]
+    fn links_point_at_the_object_the_event_names() {
+        let project = uuid::Uuid::now_v7();
+        let base = Some("https://hyperion.example");
+        let link =
+            |event_type: &str, data: Value| event_link(event_type, &data, project, base).unwrap();
+        assert_eq!(
+            link("run.regressed", json!({"runId": "r1"})),
+            format!("https://hyperion.example/p/{project}/runs/r1")
+        );
+        assert_eq!(
+            link("redteam.finding_found", json!({"scanId": "s1"})),
+            format!("https://hyperion.example/p/{project}/redteam/s1")
+        );
+        assert_eq!(
+            link("feedback.received", json!({"traceId": "t1"})),
+            format!("https://hyperion.example/p/{project}/traces/t1")
+        );
+        assert_eq!(
+            link("feedback.received", json!({})),
+            format!("https://hyperion.example/p/{project}/review")
+        );
+        assert_eq!(
+            link("slo.breached", json!({"alertId": "a1"})),
+            format!("https://hyperion.example/p/{project}/monitors?tab=alerts")
+        );
+        // Without a run id the button still opens the list, not a broken path.
+        assert_eq!(
+            link("run.completed", json!({})),
+            format!("https://hyperion.example/p/{project}/runs")
         );
     }
 

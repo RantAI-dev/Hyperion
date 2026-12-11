@@ -47,6 +47,11 @@ comment on column alert_channels.last_error is
 create index idx_alert_channels_org_id_project_id_created_at
   on alert_channels (org_id, project_id, created_at desc);
 
+-- Fan-out reads the enabled channels of one project for one event; the list's index covers the
+-- project, this partial one covers only the rows a delivery can reach.
+create index idx_alert_channels_org_id_project_id_enabled
+  on alert_channels (org_id, project_id) where is_enabled;
+
 alter table alert_channels enable row level security;
 create policy tenant_isolation on alert_channels
   using (org_id = hyperion_org_id()) with check (org_id = hyperion_org_id());

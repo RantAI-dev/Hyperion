@@ -147,7 +147,7 @@ impl WorkerConfig {
             false,
         )
         .map_err(key_error)?;
-        let public_url = public_url(lookup)?;
+        let public_url = config::public_url(lookup)?;
         let alerts = AlertEndpoints::from_lookup(lookup)?;
         Ok(Self {
             database_url,
@@ -187,23 +187,6 @@ impl WorkerConfig {
             public_url: Some("https://hyperion.test".to_owned()),
             alerts: AlertEndpoints::default(),
         }
-    }
-}
-
-/// `HYPERION_PUBLIC_URL`, the base of every absolute link an alert carries. The same rule the
-/// server applies, so a value one process accepts is not refused by the other.
-fn public_url(lookup: Lookup<'_>) -> Result<Option<String>, ConfigError> {
-    let Some(value) = config::optional(lookup, "HYPERION_PUBLIC_URL")? else {
-        return Ok(None);
-    };
-    let value = value.trim().trim_end_matches('/');
-    if value.starts_with("http://") || value.starts_with("https://") {
-        Ok(Some(value.to_owned()))
-    } else {
-        Err(ConfigError::new(
-            "HYPERION_PUBLIC_URL",
-            "must be an http:// or https:// URL",
-        ))
     }
 }
 

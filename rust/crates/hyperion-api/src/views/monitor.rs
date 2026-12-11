@@ -136,7 +136,7 @@ pub struct AlertChannelView {
     #[serde(serialize_with = "hyperion_db::time::serialize_option")]
     pub last_delivery_at: Option<DateTime<Utc>>,
     pub last_delivery_status: Option<String>,
-    pub last_error: Option<String>,
+    pub last_delivery_error: Option<String>,
     #[serde(serialize_with = "hyperion_db::time::serialize")]
     pub created_at: DateTime<Utc>,
     #[serde(serialize_with = "hyperion_db::time::serialize")]
@@ -156,7 +156,7 @@ impl From<AlertChannel> for AlertChannelView {
             is_enabled: channel.is_enabled,
             last_delivery_at: channel.last_delivery_at,
             last_delivery_status: channel.last_delivery_status,
-            last_error: channel.last_error,
+            last_delivery_error: channel.last_error,
             created_at: channel.created_at,
             updated_at: channel.updated_at,
         }

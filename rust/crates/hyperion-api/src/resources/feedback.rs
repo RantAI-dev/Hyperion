@@ -103,7 +103,14 @@ async fn create_feedback(
         }
     }
 
-    queue_webhooks(&mut tx, access.org_id, access.project_id, &stored).await?;
+    queue_webhooks(
+        &mut tx,
+        access.org_id,
+        access.project_id,
+        &stored,
+        trace.target_key.as_deref(),
+    )
+    .await?;
     tx.commit().await?;
 
     common::audit(
@@ -125,6 +132,7 @@ async fn queue_webhooks(
     org_id: Uuid,
     project_id: Uuid,
     stored: &hyperion_db::models::trace::Feedback,
+    target_key: Option<&str>,
 ) -> ApiResult<()> {
     let data = serde_json::json!({
         "feedbackId": stored.id,
@@ -132,6 +140,7 @@ async fn queue_webhooks(
         "value": stored.value,
         "comment": stored.comment,
         "externalUserId": stored.external_user_id,
+        "targetKey": target_key,
     });
     webhooks::emit_event(conn, org_id, Some(project_id), "feedback.received", &data).await?;
     Ok(())

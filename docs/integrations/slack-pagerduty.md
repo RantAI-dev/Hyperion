@@ -83,8 +83,8 @@ summary, so a notification preview is readable.
 
    The reply carries `hint` = `…cdef`, never the key.
 
-3. Send a test alert; it appears on the service and resolves itself on the next test of the same
-   channel, because every test reuses the key `hyperion-test-{channelId}`.
+3. Send a test alert; it appears on the service and is resolved at once by the `resolve` the same
+   request sends, because every test uses the key `hyperion-test-{channelId}`.
 
 ```bash
 curl -X POST "$HYPERION_URL/v1/projects/$PROJECT_ID/alert-channels/$CHANNEL_ID/test" \
@@ -106,7 +106,7 @@ Delivery is a job, so the worker owns the retry:
 - an address the egress policy refuses stops the job without calling it.
 
 After every attempt the channel's `lastDeliveryAt`, `lastDeliveryStatus` (`succeeded` or `failed`) and
-`lastError` are updated. `lastError` is fixed text naming the reason and, when there was one, the
+`lastDeliveryError` are updated. `lastDeliveryError` is fixed text naming the reason and, when there was one, the
 HTTP status — never the provider's response body, which may quote the message. A channel that shows
 `failed` is the alert to investigate: the webhook was revoked, the routing key was rotated, or the
 service was deleted.

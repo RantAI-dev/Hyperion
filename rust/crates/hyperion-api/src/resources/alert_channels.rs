@@ -7,7 +7,8 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use hyperion_db::models::monitor::AlertChannel;
 use hyperion_db::repo::alert_channels;
-use hyperion_providers::{AlertClient, AlertEndpoints, EgressPolicy};
+use hyperion_providers::alerts::{PAGERDUTY_EVENTS, SLACK_TEXT_MAX, escape_slack, truncate_slack};
+use hyperion_providers::{AlertClient, AlertEndpoints, EgressPolicy, ProviderError};
 use serde::Deserialize;
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -22,16 +23,6 @@ use crate::state::AppState;
 use crate::views::monitor::{AlertChannelView, AlertTestView};
 
 const KINDS: [&str; 2] = ["slack", "pagerduty"];
-
-/// The events a PagerDuty channel may carry: a page for a breach, a regression or a serious
-/// finding, and the resolve that closes the breach's incident. A completed run or one piece of
-/// feedback is not an incident.
-const PAGERDUTY_EVENTS: [&str; 4] = [
-    "slo.breached",
-    "slo.recovered",
-    "run.regressed",
-    "redteam.finding_found",
-];
 
 /// A PagerDuty Events API v2 routing key is 32 characters.
 const ROUTING_KEY_LENGTH: usize = 32;
@@ -141,7 +132,7 @@ async fn create_channel(
     check.finish()?;
     // `finish` returned above unless the kind was known and its secret was valid.
     let secret =
-        build_secret(&state, &kind, url, routing_key, region).ok_or_else(AppError::internal)?;
+        build_secret(&state, &kind, url, routing_key, region)?.ok_or_else(AppError::internal)?;
 
     let mut tx = state.db().tenant(access.org_id).await?;
     let channel = alert_channels::create(
@@ -217,7 +208,7 @@ async fn patch_channel(
     check_events(&mut check, &kind, &event_types);
     check_secret(&mut check, &state, &kind, url, routing_key, region, false);
     check.finish()?;
-    let rotated = build_secret(&state, &kind, url, routing_key, region);
+    let rotated = build_secret(&state, &kind, url, routing_key, region)?;
     let updated = alert_channels::update(
         &mut tx,
         access.org_id,
@@ -272,7 +263,9 @@ async fn delete_channel(
 }
 
 /// Sends one message now and reports what the provider answered. A provider that refuses is a
-/// `200` with `isAccepted: false`; only a transport failure is `502 upstream_failed`.
+/// `200` with `isAccepted: false`; only a transport failure is an error: a timeout is `504 timeout`
+/// and an address the egress rule refuses is `403 permission_denied`. A PagerDuty trigger that is
+/// accepted is followed by a resolve with the same key, so a test leaves no open incident.
 async fn test_channel(
     State(state): State<AppState>,
     access: ProjectAccess,
@@ -285,9 +278,15 @@ async fn test_channel(
     let destination = state
         .cipher()
         .decrypt(&channel.target_ciphertext)
-        .map_err(|_| AppError::internal())?;
-    let destination = String::from_utf8(destination).map_err(|_| AppError::internal())?;
-    let (url, body) = test_message(&state, &channel, &destination);
+        .map_err(|error| {
+            tracing::error!(channel_id = %channel.id, error = %error, "decrypting an alert destination failed");
+            AppError::internal()
+        })?;
+    let destination = String::from_utf8(destination).map_err(|error| {
+        tracing::error!(channel_id = %channel.id, error = %error, "an alert destination is not text");
+        AppError::internal()
+    })?;
+    let delivery = test_message(&state, &channel, &destination);
     let policy = EgressPolicy {
         allow_private_networks: state.config().allow_private_networks,
         max_body_bytes: state.config().max_body_bytes,
@@ -297,10 +296,19 @@ async fn test_channel(
         tracing::error!(error = %error, "the alert HTTP client could not be built");
         AppError::internal()
     })?;
-    let answer = client.post(&url, &body).await.map_err(|error| {
-        tracing::warn!(channel_id = %channel.id, error = %error, "the alert test could not be delivered");
-        AppError::new(ErrorCode::UpstreamFailed)
-    })?;
+    let (url, trigger) = delivery.trigger();
+    let answer = client
+        .post(url, trigger)
+        .await
+        .map_err(|error| test_failure(&channel, error))?;
+    if answer.is_accepted()
+        && let Some(resolve) = delivery.resolve()
+        && let Err(error) = client.post(url, resolve).await
+    {
+        // The trigger was accepted: the test's own result is decided, and an incident left open
+        // would be worse than a log line saying the cleanup did not send.
+        tracing::warn!(channel_id = %channel.id, error = %error, "the test trigger was accepted but its resolve was not sent");
+    }
     common::audit(
         &state,
         access.org_id,
@@ -318,34 +326,84 @@ async fn test_channel(
     }))
 }
 
-/// The one message a test sends: a plain Slack line, or a PagerDuty incident that resolves itself
-/// on the next test with the same channel.
-fn test_message(
-    state: &AppState,
-    channel: &AlertChannel,
-    destination: &str,
-) -> (String, serde_json::Value) {
+/// The failure a test reports: the status table's answer for each way the call can end. The
+/// provider's answer is never an error; this is only a call that did not complete.
+fn test_failure(channel: &AlertChannel, error: ProviderError) -> AppError {
+    match error {
+        ProviderError::Timeout => {
+            tracing::warn!(channel_id = %channel.id, "the alert test timed out");
+            AppError::new(ErrorCode::Timeout)
+        }
+        ProviderError::Config(detail) => {
+            tracing::warn!(
+                channel_id = %channel.id,
+                error = %detail,
+                "the alert test destination is refused by the egress rule"
+            );
+            AppError::forbidden().message(
+                "This address is not allowed from this server. Set HYPERION_ALLOW_PRIVATE_NETWORKS=true to allow a private one, or use a Slack URL on one of HYPERION_SLACK_WEBHOOK_BASE_URLS.",
+            )
+        }
+        other => {
+            tracing::warn!(channel_id = %channel.id, error = %other, "the alert test could not be delivered");
+            AppError::new(ErrorCode::UpstreamFailed)
+        }
+    }
+}
+
+/// The messages a test sends. A Slack channel gets one line; a PagerDuty channel gets a trigger and
+/// the resolve that closes it, reported on the trigger's answer.
+struct TestDelivery {
+    url: String,
+    trigger: serde_json::Value,
+    resolve: Option<serde_json::Value>,
+}
+
+impl TestDelivery {
+    fn trigger(&self) -> (&str, &serde_json::Value) {
+        (&self.url, &self.trigger)
+    }
+
+    fn resolve(&self) -> Option<&serde_json::Value> {
+        self.resolve.as_ref()
+    }
+}
+
+/// The one message a test sends: a plain Slack line, or a PagerDuty incident that this same call
+/// resolves with the same `dedup_key`, so a test leaves no open incident behind.
+fn test_message(state: &AppState, channel: &AlertChannel, destination: &str) -> TestDelivery {
     if channel.kind == "slack" {
-        (
-            destination.to_owned(),
-            serde_json::json!({"text": format!("Hyperion test message for {}.", channel.name)}),
-        )
+        let text = format!("Hyperion test message for {}.", channel.name);
+        let text = truncate_slack(&escape_slack(&text), SLACK_TEXT_MAX);
+        TestDelivery {
+            url: destination.to_owned(),
+            trigger: serde_json::json!({"text": text}),
+            resolve: None,
+        }
     } else {
         let region = channel.region.as_deref().unwrap_or("us");
-        let body = serde_json::json!({
-            "routing_key": destination,
-            "event_action": "trigger",
-            "dedup_key": format!("hyperion-test-{}", channel.id),
-            "payload": {
-                "summary": format!("Hyperion test alert for {}.", channel.name),
-                "source": "hyperion",
-                "severity": "info",
-                "component": "alert_channel",
-                "group": channel.project_id,
-                "custom_details": {"kind": channel.kind},
-            },
-        });
-        (state.config().alerts.pagerduty_url(region).to_owned(), body)
+        let dedup_key = format!("hyperion-test-{}", channel.id);
+        TestDelivery {
+            url: state.config().alerts.pagerduty_url(region).to_owned(),
+            trigger: serde_json::json!({
+                "routing_key": destination,
+                "event_action": "trigger",
+                "dedup_key": dedup_key.clone(),
+                "payload": {
+                    "summary": format!("Hyperion test alert for {}.", channel.name),
+                    "source": "hyperion",
+                    "severity": "info",
+                    "component": "alert_channel",
+                    "group": channel.project_id,
+                    "custom_details": {"kind": channel.kind},
+                },
+            }),
+            resolve: Some(serde_json::json!({
+                "routing_key": destination,
+                "event_action": "resolve",
+                "dedup_key": dedup_key,
+            })),
+        }
     }
 }
 
@@ -438,31 +496,41 @@ fn check_slack_url(check: &mut Validation, endpoints: &AlertEndpoints, url: &str
 
 /// The ciphertext, hint and region for the requested destination, or `None` when the field errors
 /// `check_secret` pushed have not been cleared yet.
+///
+/// # Errors
+/// `500 internal` when the destination cannot be encrypted; the cause is logged and never returned.
 fn build_secret(
     state: &AppState,
     kind: &str,
     url: Option<&str>,
     routing_key: Option<&str>,
     region: Option<&str>,
-) -> Option<Secret> {
+) -> ApiResult<Option<Secret>> {
     let (plain, hint, region) = if kind == "slack" {
-        let url = url?;
+        let Some(url) = url else {
+            return Ok(None);
+        };
         let hint = format!("{}/…{}", host_of(url), tail(url, 4));
         (url, hint, None)
     } else {
-        let key = routing_key?;
+        let Some(key) = routing_key else {
+            return Ok(None);
+        };
         (
             key,
             format!("…{}", tail(key, 4)),
             Some(region.unwrap_or("us").to_owned()),
         )
     };
-    let ciphertext = state.cipher().encrypt(plain.as_bytes()).ok()?;
-    Some(Secret {
+    let ciphertext = state.cipher().encrypt(plain.as_bytes()).map_err(|error| {
+        tracing::error!(error = %error, "encrypting an alert channel destination failed");
+        AppError::internal()
+    })?;
+    Ok(Some(Secret {
         ciphertext,
         hint,
         region,
-    })
+    }))
 }
 
 /// The events a channel may subscribe to: every webhook event for Slack, the incident-worthy ones

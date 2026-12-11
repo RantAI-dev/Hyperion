@@ -13,7 +13,7 @@ mod support;
 use std::time::Duration;
 
 use hyperion_db::models::monitor::AlertChannel;
-use hyperion_db::repo::jobs;
+use hyperion_db::repo::{alert_channels, jobs};
 use hyperion_worker::job_loop;
 use hyperion_worker::{WorkerConfig, schedule};
 use support::Fixture;
@@ -158,7 +158,10 @@ async fn a_breach_and_its_recovery_send_one_trigger_then_its_resolve() {
         .expect("the message carries a button");
     assert_eq!(
         button["elements"][0]["url"],
-        format!("https://hyperion.test/p/{}/monitors", fixture.project)
+        format!(
+            "https://hyperion.test/p/{}/monitors?tab=alerts",
+            fixture.project
+        )
     );
 
     let pagerduty: Vec<_> = requests
@@ -376,6 +379,142 @@ async fn a_disabled_or_unsubscribed_channel_receives_nothing() {
     assert!(
         server.received_requests().await.unwrap().is_empty(),
         "nothing is sent to a channel that does not take the event"
+    );
+    fixture.drop().await;
+}
+
+#[tokio::test]
+async fn a_late_attempt_does_not_overwrite_a_newer_success() {
+    let fixture = Fixture::new().await;
+    let id = fixture
+        .alert_channel(
+            "slack",
+            "https://example.test/hook",
+            None,
+            &["slo.breached"],
+        )
+        .await;
+    let newer_at = chrono::Utc::now();
+    let older_at = newer_at - chrono::Duration::seconds(5);
+
+    // The older attempt opened its transaction first; the newer one commits before it records.
+    let mut older = fixture.db().tenant(fixture.org).await.unwrap();
+    let mut newer = fixture.db().tenant(fixture.org).await.unwrap();
+    alert_channels::record_delivery(&mut newer, fixture.org, id, newer_at, "succeeded", None)
+        .await
+        .unwrap();
+    newer.commit().await.unwrap();
+    alert_channels::record_delivery(
+        &mut older,
+        fixture.org,
+        id,
+        older_at,
+        "failed",
+        Some("The provider could not be reached."),
+    )
+    .await
+    .unwrap();
+    older.commit().await.unwrap();
+
+    let stored = channel(&fixture, id).await;
+    assert_eq!(stored.last_delivery_status.as_deref(), Some("succeeded"));
+    assert!(
+        stored.last_error.is_none(),
+        "an older failure must not replace a newer success"
+    );
+    let recorded_at = stored.last_delivery_at.expect("an attempt time");
+    assert!(
+        (recorded_at - newer_at).num_milliseconds().abs() <= 1,
+        "the newer attempt's time stays on the row"
+    );
+    fixture.drop().await;
+}
+
+#[tokio::test]
+async fn an_accepted_delivery_is_not_sent_again_when_bookkeeping_fails() {
+    let fixture = Fixture::new().await;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/slack"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    let id = fixture
+        .alert_channel(
+            "slack",
+            &format!("{}/slack", server.uri()),
+            None,
+            &["slo.breached"],
+        )
+        .await;
+    // The owner connection may change the schema; the worker's app role may not.
+    let owner = sqlx::PgPool::connect(&fixture.test.url()).await.unwrap();
+    sqlx::query(
+        "create or replace function alert_channels_fail_update() returns trigger
+         language plpgsql as $$
+         begin
+           raise exception 'simulated bookkeeping failure';
+         end
+         $$",
+    )
+    .execute(&owner)
+    .await
+    .unwrap();
+    sqlx::query(
+        "create trigger alert_channels_fail_update before update on alert_channels
+         for each row execute function alert_channels_fail_update()",
+    )
+    .execute(&owner)
+    .await
+    .unwrap();
+
+    fixture
+        .enqueue(
+            "alert_delivery",
+            payload(id, "slo.breached", slo_data(Uuid::now_v7())),
+            None,
+        )
+        .await;
+    let job = fixture.claim_kind("alert_delivery").await;
+    let result = fixture.worker_with(config_for(&server)).handle(&job).await;
+    assert!(
+        result.is_ok(),
+        "a provider that accepted the message must not make the job retry: {result:?}"
+    );
+    assert_eq!(
+        server.received_requests().await.unwrap().len(),
+        1,
+        "the message is sent exactly once"
+    );
+    owner.close().await;
+    fixture.drop().await;
+}
+
+#[tokio::test]
+async fn an_address_the_egress_rule_refuses_is_permanent() {
+    let fixture = Fixture::new().await;
+    let id = fixture
+        .alert_channel("slack", "http://127.0.0.1:9/hook", None, &["slo.breached"])
+        .await;
+    fixture
+        .enqueue(
+            "alert_delivery",
+            payload(id, "slo.breached", slo_data(Uuid::now_v7())),
+            None,
+        )
+        .await;
+    let job = fixture.claim_kind("alert_delivery").await;
+    let error = fixture.worker_strict().handle(&job).await.unwrap_err();
+    assert_eq!(error.code, "permission_denied");
+    assert!(
+        !error.retryable,
+        "the same name resolves to the same blocked address"
+    );
+    let refused = channel(&fixture, id).await;
+    assert_eq!(refused.last_delivery_status.as_deref(), Some("failed"));
+    assert_eq!(
+        refused.last_error.as_deref(),
+        Some("The provider address is not allowed")
     );
     fixture.drop().await;
 }

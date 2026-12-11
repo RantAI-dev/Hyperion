@@ -2,13 +2,12 @@
 //!
 //! The receiver verifies `X-Hyperion-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, "t.body")>`.
 //! The response body is never read into the database or a log line.
-use std::error::Error as _;
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use hyperion_db::models::ops::ClaimedJob;
 use hyperion_db::repo::monitors;
-use hyperion_providers::ProviderError;
+use hyperion_providers::{ProviderError, is_egress_refusal};
 use sha2::{Digest, Sha256};
 
 use crate::error::JobError;
@@ -170,20 +169,6 @@ async fn record(
     .map_err(JobError::from)?;
     tx.commit().await.map_err(JobError::from)?;
     Ok(())
-}
-
-/// True when the egress resolver refused the name, not when the network dropped the call. The
-/// resolver reports a refusal as an `io::Error` of kind `PermissionDenied` on the error's source
-/// chain; the chain is inspected by type, never by its text.
-fn is_egress_refusal(error: &reqwest::Error) -> bool {
-    let mut source: Option<&(dyn std::error::Error + 'static)> = error.source();
-    while let Some(current) = source {
-        if let Some(io) = current.downcast_ref::<std::io::Error>() {
-            return io.kind() == std::io::ErrorKind::PermissionDenied;
-        }
-        source = current.source();
-    }
-    false
 }
 
 /// HMAC-SHA256 (RFC 2104) with a 64-byte block, which is what SHA-256 uses.

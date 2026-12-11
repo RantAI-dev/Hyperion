@@ -109,7 +109,7 @@ export interface AlertChannel {
   lastDeliveryAt: Instant | null;
   lastDeliveryStatus: "succeeded" | "failed" | null;
   /** Fixed text describing the last failure, never the provider's body. */
-  lastError: string | null;
+  lastDeliveryError: string | null;
   createdAt: Instant;
   updatedAt: Instant;
 }
