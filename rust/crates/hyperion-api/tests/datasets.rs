@@ -110,7 +110,7 @@ async fn jsonl_import_names_the_bad_line_and_inserts_nothing() {
     assert_eq!(bad.status, StatusCode::BAD_REQUEST, "{}", bad.body);
     assert_eq!(bad.code(), "invalid_request");
     let json = bad.json();
-    assert_eq!(json["error"]["errors"][0]["field"], "line 2");
+    assert_eq!(json["error"]["errors"][0]["field"], "/1/input");
     assert_eq!(json["error"]["details"]["errors"][0]["line"], 2);
 
     let unchanged = app
@@ -133,6 +133,54 @@ async fn jsonl_import_names_the_bad_line_and_inserts_nothing() {
         .await;
     assert_eq!(good.status, StatusCode::OK, "{}", good.body);
     assert_eq!(good.json()["data"].as_array().unwrap().len(), 2);
+
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_malformed_jsonl_row_points_at_its_line() {
+    let app = TestApp::new().await;
+    let (cookie, signup) = app.signup("owner@example.com", "Acme").await;
+    let org = common::id_of(&signup, "/org/id");
+    let project = app.create_project(&cookie, &org, "Support").await;
+    let dataset_id = dataset(&app, &cookie, &project, "support").await;
+
+    let bad = app
+        .send_typed(
+            Method::POST,
+            &format!("/v1/projects/{project}/datasets/{dataset_id}/import"),
+            "{\"input\":\"one\"}\nnot json\n".to_owned(),
+            "application/x-ndjson",
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(bad.status, StatusCode::BAD_REQUEST, "{}", bad.body);
+    let json = bad.json();
+    assert_eq!(json["error"]["errors"][0]["field"], "/1");
+    assert_eq!(json["error"]["details"]["errors"][0]["line"], 2);
+
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_csv_without_an_input_column_is_a_body_problem() {
+    let app = TestApp::new().await;
+    let (cookie, signup) = app.signup("owner@example.com", "Acme").await;
+    let org = common::id_of(&signup, "/org/id");
+    let project = app.create_project(&cookie, &org, "Support").await;
+    let dataset_id = dataset(&app, &cookie, &project, "support").await;
+
+    let bad = app
+        .send_typed(
+            Method::POST,
+            &format!("/v1/projects/{project}/datasets/{dataset_id}/import"),
+            "expected\nhi\n".to_owned(),
+            "text/csv",
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(bad.status, StatusCode::BAD_REQUEST, "{}", bad.body);
+    bad.assert_invalid_fields(&[""]);
 
     app.shutdown().await;
 }
