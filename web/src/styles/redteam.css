@@ -24,6 +24,17 @@
   display: block;
 }
 
+/* What an option costs beyond its description: adaptive delivery runs on the judge model. */
+.check-note {
+  color: var(--ink-2);
+  font-size: var(--text-xs);
+}
+
+/* Hand-written languages first; the hint introduces the translated row under it. */
+.language-split {
+  margin: var(--s-3) 0 var(--s-2);
+}
+
 /* ---- Attack transcripts: how the attack ran, and the exchanges it withdrew ------------------- */
 
 .sim-attack {

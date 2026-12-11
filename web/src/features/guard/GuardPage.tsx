@@ -49,8 +49,8 @@ export function GuardPage() {
       ) : list.length === 0 ? (
         <Empty title="No guard policies yet" action={newButton}>
           A policy is a few fast checks behind one key, for example "support-input": block prompt
-          injection in English and Indonesian, and redact NIK and phone numbers before the message
-          reaches your model.
+          injection in English, Indonesian and Malay, and redact NIK and phone numbers before the
+          message reaches your model.
         </Empty>
       ) : (
         <>
