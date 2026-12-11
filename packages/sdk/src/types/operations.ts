@@ -56,11 +56,17 @@ export interface Alert {
 }
 
 /** Scores a sampled share of finished production traces with one check. */
+/** What one score covers: a single trace, or a whole conversation once it has gone quiet. */
+export type EvaluatorScope = "trace" | "session";
+
 export interface OnlineEvaluator {
   id: Id;
   projectId: Id;
   name: string;
   assertion: Assertion;
+  scope: EvaluatorScope;
+  /** Minutes a conversation must be quiet before a session evaluator scores it; 5 to 1440. */
+  sessionIdleMinutes: number;
   /** Share of matching traces scored, 0 to 1. */
   sampleRate: number;
   /** Every key present must match the trace; `{}` matches all traces. */

@@ -1,6 +1,8 @@
 export { AssertionEditor } from "./AssertionEditor";
 export {
   describeAssertion,
+  GROUPS,
+  isConversationMetric,
   isJudged,
   type KindGroup,
   SINGLE_ANSWER_GROUPS,
