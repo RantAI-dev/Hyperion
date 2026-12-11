@@ -4,7 +4,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{get, patch};
 use axum::{Json, Router};
-use hyperion_db::repo::{memberships, users};
+use hyperion_db::repo::{memberships, scim, users};
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -53,7 +53,7 @@ async fn list_members(
     access: OrgAccess,
 ) -> ApiResult<Json<List<MemberView>>> {
     access.require(Need::Read)?;
-    let mut tx = state.db().system().await?;
+    let mut tx = state.db().tenant(access.org_id).await?;
     let members = memberships::list(&mut tx, access.org_id).await?;
     tx.commit().await?;
     Ok(Json(List {
@@ -101,6 +101,8 @@ async fn add_member(
             email: user.email,
             name: user.name,
             role: membership.role,
+            is_suspended: false,
+            is_role_from_groups: false,
             created_at: membership.created_at,
         }),
     ))
@@ -117,7 +119,15 @@ async fn change_role(
     check.one_of("/role", &request.role, &ROLES);
     check.finish()?;
 
-    let mut tx = state.db().system().await?;
+    let mut tx = state.db().tenant(access.org_id).await?;
+    let membership = memberships::lock(&mut tx, access.org_id, path.user_id).await?;
+    if membership.role != memberships::OWNER
+        && scim::has_mapped_group(&mut tx, access.org_id, path.user_id).await?
+    {
+        return Err(AppError::conflict(
+            "This person's role comes from their identity-provider groups. Change the group mapping instead.",
+        ));
+    }
     memberships::update_role(&mut tx, access.org_id, path.user_id, &request.role).await?;
     let members = memberships::list(&mut tx, access.org_id).await?;
     tx.commit().await?;

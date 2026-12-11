@@ -13,6 +13,7 @@ mod patch;
 mod users;
 
 use axum::Router;
+use axum::routing::any;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
@@ -54,6 +55,18 @@ pub fn routes() -> Router<AppState> {
         .merge(discovery::routes())
         .merge(users::routes())
         .merge(groups::routes())
+        // Unknown paths under the SCIM base still answer with the RFC 7644 error body.
+        .route("/scim/v2", any(unknown_path))
+        .route("/scim/v2/{*rest}", any(unknown_path))
+}
+
+async fn unknown_path() -> ScimError {
+    ScimError::unknown_path()
+}
+
+/// The method-not-allowed handler every SCIM method router falls back to.
+pub async fn method_not_allowed() -> ScimError {
+    ScimError::method_not_allowed()
 }
 
 /// What a SCIM list query carries. `sortBy`, `sortOrder` and the attribute projections are
@@ -87,6 +100,7 @@ pub struct ScimPage {
 
 #[must_use]
 pub fn page(query: &ScimListQuery) -> ScimPage {
+    // RFC 7644 §3.4.2.4: a startIndex below 1 is read as 1, and a negative count as 0.
     let start_index = query.start_index.unwrap_or(1).max(1);
     let limit = query.count.unwrap_or(DEFAULT_RESULTS).clamp(0, MAX_RESULTS);
     ScimPage {

@@ -5,11 +5,12 @@
 --    Owners are never suspended; the SCIM handler refuses that before writing.
 -- 2. `scim_tokens` is a per-org bearer token, stored as a SHA-256 hash like an API key. Several may
 --    be active at once so a rotation never has a gap. The token identifies the org.
--- 3. `scim_users` is the per-org SCIM id and external id for a Hyperion user. The user itself is
---    matched by email, so an IdP never creates a second account for the same person.
+-- 3. `scim_users` is the per-org SCIM id, userName, display name and external id for a Hyperion
+--    user. The user itself is matched by email, so an IdP never creates a second account for the
+--    same person, and a SCIM write never changes the global account.
 -- 4. `scim_groups` is a SCIM group with the Hyperion role it grants (admin, member or viewer; NULL
---    for a group that maps to no role). `scim_group_members` is its membership. The role is the
---    highest mapped group role, else the SSO connection's default role, else `member`.
+--    for a group that maps to no role). `scim_group_members` is its membership. While a person is
+--    in a mapped group, the highest mapped group role decides; with none, their current role stays.
 --
 -- Every table is tenant-owned: row-level security by `org_id`, grants to the app role and the
 -- updated_at trigger. Only the token lookup runs before the tenant is known, so it is one
@@ -44,17 +45,21 @@ create table scim_users (
   id uuid primary key,
   org_id uuid not null references orgs (id) on delete cascade,
   user_id uuid not null references users (id) on delete cascade,
+  -- The attributes the IdP sent, kept per org. The global `users` row is never written after it is
+  -- created, so one org's IdP cannot rename or re-address an account that belongs to another.
+  user_name text not null,
+  display_name text not null,
   external_id text,
-  -- The name parts the IdP sent, kept per org; the person's full name lives in `users.name`.
   given_name text,
   family_name text,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
 create unique index uq_scim_users_org_id_user_id on scim_users (org_id, user_id);
-create index idx_scim_users_org_id_external_id
+create unique index uq_scim_users_org_id_external_id
   on scim_users (org_id, external_id)
   where external_id is not null;
+create unique index uq_scim_users_org_id_user_name on scim_users (org_id, lower(user_name));
 
 create table scim_groups (
   id uuid primary key,
@@ -66,9 +71,9 @@ create table scim_groups (
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
-create unique index uq_scim_groups_org_id_display_name
+create index idx_scim_groups_org_id_display_name
   on scim_groups (org_id, lower(display_name));
-create index idx_scim_groups_org_id_external_id
+create unique index uq_scim_groups_org_id_external_id
   on scim_groups (org_id, external_id)
   where external_id is not null;
 alter table scim_groups add constraint uq_scim_groups_org_id_id unique (org_id, id);

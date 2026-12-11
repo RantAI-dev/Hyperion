@@ -20,18 +20,24 @@ use super::filter;
 use super::patch::{self, PatchKind, PatchRequest};
 use super::{
     ScimAccess, ScimBody, ScimJson, ScimListQuery, ScimMeta, ScimQuery, USER_SCHEMA, audit_write,
-    list_response, page, resource_location,
+    list_response, method_not_allowed, page, resource_location,
 };
 
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route("/scim/v2/Users", get(list_users).post(create_user))
+        .route(
+            "/scim/v2/Users",
+            get(list_users)
+                .post(create_user)
+                .fallback(method_not_allowed),
+        )
         .route(
             "/scim/v2/Users/{id}",
             get(get_user)
                 .put(replace_user)
                 .patch(patch_user)
-                .delete(delete_user),
+                .delete(delete_user)
+                .fallback(method_not_allowed),
         )
 }
 
@@ -418,7 +424,7 @@ async fn set_access(
     user_id: Uuid,
     is_active: bool,
 ) -> ScimResult<()> {
-    let access = memberships::access_of(conn, org_id, user_id).await?;
+    let access = memberships::lock_access(conn, org_id, user_id).await?;
     match (access, is_active) {
         (Some(_), true) => {
             memberships::set_suspended(conn, org_id, user_id, false).await?;
@@ -433,7 +439,8 @@ async fn set_access(
             memberships::set_suspended(conn, org_id, user_id, true).await?;
         }
         (None, true) => {
-            memberships::add(conn, org_id, user_id, "member").await?;
+            let role = scim::default_role(conn, org_id).await?;
+            memberships::add(conn, org_id, user_id, &role).await?;
             scim::recompute_role(conn, org_id, user_id).await?;
         }
         (None, false) => return Err(ScimError::not_found()),
@@ -455,25 +462,19 @@ async fn write_existing(
             "A user with this userName already exists.",
         ));
     }
-    if changes.name_provided {
-        users::update_identity(
-            tx,
-            record.user_id,
-            &changes.user_name,
-            &changes.display_name,
-        )
-        .await?;
-    } else if !changes.user_name.eq_ignore_ascii_case(&record.user_name) {
-        users::update_identity(tx, record.user_id, &changes.user_name, &record.display_name)
-            .await?;
-    }
+    // Never write `users`: the global account belongs to the person, and another org may adopt
+    // it. A userName that names a different existing account is a uniqueness conflict.
     scim::update_user_attributes(
         tx,
         record.org_id,
         record.id,
-        changes.external_id.as_deref(),
-        changes.given_name.as_deref(),
-        changes.family_name.as_deref(),
+        &scim::ScimUserAttributes {
+            user_name: &changes.user_name,
+            display_name: &changes.display_name,
+            external_id: changes.external_id.as_deref(),
+            given_name: changes.given_name.as_deref(),
+            family_name: changes.family_name.as_deref(),
+        },
     )
     .await?;
     set_access(tx, record.org_id, record.user_id, changes.is_active).await?;
@@ -493,6 +494,7 @@ async fn list_users(
         let (attribute, value) = filter::parse_eq(raw)?;
         match attribute.as_str() {
             "username" => filter.user_name = Some(value),
+            "displayname" => filter.display_name = Some(value),
             "externalid" => filter.external_id = Some(value),
             "id" => filter.id = Some(value),
             "active" => {
@@ -506,7 +508,7 @@ async fn list_users(
             }
             _ => {
                 return Err(ScimError::invalid_filter(
-                    "Filter by userName, externalId, id or active.",
+                    "Filter by userName, displayName, externalId, id or active.",
                 ));
             }
         }
@@ -546,7 +548,7 @@ async fn create_user(
     let changes = UserChanges::from_input(&input)?;
     check_email(&changes.user_name)?;
     let mut tx = state.db().tenant(access.org_id).await?;
-    if scim::find_user_by_email(&mut tx, access.org_id, &changes.user_name)
+    if scim::find_user_by_name(&mut tx, access.org_id, &changes.user_name)
         .await?
         .is_some()
     {
@@ -555,14 +557,9 @@ async fn create_user(
         ));
     }
     let existing = users::by_email(&mut tx, &changes.user_name).await?;
+    // Adoption changes nothing on the global row: the account keeps its email, name and password.
     let user = match existing {
-        Some(user) => {
-            if changes.name_provided && user.name != changes.display_name {
-                users::update_identity(&mut tx, user.id, &user.email, &changes.display_name)
-                    .await?;
-            }
-            user
-        }
+        Some(user) => user,
         None => {
             users::create_without_password(&mut tx, &changes.user_name, &changes.display_name)
                 .await?
@@ -572,16 +569,21 @@ async fn create_user(
         &mut tx,
         access.org_id,
         user.id,
-        changes.external_id.as_deref(),
-        changes.given_name.as_deref(),
-        changes.family_name.as_deref(),
+        &scim::ScimUserAttributes {
+            user_name: &changes.user_name,
+            display_name: &changes.display_name,
+            external_id: changes.external_id.as_deref(),
+            given_name: changes.given_name.as_deref(),
+            family_name: changes.family_name.as_deref(),
+        },
     )
     .await?;
     let is_member = memberships::access_of(&mut tx, access.org_id, user.id)
         .await?
         .is_some();
     if !is_member {
-        memberships::add(&mut tx, access.org_id, user.id, "member").await?;
+        let role = scim::default_role(&mut tx, access.org_id).await?;
+        memberships::add(&mut tx, access.org_id, user.id, &role).await?;
     }
     set_access(&mut tx, access.org_id, user.id, changes.is_active).await?;
     scim::recompute_role(&mut tx, access.org_id, user.id).await?;
@@ -611,7 +613,7 @@ async fn replace_user(
     let id = parse_id(&id)?;
     let changes = UserChanges::from_input(&input)?;
     let mut tx = state.db().tenant(access.org_id).await?;
-    let record = scim::get_user(&mut tx, access.org_id, id)
+    let record = scim::lock_user(&mut tx, access.org_id, id)
         .await?
         .ok_or_else(ScimError::not_found)?;
     let was_active = !record.is_suspended;
@@ -645,7 +647,7 @@ async fn patch_user(
 ) -> ScimResult<ScimJson<ScimUserResource>> {
     let id = parse_id(&id)?;
     let mut tx = state.db().tenant(access.org_id).await?;
-    let record = scim::get_user(&mut tx, access.org_id, id)
+    let record = scim::lock_user(&mut tx, access.org_id, id)
         .await?
         .ok_or_else(ScimError::not_found)?;
     let was_active = !record.is_suspended;
@@ -686,7 +688,7 @@ async fn delete_user(
 ) -> ScimResult<StatusCode> {
     let id = parse_id(&id)?;
     let mut tx = state.db().tenant(access.org_id).await?;
-    let record = scim::get_user(&mut tx, access.org_id, id)
+    let record = scim::lock_user(&mut tx, access.org_id, id)
         .await?
         .ok_or_else(ScimError::not_found)?;
     let role = memberships::access_of(&mut tx, access.org_id, record.user_id).await?;
