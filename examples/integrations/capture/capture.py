@@ -104,7 +104,7 @@ def main() -> None:
 
         def do_POST(self) -> None:  # noqa: N802 - the base class names it
             body = self._body()
-            if "gzip" in (self.headers.get("content-encoding") or "").lower():
+            if "gzip" in (self.headers.get("content-encoding") or "").lower() or body[:2] == b"\x1f\x8b":
                 body = gzip.decompress(body)
             media = (self.headers.get("content-type") or "").split(";")[0].strip()
             is_json = media == "application/json"
