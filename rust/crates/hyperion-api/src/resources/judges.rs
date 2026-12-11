@@ -151,9 +151,9 @@ async fn create_judge(
         .unwrap_or_else(|| Value::Object(Default::default()));
     let mut check = Validation::new();
     check_key(&mut check, &key);
-    check.name("name", &name, 200);
-    check.one_of("provider", &request.provider, &PROVIDERS);
-    check.name("model", &request.model, 200);
+    check.name("/name", &name, 200);
+    check.one_of("/provider", &request.provider, &PROVIDERS);
+    check.name("/model", &request.model, 200);
     check_config(&mut check, &config, state.config().allow_private_networks);
     check.finish()?;
 
@@ -210,9 +210,9 @@ async fn patch_judge(
         .to_owned();
     let config = request.config.unwrap_or_else(|| judge.config.clone());
     let mut check = Validation::new();
-    check.name("name", &name, 200);
-    check.one_of("provider", &provider, &PROVIDERS);
-    check.name("model", &model, 200);
+    check.name("/name", &name, 200);
+    check.one_of("/provider", &provider, &PROVIDERS);
+    check.name("/model", &model, 200);
     check_config(&mut check, &config, state.config().allow_private_networks);
     check.finish()?;
     check_secret(&mut tx, &access, &config).await?;
@@ -263,13 +263,13 @@ async fn create_calibration(
     access.require(Need::Write)?;
     let context = context_value(request.context)?;
     let mut check = Validation::new();
-    check.name("input", &request.input, 20_000);
-    check.name("output", &request.output, 20_000);
-    check_fraction(&mut check, "humanValue", request.human_value);
+    check.name("/input", &request.input, 20_000);
+    check.name("/output", &request.output, 20_000);
+    check_fraction(&mut check, "/humanValue", request.human_value);
     check.finish()?;
     if !request.assertion.is_object() {
         return Err(AppError::field(
-            "assertion",
+            "/assertion",
             "An assertion is a JSON object.",
         ));
     }
@@ -317,13 +317,13 @@ async fn patch_calibration(
     let expected = request.expected.or(item.expected);
     let human_value = request.human_value.unwrap_or(item.human_value);
     let mut check = Validation::new();
-    check.name("input", &input, 20_000);
-    check.name("output", &output, 20_000);
-    check_fraction(&mut check, "humanValue", human_value);
+    check.name("/input", &input, 20_000);
+    check.name("/output", &output, 20_000);
+    check_fraction(&mut check, "/humanValue", human_value);
     check.finish()?;
     if !assertion.is_object() {
         return Err(AppError::field(
-            "assertion",
+            "/assertion",
             "An assertion is a JSON object.",
         ));
     }
@@ -409,14 +409,14 @@ async fn check_secret(
     };
     if name.trim().is_empty() {
         return Err(AppError::field(
-            "config/apiKeySecret",
+            "/config/apiKeySecret",
             "Name a project secret.",
         ));
     }
     let found = secrets::get_ciphertext(conn, access.org_id, access.project_id, name).await?;
     if found.is_none() {
         return Err(AppError::field(
-            "config/apiKeySecret",
+            "/config/apiKeySecret",
             "No project secret has this name.",
         ));
     }
@@ -431,7 +431,7 @@ fn check_key(check: &mut Validation, key: &str) {
             .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'));
     if !valid {
         check.push(
-            "key",
+            "/key",
             "Use 1 to 100 letters, digits, dashes or underscores.",
         );
     }
@@ -439,21 +439,21 @@ fn check_key(check: &mut Validation, key: &str) {
 
 fn check_config(check: &mut Validation, config: &Value, allow_private: bool) {
     if !config.is_object() {
-        check.push("config", "Config is a JSON object.");
+        check.push("/config", "Config is a JSON object.");
     }
     check_base_url(check, config, allow_private);
     if let Some(name) = config.get("apiKeySecret").and_then(Value::as_str)
         && name.contains("{{")
     {
         check.push(
-            "config/apiKeySecret",
+            "/config/apiKeySecret",
             "Name the secret, do not reference it as a template.",
         );
     }
     if let Some(temperature) = config.get("temperature").and_then(Value::as_f64)
         && !(0.0..=2.0).contains(&temperature)
     {
-        check.push("config/temperature", "Use a temperature between 0 and 2.");
+        check.push("/config/temperature", "Use a temperature between 0 and 2.");
     }
 }
 
@@ -464,11 +464,11 @@ fn check_base_url(check: &mut Validation, config: &Value, allow_private: bool) {
         return;
     };
     let Some(text) = base_url.as_str().map(str::trim) else {
-        check.push("config/baseUrl", "Use an http:// or https:// URL.");
+        check.push("/config/baseUrl", "Use an http:// or https:// URL.");
         return;
     };
     if text.is_empty() {
-        check.push("config/baseUrl", "Use an http:// or https:// URL.");
+        check.push("/config/baseUrl", "Use an http:// or https:// URL.");
         return;
     }
     let policy = EgressPolicy {
@@ -477,7 +477,7 @@ fn check_base_url(check: &mut Validation, config: &Value, allow_private: bool) {
     };
     if policy.check_url(text).is_err() {
         check.push(
-            "config/baseUrl",
+            "/config/baseUrl",
             "This address is private or is a cloud metadata address. Use a public address.",
         );
     }
@@ -493,10 +493,10 @@ fn context_value(context: Option<Value>) -> ApiResult<Value> {
     match context.unwrap_or_else(|| Value::Array(Vec::new())) {
         Value::Array(values) => {
             if values.iter().any(|value| !value.is_string()) {
-                return Err(AppError::field("context", "Context is a list of strings."));
+                return Err(AppError::field("/context", "Context is a list of strings."));
             }
             Ok(Value::Array(values))
         }
-        _ => Err(AppError::field("context", "Context is a list of strings.")),
+        _ => Err(AppError::field("/context", "Context is a list of strings.")),
     }
 }

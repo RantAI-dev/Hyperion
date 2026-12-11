@@ -32,8 +32,12 @@ where
 fn json_error(rejection: JsonRejection) -> AppError {
     match rejection {
         JsonRejection::JsonDataError(error) => {
-            let text = error.body_text();
-            match field_in(&text) {
+            // The rejection's own Display wraps the serde error with a sentence of its own; its
+            // source is the serde text that carries the path and the field name.
+            let text = std::error::Error::source(&error)
+                .map(ToString::to_string)
+                .unwrap_or_else(|| error.body_text());
+            match pointer_in(&text) {
                 Some(field) => AppError::field(
                     field,
                     "This field is required by the body or is not one it accepts.",
@@ -56,16 +60,75 @@ fn json_error(rejection: JsonRejection) -> AppError {
     }
 }
 
-/// The field a serde failure names, when it names one. The text stays out of the response.
-fn field_in(text: &str) -> Option<String> {
-    for marker in ["missing field `", "unknown field `", "duplicate field `"] {
-        if let Some(start) = text.find(marker) {
-            let rest = text.get(start + marker.len()..)?;
-            let end = rest.find('`')?;
-            return rest.get(..end).map(str::to_owned);
+/// The JSON Pointer a serde failure names, when it names one. `serde_path_to_error` writes the
+/// path of the value before the message (`cases[0].key: invalid type …`), and a missing, unknown or
+/// repeated field is named in the message itself. The text stays out of the response.
+fn pointer_in(text: &str) -> Option<String> {
+    let (path, reason) = match text.split_once(": ") {
+        Some((path, reason)) if is_path(path) => (path, reason),
+        _ => ("", text),
+    };
+    let named = ["missing field `", "unknown field `", "duplicate field `"]
+        .iter()
+        .find_map(|marker| {
+            let start = reason.find(marker)? + marker.len();
+            let rest = reason.get(start..)?;
+            rest.get(..rest.find('`')?)
+        });
+    let mut pointer = path_pointer(path)?;
+    if let Some(named) = named {
+        // `unknown field` names the field in the path already; `missing field` names the object.
+        let escaped = escape_pointer(named);
+        if pointer.rsplit('/').next() != Some(escaped.as_str()) {
+            pointer.push('/');
+            pointer.push_str(&escaped);
         }
     }
-    None
+    (!pointer.is_empty()).then_some(pointer)
+}
+
+/// A serde path names keys and indices only; anything with other characters is message text.
+fn is_path(prefix: &str) -> bool {
+    !prefix.is_empty()
+        && prefix.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'[' | b']' | b'.')
+        })
+}
+
+/// `cases[0].key` → `/cases/0/key`; the empty path (an error at the root) is the empty pointer.
+fn path_pointer(path: &str) -> Option<String> {
+    if path.is_empty() {
+        return Some(String::new());
+    }
+    let mut pointer = String::new();
+    let mut rest = path;
+    loop {
+        let name_end = rest.find(['.', '[']).unwrap_or(rest.len());
+        let (name, tail) = rest.split_at(name_end);
+        if name.is_empty() {
+            return None;
+        }
+        pointer.push('/');
+        pointer.push_str(&escape_pointer(name));
+        rest = tail;
+        while let Some(after_open) = rest.strip_prefix('[') {
+            let close = after_open.find(']')?;
+            let index = after_open.get(..close)?;
+            index.parse::<usize>().ok()?;
+            pointer.push('/');
+            pointer.push_str(index);
+            rest = after_open.get(close + 1..)?;
+        }
+        if rest.is_empty() {
+            return Some(pointer);
+        }
+        rest = rest.strip_prefix('.')?;
+    }
+}
+
+/// RFC 6901: a `~` is `~0` and a `/` is `~1`.
+fn escape_pointer(key: &str) -> String {
+    key.replace('~', "~0").replace('/', "~1")
 }
 
 fn body_error(status: axum::http::StatusCode) -> AppError {

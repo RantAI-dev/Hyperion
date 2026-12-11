@@ -200,14 +200,14 @@ async fn create_org_key(
 fn check_key_request(request: NewKeyRequest) -> ApiResult<(String, Vec<String>)> {
     let name = request.name.trim().to_owned();
     let mut check = Validation::new();
-    check.name("name", &name, 100);
+    check.name("/name", &name, 100);
     if request.scopes.is_empty() {
-        check.push("scopes", "Name at least one scope.");
+        check.push("/scopes", "Name at least one scope.");
     }
     let mut scopes: Vec<String> = Vec::new();
     for scope in &request.scopes {
         if !SCOPES.contains(&scope.as_str()) {
-            check.push("scopes", &format!("Use only: {}.", SCOPES.join(", ")));
+            check.push("/scopes", &format!("Use only: {}.", SCOPES.join(", ")));
         } else if !scopes.iter().any(|seen| seen == scope) {
             scopes.push(scope.clone());
         }

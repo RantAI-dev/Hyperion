@@ -3,7 +3,6 @@
 use axum::extract::State;
 use axum::routing::get;
 use axum::{Json, Router};
-use hyperion_core::PII_KINDS;
 use hyperion_db::repo::projects;
 use serde::Deserialize;
 use serde_json::Value;
@@ -12,6 +11,7 @@ use crate::access::{Need, ProjectAccess};
 use crate::error::{ApiResult, AppError};
 use crate::extract::JsonBody;
 use crate::resources::common::{self, Validation};
+use crate::resources::redaction;
 use crate::state::AppState;
 use crate::views::identity::ProjectView;
 
@@ -58,10 +58,10 @@ async fn patch_project(
     let name = request.name.unwrap_or_else(|| current.name.clone());
     let name = name.trim().to_owned();
     let mut check = Validation::new();
-    check.name("name", &name, 200);
+    check.name("/name", &name, 200);
     check.finish()?;
     let settings = request.settings.unwrap_or(current.settings);
-    check_settings(&settings)?;
+    let settings = check_settings(&settings)?;
 
     let project =
         projects::update(&mut tx, access.org_id, access.project_id, &name, &settings).await?;
@@ -80,7 +80,9 @@ async fn patch_project(
     Ok(Json(ProjectView::from(project)))
 }
 
-fn check_settings(settings: &Value) -> ApiResult<()> {
+/// Checks a project's settings and returns them with `redaction.kinds` de-duplicated, which is
+/// what gets stored: a repeated kind would redact the same text twice for no gain.
+fn check_settings(settings: &Value) -> ApiResult<Value> {
     let mut errors = Validation::new();
     let Some(object) = settings.as_object() else {
         return Err(AppError::field("/settings", "Settings must be an object."));
@@ -112,6 +114,7 @@ fn check_settings(settings: &Value) -> ApiResult<()> {
             "Use a whole number of micro-USD, or null.",
         );
     }
+    let mut kinds: Option<Vec<String>> = None;
     if let Some(redaction) = object.get("redaction") {
         match redaction.as_object() {
             None => errors.push("/settings/redaction", "Redaction must be an object."),
@@ -124,33 +127,37 @@ fn check_settings(settings: &Value) -> ApiResult<()> {
                         );
                     }
                 }
-                if let Some(kinds) = redaction.get("kinds") {
-                    match kinds.as_array() {
+                if let Some(value) = redaction.get("kinds") {
+                    match value.as_array() {
                         None => errors.push(
                             "/settings/redaction/kinds",
                             "Use a list of redaction kind names.",
                         ),
-                        // An unknown name would be saved and then silently redact nothing, so it is
-                        // a field error naming the allowed kinds instead of a stored no-op.
-                        Some(kinds) => {
-                            for (index, kind) in kinds.iter().enumerate() {
-                                match kind.as_str() {
-                                    Some(name) if PII_KINDS.contains(&name) => {}
-                                    Some(_) => errors.push(
-                                        &format!("/settings/redaction/kinds/{index}"),
-                                        &format!("Use one of: {}.", PII_KINDS.join(", ")),
-                                    ),
-                                    None => errors.push(
-                                        &format!("/settings/redaction/kinds/{index}"),
-                                        "Use a redaction kind name.",
-                                    ),
-                                }
-                            }
+                        // The guard policy validator applies the same rule: an unknown name would
+                        // be saved and then silently redact nothing.
+                        Some(items) => {
+                            kinds = Some(redaction::checked_kinds(
+                                &mut errors,
+                                "/settings/redaction/kinds",
+                                items
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(index, item)| (index, item.as_str())),
+                            ));
                         }
                     }
                 }
             }
         }
     }
-    errors.finish()
+    errors.finish()?;
+    let mut normalised = settings.clone();
+    if let Some(kinds) = kinds
+        && let Some(redaction) = normalised
+            .get_mut("redaction")
+            .and_then(Value::as_object_mut)
+    {
+        redaction.insert("kinds".to_owned(), serde_json::json!(kinds));
+    }
+    Ok(normalised)
 }

@@ -115,13 +115,13 @@ async fn create_run(
         .trials
         .is_some_and(|trials| !(1..=100).contains(&trials))
     {
-        check.push("trials", "Use between 1 and 100 trials per case.");
+        check.push("/trials", "Use between 1 and 100 trials per case.");
     }
     if request.budget_micro_usd.is_some_and(|budget| budget < 0) {
-        check.push("budgetMicroUsd", "Use zero or more micro-USD.");
+        check.push("/budgetMicroUsd", "Use zero or more micro-USD.");
     }
     let trigger = request.trigger.as_deref().unwrap_or("api");
-    check.one_of("trigger", trigger, RUN_TRIGGERS);
+    check.one_of("/trigger", trigger, RUN_TRIGGERS);
     check.finish()?;
 
     let key = idempotency_key(&headers)?;

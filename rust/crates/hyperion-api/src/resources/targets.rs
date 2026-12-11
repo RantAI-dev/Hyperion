@@ -155,10 +155,10 @@ async fn create_target(
     let description = request.description.unwrap_or_default().trim().to_owned();
     let mut check = Validation::new();
     check_target_key(&mut check, &key);
-    check.name("name", &name, 200);
-    check.one_of("kind", &request.kind, &KINDS);
+    check.name("/name", &name, 200);
+    check.one_of("/kind", &request.kind, &KINDS);
     if !request.config.is_object() {
-        check.push("config", "Config must be a JSON object.");
+        check.push("/config", "Config must be a JSON object.");
     }
     check.finish()?;
     check_no_secrets(&request.config)?;
@@ -228,9 +228,9 @@ async fn patch_target(
         .to_owned();
     let config = request.config.unwrap_or_else(|| target.config.clone());
     let mut check = Validation::new();
-    check.name("name", &name, 200);
+    check.name("/name", &name, 200);
     if !config.is_object() {
-        check.push("config", "Config must be a JSON object.");
+        check.push("/config", "Config must be a JSON object.");
     }
     check.finish()?;
     check_no_secrets(&config)?;
@@ -359,6 +359,6 @@ fn check_target_key(check: &mut Validation, key: &str) {
         && !key.contains(char::is_whitespace)
         && !key.contains('/');
     if !valid {
-        check.push("key", "Use 1 to 100 characters with no spaces or slashes.");
+        check.push("/key", "Use 1 to 100 characters with no spaces or slashes.");
     }
 }

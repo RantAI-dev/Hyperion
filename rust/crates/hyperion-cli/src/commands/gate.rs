@@ -111,6 +111,7 @@ fn execute(args: &GateArgs) -> Result<u8, String> {
 /// The `snake_case` name of a reason code, as the JSON report spells it.
 fn code_name(code: GateReasonCode) -> &'static str {
     match code {
+        GateReasonCode::NoGate => "no_gate",
         GateReasonCode::RunNotSuccessful => "run_not_successful",
         GateReasonCode::PassRateBelowMinimum => "pass_rate_below_minimum",
         GateReasonCode::TooManyRegressions => "too_many_regressions",

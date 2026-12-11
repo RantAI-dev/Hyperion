@@ -88,16 +88,7 @@ async fn a_run_records_ci_as_its_trigger_and_refuses_another() {
         .app
         .post(&path, unknown, Auth::Cookie(&setup.cookie))
         .await;
-    assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
-    assert_eq!(refused.code(), "invalid_request");
-    let body = refused.json();
-    let fields: Vec<&str> = body["error"]["errors"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|error| error["field"].as_str())
-        .collect();
-    assert!(fields.contains(&"trigger"), "{fields:?}");
+    refused.assert_invalid_fields(&["/trigger"]);
 
     setup.app.shutdown().await;
 }
@@ -1031,6 +1022,69 @@ async fn the_gate_needs_a_finished_run_and_honours_an_override() {
 }
 
 #[tokio::test]
+async fn a_suite_without_a_gate_cannot_pass_the_gate() {
+    let setup = setup().await;
+    let created = setup
+        .app
+        .post(
+            &format!("/v1/projects/{}/runs", setup.project_id),
+            run_body(&setup),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    let run_id = id_of(&created.json(), "/id");
+    setup
+        .app
+        .add_trial(
+            &setup.org_id,
+            &setup.project_id,
+            &run_id,
+            "greeting",
+            0,
+            true,
+            "hi",
+            5,
+        )
+        .await;
+    setup
+        .app
+        .finish_run(&setup.org_id, &run_id, &summary(1.0, 1, 1), None, None)
+        .await;
+
+    // Every trial passed and the run succeeded, but the suite's gate is `{}`: the default
+    // `GateSpec` must not stand in for one, or CI passes a suite that never asked to be gated.
+    let reply = setup
+        .app
+        .post(
+            &format!("/v1/projects/{}/gate", setup.project_id),
+            json!({"runId": run_id}),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(reply.json()["isPassed"], false);
+    assert_eq!(reply.json()["reasons"][0]["code"], "no_gate");
+    assert_eq!(
+        reply.json()["reasons"][0]["message"],
+        "This suite has no gate. Set one in the suite or pass `gate` in the request."
+    );
+
+    // A `gate` in the request is still an explicit choice, and it evaluates.
+    let passed = setup
+        .app
+        .post(
+            &format!("/v1/projects/{}/gate", setup.project_id),
+            json!({"runId": run_id, "gate": {"minPassRate": 0.5}}),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(passed.status, StatusCode::OK, "{}", passed.body);
+    assert_eq!(passed.json()["isPassed"], true);
+
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_stored_baseline_never_crosses_a_project() {
     let setup = setup().await;
     let other_project = setup
@@ -1148,16 +1202,7 @@ async fn a_gate_wait_longer_than_the_request_budget_is_invalid() {
             Auth::Cookie(&setup.cookie),
         )
         .await;
-    assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", reply.body);
-    assert_eq!(reply.code(), "invalid_request");
-    let body = reply.json();
-    let fields: Vec<&str> = body["error"]["errors"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|error| error["field"].as_str())
-        .collect();
-    assert!(fields.contains(&"waitSeconds"), "{fields:?}");
+    reply.assert_invalid_fields(&["/waitSeconds"]);
 
     setup.app.shutdown().await;
 }

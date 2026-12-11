@@ -194,10 +194,10 @@ async fn create_suite(
     let description = request.description.unwrap_or_default().trim().to_owned();
     let mut check = Validation::new();
     if !hyperion_core::suite::is_kebab_key(&key) {
-        check.push("key", "Use lower-case letters, digits and single dashes.");
+        check.push("/key", "Use lower-case letters, digits and single dashes.");
     }
-    check.name("name", &name, 200);
-    check.one_of("level", &request.level, &["org", "agent"]);
+    check.name("/name", &name, 200);
+    check.one_of("/level", &request.level, &["org", "agent"]);
     check.finish()?;
 
     let mut tx = state.db().tenant(access.org_id).await?;
@@ -205,7 +205,7 @@ async fn create_suite(
         "agent" => {
             let target_id = request
                 .target_id
-                .ok_or_else(|| AppError::field("targetId", "An agent suite names a target."))?;
+                .ok_or_else(|| AppError::field("/targetId", "An agent suite names a target."))?;
             let target = targets::get(&mut tx, access.org_id, target_id)
                 .await?
                 .filter(|target| target.project_id == access.project_id)
@@ -308,7 +308,7 @@ async fn patch_suite(
     let description = request.description.map(|text| text.trim().to_owned());
     let mut check = Validation::new();
     if let Some(name) = name.as_deref() {
-        check.name("name", name, 200);
+        check.name("/name", name, 200);
     }
     check.finish()?;
 
@@ -492,7 +492,7 @@ async fn push_source(
     })?;
     if spec.key != path.key {
         return Err(AppError::field(
-            "key",
+            "/key",
             "The suite's key does not match the key in the path.",
         ));
     }

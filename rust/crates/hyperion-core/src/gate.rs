@@ -48,6 +48,8 @@ impl Default for GateSpec {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GateReasonCode {
+    /// The suite has no gate configured, and the caller passed no override.
+    NoGate,
     /// The run failed or was cancelled, so no threshold could be read from it.
     RunNotSuccessful,
     PassRateBelowMinimum,

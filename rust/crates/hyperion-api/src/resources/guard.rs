@@ -18,8 +18,8 @@ use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use hyperion_core::suite::is_kebab_key;
 use hyperion_core::{
-    Assertion, CaseInput, CasePolicy, CaseSpec, MetricFamily, PII_KINDS, PreparedAssertion,
-    RuleContext, TargetOutput, redact_pii,
+    Assertion, CaseInput, CasePolicy, CaseSpec, MetricFamily, PreparedAssertion, RuleContext,
+    TargetOutput, redact_pii,
 };
 use hyperion_db::models::guard::GuardPolicy;
 use hyperion_db::repo::guard_policies;
@@ -32,6 +32,7 @@ use crate::auth::CallerKind;
 use crate::error::{ApiResult, AppError};
 use crate::extract::{JsonBody, List, PaginationQuery, PathParams, QueryParams, map_page};
 use crate::resources::common::{self, Validation};
+use crate::resources::redaction;
 use crate::state::AppState;
 use crate::views::operations::GuardPolicyView;
 
@@ -300,7 +301,7 @@ async fn decide(
     {
         return Err(AppError::field("/traceId", "Use at most 128 characters."));
     }
-    let max_bytes = state.config().max_payload_bytes;
+    let max_bytes = state.config().max_guard_text_bytes;
     if request.text.len() > max_bytes {
         return Err(AppError::field(
             "/text",
@@ -487,14 +488,14 @@ fn check_checks(check: &mut Validation, checks: &Value) {
 }
 
 fn check_redact_kinds(check: &mut Validation, kinds: &[String]) {
-    for (index, kind) in kinds.iter().enumerate() {
-        if !PII_KINDS.contains(&kind.as_str()) {
-            check.push(
-                &format!("/redactKinds/{index}"),
-                &format!("Use one of: {}.", PII_KINDS.join(", ")),
-            );
-        }
-    }
+    redaction::checked_kinds(
+        check,
+        "/redactKinds",
+        kinds
+            .iter()
+            .enumerate()
+            .map(|(index, kind)| (index, Some(kind.as_str()))),
+    );
 }
 
 fn run_checks(checks: &[PreparedAssertion], text: &str) -> Vec<GuardViolation> {

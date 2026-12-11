@@ -127,6 +127,8 @@ pub struct ScoreView {
     pub source: String,
     pub reason: Option<String>,
     pub judge_id: Option<Uuid>,
+    /// `null` when the judge's model has no price row; 0 for a rule or a human verdict.
+    pub cost_micro_usd: Option<i64>,
     #[serde(serialize_with = "hyperion_db::time::serialize")]
     pub created_at: DateTime<Utc>,
 }
@@ -141,6 +143,7 @@ impl From<hyperion_db::models::run::ScoreRecord> for ScoreView {
             source: score.source,
             reason: score.reason,
             judge_id: score.judge_id,
+            cost_micro_usd: score.cost_micro_usd,
             created_at: score.created_at,
         }
     }

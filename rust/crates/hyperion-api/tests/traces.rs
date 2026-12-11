@@ -431,6 +431,21 @@ async fn project_redaction_rejects_an_unknown_kind() {
         json!(["email", "credit_card"])
     );
 
+    // A repeated kind is stored once, in the position it first appeared: the stored list is what
+    // redaction reads, so a repeat must not be saved as a second pass over the same text.
+    let repeated = app
+        .patch(
+            &format!("/v1/projects/{project_id}"),
+            json!({"settings": {"redaction": {"kinds": ["phone", "email", "phone"]}}}),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(repeated.status, StatusCode::OK, "{}", repeated.body);
+    assert_eq!(
+        repeated.json()["settings"]["redaction"]["kinds"],
+        json!(["phone", "email"])
+    );
+
     app.shutdown().await;
 }
 
@@ -1050,10 +1065,10 @@ async fn online_evaluators_are_validated_and_crud() {
     assert_eq!(bad_assertion.status, StatusCode::BAD_REQUEST);
 
     for (filter, field) in [
-        (json!({"foo": "bar"}), "filter/foo"),
-        (json!({"targetKey": 3}), "filter/targetKey"),
-        (json!({"tags": "support"}), "filter/tags"),
-        (json!({"tags": ["support", 3]}), "filter/tags/1"),
+        (json!({"foo": "bar"}), "/filter/foo"),
+        (json!({"targetKey": 3}), "/filter/targetKey"),
+        (json!({"tags": "support"}), "/filter/tags"),
+        (json!({"tags": ["support", 3]}), "/filter/tags/1"),
     ] {
         let reply = setup
             .app
@@ -1069,15 +1084,7 @@ async fn online_evaluators_are_validated_and_crud() {
             )
             .await;
         assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", reply.body);
-        assert_eq!(reply.code(), "invalid_request");
-        let body = reply.json();
-        let fields: Vec<&str> = body["error"]["errors"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|error| error["field"].as_str())
-            .collect();
-        assert!(fields.contains(&field), "{field} not in {fields:?}");
+        reply.assert_invalid_fields(&[field]);
     }
 
     let bad_judge = setup

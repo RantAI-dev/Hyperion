@@ -71,9 +71,9 @@ async fn add_member(
     let email = request.email.trim().to_owned();
     let mut check = Validation::new();
     if !email.contains('@') || email.chars().count() > 320 {
-        check.push("email", "Use a valid email address.");
+        check.push("/email", "Use a valid email address.");
     }
-    check.one_of("role", &request.role, &ROLES);
+    check.one_of("/role", &request.role, &ROLES);
     check.finish()?;
 
     let mut tx = state.db().system().await?;
@@ -114,7 +114,7 @@ async fn change_role(
 ) -> ApiResult<Json<MemberView>> {
     access.require(Need::Admin)?;
     let mut check = Validation::new();
-    check.one_of("role", &request.role, &ROLES);
+    check.one_of("/role", &request.role, &ROLES);
     check.finish()?;
 
     let mut tx = state.db().system().await?;

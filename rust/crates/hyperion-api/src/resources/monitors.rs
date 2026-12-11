@@ -104,7 +104,7 @@ async fn create_slo(
     access.require(Need::Write)?;
     let name = request.name.trim().to_owned();
     let mut check = Validation::new();
-    check.name("name", &name, 200);
+    check.name("/name", &name, 200);
     check_slo(
         &mut check,
         &request.indicator,
@@ -154,7 +154,7 @@ async fn patch_slo(
     let objective = request.objective.unwrap_or(slo.objective);
     let window_minutes = request.window_minutes.unwrap_or(slo.window_minutes);
     let mut check = Validation::new();
-    check.name("name", &name, 200);
+    check.name("/name", &name, 200);
     check_slo(
         &mut check,
         &indicator,
@@ -294,20 +294,20 @@ fn check_slo(
         Some((low, high)) => {
             if !objective.is_finite() || objective < low || objective > high {
                 check.push(
-                    "objective",
+                    "/objective",
                     &format!("For {indicator}, use an objective between {low} and {high}."),
                 );
             }
         }
         None => check.push(
-            "indicator",
+            "/indicator",
             "Use error_rate, negative_feedback_rate, latency_p95_ms, cost_per_trace_micro_usd, \
              online_pass_rate or online_metric:<metric>.",
         ),
     }
-    check.one_of("comparator", comparator, &COMPARATORS);
+    check.one_of("/comparator", comparator, &COMPARATORS);
     if !(5..=43_200).contains(&window_minutes) {
-        check.push("windowMinutes", "Use 5 to 43200 minutes.");
+        check.push("/windowMinutes", "Use 5 to 43200 minutes.");
     }
 }
 

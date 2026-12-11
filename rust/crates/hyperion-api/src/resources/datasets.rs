@@ -192,7 +192,7 @@ async fn create_dataset(
     let description = request.description.unwrap_or_default().trim().to_owned();
     let mut check = Validation::new();
     check_key(&mut check, &key);
-    check.name("name", &name, 200);
+    check.name("/name", &name, 200);
     check.finish()?;
 
     let mut tx = state.db().tenant(access.org_id).await?;
@@ -257,12 +257,12 @@ async fn add_items(
     access.require(Need::Write)?;
     if request.items.len() > MAX_ITEMS_PER_REQUEST {
         return Err(AppError::field(
-            "items",
+            "/items",
             format!("Use at most {MAX_ITEMS_PER_REQUEST} items per request."),
         ));
     }
     if request.items.is_empty() {
-        return Err(AppError::field("items", "Send at least one item."));
+        return Err(AppError::field("/items", "Send at least one item."));
     }
     let mut stored = Vec::with_capacity(request.items.len());
     let mut errors = Vec::new();
@@ -465,7 +465,7 @@ async fn to_suite(
     let items = datasets::all_items(&mut tx, access.org_id, dataset.id).await?;
     if items.is_empty() {
         return Err(AppError::field(
-            "datasetId",
+            "/datasetId",
             "This dataset has no items to turn into cases.",
         ));
     }
@@ -528,7 +528,7 @@ fn check_key(check: &mut Validation, key: &str) {
             .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'));
     if !valid {
         check.push(
-            "key",
+            "/key",
             "Use 1 to 100 letters, digits, dashes or underscores.",
         );
     }
