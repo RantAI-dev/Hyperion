@@ -12,6 +12,7 @@ export type Param =
   | "role"
   | "language"
   | "piiKinds"
+  | "http"
   | "none";
 
 export type KindGroup =
@@ -21,7 +22,8 @@ export type KindGroup =
   | "Tools"
   | "Safety"
   | "Judged by a model"
-  | "Judged over the conversation";
+  | "Judged over the conversation"
+  | "Your code";
 
 export interface Kind {
   type: string;
@@ -163,6 +165,14 @@ export const KINDS: Kind[] = [
     group: "Judged over the conversation",
     param: "none",
   },
+  // `script` scorers run only in `hyperion eval run`; the server refuses them, so none is offered.
+  {
+    type: "http",
+    label: "Scored by your endpoint",
+    group: "Your code",
+    param: "http",
+    placeholder: "https://scorers.example.com/refund-policy",
+  },
 ];
 
 export const GROUPS = [...new Set(KINDS.map((k) => k.group))];
@@ -202,8 +212,10 @@ export function describeAssertion(a: Assertion): string {
           ? a.names.join(" → ")
           : typeof a.name === "string"
             ? a.name
-            : typeof a.max === "number"
-              ? `≤ ${a.max}`
-              : "";
+            : typeof a.url === "string"
+              ? a.url
+              : typeof a.max === "number"
+                ? `≤ ${a.max}`
+                : "";
   return `${a.negate ? "Not: " : ""}${label}${detail ? `: ${detail}` : ""}`;
 }
