@@ -11,6 +11,7 @@ import { Embedding } from "./Embedding";
 import { Members } from "./Members";
 import { ModelPrices } from "./ModelPrices";
 import { ProjectForm } from "./ProjectForm";
+import { Provisioning } from "./Provisioning";
 import { Secrets } from "./Secrets";
 import { SingleSignOn } from "./SingleSignOn";
 
@@ -21,7 +22,7 @@ const TABS: [Tab, string][] = [
   ["keys", "API keys"],
   ["secrets", "Secrets"],
   ["members", "Members"],
-  ["sso", "Single sign-on"],
+  ["sso", "Sign-in and provisioning"],
   ["embed", "Embedding"],
   ["audit", "Audit log"],
   ["prices", "Model prices"],
@@ -70,10 +71,15 @@ export function SettingsPage() {
         <Members orgId={p.orgId} myUserId={me.data.user.id} canManage={isAdmin} />
       ) : null}
       {tab === "sso" ? (
-        <SingleSignOn
-          orgId={p.orgId}
-          orgName={me.data.orgs.find((o) => o.org.id === p.orgId)?.org.name ?? "your organisation"}
-        />
+        <>
+          <SingleSignOn
+            orgId={p.orgId}
+            orgName={
+              me.data.orgs.find((o) => o.org.id === p.orgId)?.org.name ?? "your organisation"
+            }
+          />
+          <Provisioning orgId={p.orgId} />
+        </>
       ) : null}
       {tab === "embed" ? <Embedding orgId={p.orgId} projectId={p.id} /> : null}
       {tab === "audit" ? <AuditLog orgId={p.orgId} projectId={p.id} /> : null}
