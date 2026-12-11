@@ -29,7 +29,11 @@ Every error has this body. One function builds it; no handler writes its own.
 - `message`: for a person. The registry's text, or a more specific sentence.
 - `requestId`: always present, and equal to the `X-Request-Id` response header.
 - `errors`: only with `invalid_request`. One entry for every bad field, not only the first. `field`
-  is a JSON Pointer into the body, or the bare name of a query or path parameter.
+  is a JSON Pointer into the body, or the bare name of a query or path parameter. A body that is a
+  list of lines (JSONL, CSV) is read as an array of them: `""` is the body as a whole, `/<n>` one
+  row and `/<n>/<field>` one value of it, where `n` is the zero-based line the row starts on (a CSV
+  header is line 0). `details.errors` then lists `{line, message}` with the 1-based line an editor
+  shows.
 - `details`: optional object for facts a client needs for one code. Document it beside that code.
 
 ## Which status
