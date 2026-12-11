@@ -227,7 +227,10 @@ prove `email_verified: true`. The callback sets the same session cookie as passw
   session id, so a session is either always or never scored by it. Session scheduling measures the trace *arrival*
   (`traces.createdAt`), not the client's `startedAt`: a late trace with an old start time still makes the session due, and
   a future start time cannot retrigger it. The scheduler applies the filter and sample before queueing, at most 500
-  sessions per project per tick, oldest arrival first. The worker builds the conversation from the session's traces in
+  sessions per project per tick, oldest arrival first. Only conversations with a trace arrival inside the idle window
+  plus one day are considered: a new session evaluator does not backfill older conversations, and an outage longer than
+  a day leaves older ones unscored. Retention deletes traces by `startedAt`, so a late-ingested old trace can be removed
+  before it is scored. The worker builds the conversation from the session's traces in
   start order (each trace's `input` as a user message, `output` as an assistant message) and scores it: rule assertions
   read the last assistant message; judge and code assertions receive the conversation as structured messages
   (`CaseInput::Messages`), not a flattened transcript. `script` assertions are refused at scoring time exactly as on a
@@ -235,7 +238,8 @@ prove `email_verified: true`. The callback sets the same session cookie as passw
   The worker records the newest trace arrival it read per (evaluator, session), with outcome `scored`, `skipped` or
   `failed`. One score is kept per (evaluator, session); a newer arrival makes it due again and the score is replaced with a
   new `createdAt` (a rescore is a new verdict in the SLO window). A trace that arrives while the judge is running is
-  newer than the watermark, so it is scored on the next tick. A session longer than the most recent 200 traces is scored
+  newer than the watermark, so it is scored on the next tick. A terminal judge failure (400/422 or an unreadable answer)
+  waits until the evaluator, its judge or a project secret changes; 408, 429 and 5xx retry through the job queue. A session longer than the most recent 200 traces is scored
   on that part and the score's `reason` says it was truncated. Session scores count for `online_pass_rate` and
   `online_metric:<metric>` in the window of their `createdAt`.
 - Trace: `{id, traceId, sessionId, externalUserId, name, targetKey, targetVersion, environment, status, input, output,

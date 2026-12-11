@@ -33,7 +33,7 @@ alter table scores add constraint scores_target_check
 
 -- A session score is replaced, not duplicated, when the conversation grows; the metric is part of
 -- the row, so a changed assertion updates it in place.
-create unique index uq_scores_online_evaluator_session
+create unique index uq_scores_online_evaluator_id_session_id
   on scores (online_evaluator_id, session_id)
   where online_evaluator_id is not null and session_id is not null;
 
@@ -63,6 +63,9 @@ create table online_session_evals (
   -- failed. A later arrival is greater, so the session is due again; a mid-scoring arrival is not
   -- swallowed by a score written after it.
   through_created_at timestamptz not null,
+  -- How many of the session's traces the worker read. A transaction that started before the read
+  -- but committed after it can have an older `created_at`; the count still rises.
+  through_trace_count integer not null check (through_trace_count >= 0),
   outcome text not null check (outcome in ('scored', 'skipped', 'failed')),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
@@ -78,6 +81,8 @@ comment on table online_session_evals is
   'Per (evaluator, session) watermark of the newest trace arrival handled, and the outcome.';
 comment on column online_session_evals.through_created_at is
   'Newest traces.created_at read by the worker; a later arrival makes the session due again.';
+comment on column online_session_evals.through_trace_count is
+  'Traces read by the worker; a late commit with an older created_at still raises this.';
 
 create index idx_online_session_evals_org_id_session_id
   on online_session_evals (org_id, session_id);
@@ -92,19 +97,20 @@ create trigger touch_updated_at before update on online_session_evals
 grant select, insert, update, delete on online_session_evals to hyperion_app;
 
 -- The same decision the scheduler makes in SQL, so a session does not flip between ticks or between
--- the scheduler and the worker. A stable hash of the pair is mapped to [0, 1) and compared with the
--- evaluator's rate; 1 always scores and 0 never does.
+-- the scheduler and the worker. The first 60 bits of md5(evaluatorId || ':' || sessionId) are mapped
+-- to [0, 1) and compared with the evaluator's rate; 1 always scores and 0 never does. md5 is stable
+-- across Postgres major versions, unlike the internal hash functions.
 create or replace function hyperion_session_sample(
   p_online_evaluator_id uuid,
   p_session_id text,
   p_sample_rate double precision
 ) returns boolean
-language sql immutable as $$
+language sql immutable set search_path = public as $$
   select case
     when p_sample_rate >= 1.0 then true
     when p_sample_rate <= 0.0 then false
-    else ((hashtextextended(p_online_evaluator_id::text || ':' || p_session_id, 0)::numeric
-           + 9223372036854775808::numeric) / 18446744073709551616::numeric) < p_sample_rate
+    else (('x' || substr(md5(p_online_evaluator_id::text || ':' || p_session_id), 1, 15))::bit(60)::bigint)::numeric
+         / 1152921504606846976.0 < p_sample_rate
   end
 $$;
 

@@ -111,25 +111,52 @@ async fn enqueue_project(
 ) -> Result<usize, JobError> {
     let mut tx = db.tenant(org_id).await?;
     let sessions = online_session_evals::due_sessions(&mut tx, org_id, project_id, cap).await?;
+    tx.commit().await?;
+
     let mut queued = 0;
     for session_id in &sessions {
-        let dedupe = format!("online_eval:session:{project_id}:{session_id}");
-        jobs::enqueue(
-            &mut tx,
-            &jobs::NewJob {
-                org_id,
-                project_id: Some(project_id),
-                kind: "online_eval",
-                payload: &json!({"sessionId": session_id}),
-                dedupe_key: Some(&dedupe),
-                run_after: None,
-            },
-        )
-        .await?;
-        queued += 1;
+        match enqueue_one(db, org_id, project_id, session_id).await {
+            Ok(true) => queued += 1,
+            Ok(false) => {}
+            Err(error) => {
+                // One session that cannot be queued must not roll back the project's batch or
+                // starve the sessions after it.
+                tracing::warn!(
+                    project_id = %project_id,
+                    session_id = %session_id,
+                    error = %error,
+                    "could not queue a due session"
+                );
+            }
+        }
     }
-    tx.commit().await?;
     Ok(queued)
+}
+
+/// One session in its own transaction, so a failure there leaves the other sessions untouched.
+/// True means a new job row was inserted; a deduplicated active job is false.
+async fn enqueue_one(
+    db: &Db,
+    org_id: Uuid,
+    project_id: Uuid,
+    session_id: &str,
+) -> Result<bool, JobError> {
+    let mut tx = db.tenant(org_id).await?;
+    let dedupe = format!("online_eval:session:{project_id}:{session_id}");
+    let (_, inserted) = jobs::enqueue_counted(
+        &mut tx,
+        &jobs::NewJob {
+            org_id,
+            project_id: Some(project_id),
+            kind: "online_eval",
+            payload: &json!({"sessionId": session_id}),
+            dedupe_key: Some(&dedupe),
+            run_after: None,
+        },
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(inserted)
 }
 
 /// Evaluates every enabled SLO whose last evaluation is older than the due interval.

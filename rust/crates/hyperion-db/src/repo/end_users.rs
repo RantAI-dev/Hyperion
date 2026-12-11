@@ -99,12 +99,15 @@ pub struct UserCursor {
     pub sort: UserSort,
     pub value: String,
     pub external_user_id: String,
-    /// A short hash of the window, prefix, sort and pinned target.
+    /// A short hash of the requested window, prefix, sort and pinned target.
     pub fingerprint: String,
+    /// The window resolved on the first page, so later pages do not move with `now()`.
+    pub from: DateTime<Utc>,
+    pub to: DateTime<Utc>,
 }
 
 impl UserCursor {
-    /// Opaque to clients: hex of the JSON `[sort, value, externalUserId, fingerprint]`.
+    /// Opaque to clients: hex of the JSON `[sort, value, externalUserId, fingerprint, from, to]`.
     #[must_use]
     pub fn encode(&self) -> String {
         let parts = [
@@ -112,8 +115,10 @@ impl UserCursor {
             self.value.clone(),
             self.external_user_id.clone(),
             self.fingerprint.clone(),
+            self.from.to_rfc3339_opts(SecondsFormat::Micros, true),
+            self.to.to_rfc3339_opts(SecondsFormat::Micros, true),
         ];
-        // Serializing four strings cannot fail.
+        // Serializing six strings cannot fail.
         let json = serde_json::to_vec(&parts).unwrap_or_default();
         hex::encode(json)
     }
@@ -133,6 +138,8 @@ impl UserCursor {
         let value = parts.next().ok_or(DbError::InvalidCursor)?;
         let external_user_id = parts.next().ok_or(DbError::InvalidCursor)?;
         let stored_fingerprint = parts.next().ok_or(DbError::InvalidCursor)?;
+        let from = parts.next().ok_or(DbError::InvalidCursor)?;
+        let to = parts.next().ok_or(DbError::InvalidCursor)?;
         if parts.next().is_some()
             || UserSort::parse(&stored_sort) != Some(sort)
             || stored_fingerprint != fingerprint
@@ -140,11 +147,19 @@ impl UserCursor {
         {
             return Err(DbError::InvalidCursor);
         }
+        let from = DateTime::parse_from_rfc3339(&from)
+            .map_err(|_| DbError::InvalidCursor)?
+            .with_timezone(&Utc);
+        let to = DateTime::parse_from_rfc3339(&to)
+            .map_err(|_| DbError::InvalidCursor)?
+            .with_timezone(&Utc);
         Ok(Self {
             sort,
             value,
             external_user_id,
             fingerprint: stored_fingerprint,
+            from,
+            to,
         })
     }
 }
@@ -208,12 +223,15 @@ pub async fn list(
         ),
         None => (None, None),
     };
+    let (from, to) = after.as_ref().map_or((filters.from, filters.to), |cursor| {
+        (cursor.from, cursor.to)
+    });
     let query = list_query(filters.sort);
     let rows = sqlx::query_as::<_, UserAggregate>(sqlx::AssertSqlSafe(query))
         .bind(org_id)
         .bind(project_id)
-        .bind(filters.from)
-        .bind(filters.to)
+        .bind(from)
+        .bind(to)
         .bind(filters.target_key)
         .bind(filters.prefix)
         .bind(after_value)
@@ -233,6 +251,8 @@ pub async fn list(
                 value: row.sort_value.clone(),
                 external_user_id: row.external_user_id.clone(),
                 fingerprint: fingerprint.clone(),
+                from,
+                to,
             }
             .encode()
         })

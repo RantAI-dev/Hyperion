@@ -420,11 +420,13 @@ pub(super) async fn score_with_judge(
     ))
 }
 
-/// A judge that refused the request (a 4xx or an answer that cannot be read) will refuse it again,
-/// so it is terminal; timeouts, network failures and 5xx are worth another attempt.
+/// A judge that refused the request will refuse it again, so it is terminal; timeouts, network
+/// failures, 408, 429 and 5xx are worth another attempt (the job queue backs off).
 fn judge_failure(error: ProviderError) -> JobError {
     match error {
-        ProviderError::Upstream { status } if (400..500).contains(&status) => {
+        ProviderError::Upstream { status }
+            if (400..500).contains(&status) && status != 408 && status != 429 =>
+        {
             JobError::permanent("upstream_failed")
         }
         ProviderError::Response(_) => JobError::broken("the judge response could not be read"),

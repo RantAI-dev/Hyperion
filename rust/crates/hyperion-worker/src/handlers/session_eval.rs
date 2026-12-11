@@ -63,19 +63,37 @@ pub async fn handle(worker: &Worker, job: &ClaimedJob, session_id: &str) -> Resu
         trials: None,
         source_trace_id: Some(newest.trace_id.clone()),
     };
-    let now = Utc::now();
+    let now = loaded.now;
     let mut transient: Option<JobError> = None;
     let mut marks: Vec<Mark> = Vec::new();
     for evaluator in &loaded.evaluators {
         if evaluator.scope != "session" || !evaluator.is_enabled {
             continue;
         }
-        if loaded
-            .through
-            .get(&evaluator.id)
-            .is_some_and(|at| *at >= loaded.watermark)
-        {
-            continue;
+        if let Some(through) = loaded.through.get(&evaluator.id) {
+            let newer =
+                loaded.watermark > through.created_at || loaded.trace_count > through.trace_count;
+            let judge_changed = match evaluator.judge_id {
+                Some(_) => loaded
+                    .chosen
+                    .get(&evaluator.id)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|judge| judge.updated_at > through.updated_at),
+                None => loaded
+                    .max_judge_updated_at
+                    .is_some_and(|at| at > through.updated_at),
+            };
+            let config_changed = through.outcome == "failed"
+                && (evaluator.updated_at > through.updated_at
+                    || judge_changed
+                    || loaded
+                        .secrets_updated_at
+                        .is_some_and(|at| at > through.updated_at));
+            // Only skip when neither the conversation nor a failed attempt's configuration moved;
+            // a skipped session is re-checked because the filter or sample may now accept it.
+            if !newer && !config_changed && through.outcome != "skipped" {
+                continue;
+            }
         }
         // Not idle yet is not terminal: leave no mark, so the session stays due once it is.
         if !is_idle(evaluator, newest.created_at, now) {
@@ -121,9 +139,13 @@ pub async fn handle(worker: &Worker, job: &ClaimedJob, session_id: &str) -> Resu
                 )
                 .await
             }
-            MetricFamily::Code => {
-                Ok(score_with_code(&loaded.code_scorer, assertion, &case, &output).await)
-            }
+            MetricFamily::Code => match loaded.code_scorer.as_ref() {
+                Some(scorer) => Ok(score_with_code(scorer, assertion, &case, &output).await),
+                None => {
+                    // `read` already wrote the failed marks for a scorer that could not be built.
+                    continue;
+                }
+            },
             MetricFamily::Rule => evaluate_rule(
                 assertion,
                 &RuleContext {
@@ -183,6 +205,7 @@ pub async fn handle(worker: &Worker, job: &ClaimedJob, session_id: &str) -> Resu
                 online_evaluator_id: mark.evaluator_id,
                 session_id,
                 through_created_at: loaded.watermark,
+                through_trace_count: loaded.trace_count,
                 outcome: mark.outcome,
             },
         )
@@ -230,14 +253,21 @@ struct Loaded {
     evaluators: Vec<OnlineEvaluator>,
     assertions: HashMap<Uuid, Assertion>,
     sampled: HashMap<Uuid, bool>,
-    code_scorer: HttpCodeScorer,
+    code_scorer: Option<HttpCodeScorer>,
     secrets: Resolver,
     default_judge: Option<Judge>,
     chosen: BTreeMap<Uuid, Option<Judge>>,
     /// Newest `traces.created_at` read; a later arrival is greater than this.
     watermark: DateTime<Utc>,
-    /// The newest arrival each evaluator already handled.
-    through: HashMap<Uuid, DateTime<Utc>>,
+    /// How many of the session's traces this attempt read.
+    trace_count: i32,
+    /// The database's clock at read time; idleness must not depend on the worker host.
+    now: DateTime<Utc>,
+    /// The newest arrival and count each evaluator already handled.
+    through: HashMap<Uuid, online_session_evals::Watermark>,
+    /// The latest project judge and secret updates, for a failed state's configuration check.
+    max_judge_updated_at: Option<DateTime<Utc>>,
+    secrets_updated_at: Option<DateTime<Utc>>,
 }
 
 async fn read(worker: &Worker, job: &ClaimedJob, session_id: &str) -> Result<Loaded, JobError> {
@@ -252,9 +282,30 @@ async fn read(worker: &Worker, job: &ClaimedJob, session_id: &str) -> Result<Loa
         .map(|trace| trace.created_at)
         .max()
         .ok_or_else(JobError::not_found)?;
+    let trace_count = i32::try_from(traces.len()).unwrap_or(i32::MAX);
+    let now = sqlx::query_scalar::<_, DateTime<Utc>>("select now()")
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(JobError::from)?;
     let through = online_session_evals::through_for_session(&mut tx, org_id, session_id)
         .await
         .map_err(JobError::from)?;
+    let max_judge_updated_at = sqlx::query_scalar::<_, Option<DateTime<Utc>>>(
+        "select max(updated_at) from judges where org_id = $1 and project_id = $2",
+    )
+    .bind(org_id)
+    .bind(project_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(JobError::from)?;
+    let secrets_updated_at = sqlx::query_scalar::<_, Option<DateTime<Utc>>>(
+        "select max(updated_at) from secrets where org_id = $1 and project_id = $2",
+    )
+    .bind(org_id)
+    .bind(project_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(JobError::from)?;
     let evaluators = online_evaluators::list_enabled(&mut tx, org_id, project_id)
         .await
         .map_err(JobError::from)?;
@@ -268,12 +319,48 @@ async fn read(worker: &Worker, job: &ClaimedJob, session_id: &str) -> Result<Loa
         }
     }
     let ready: Vec<Assertion> = assertions.values().cloned().collect();
-    let code_scorer = HttpCodeScorer::new(
+    let code_scorer = match HttpCodeScorer::new(
         worker.client.clone(),
         worker.config.egress.clone(),
         &secrets,
         &ready,
-    )?;
+    ) {
+        Ok(scorer) => Some(scorer),
+        Err(error) => {
+            // A code scorer that cannot be built is a configuration failure: record it for every
+            // code evaluator so the session is not retried every minute. A later evaluator,
+            // judge or secret update makes it due again.
+            for evaluator in &evaluators {
+                let is_code = evaluator.scope == "session"
+                    && assertions
+                        .get(&evaluator.id)
+                        .is_some_and(|assertion| assertion.kind.family() == MetricFamily::Code);
+                if is_code {
+                    online_session_evals::record(
+                        &mut tx,
+                        &online_session_evals::NewSessionEval {
+                            org_id,
+                            project_id,
+                            online_evaluator_id: evaluator.id,
+                            session_id,
+                            through_created_at: watermark,
+                            through_trace_count: trace_count,
+                            outcome: "failed",
+                        },
+                    )
+                    .await
+                    .map_err(JobError::from)?;
+                }
+            }
+            tracing::warn!(
+                project_id = %project_id,
+                session_id = %session_id,
+                error = %error,
+                "could not build a session code scorer"
+            );
+            None
+        }
+    };
     let mut sampled = HashMap::new();
     for evaluator in &evaluators {
         if evaluator.scope == "session" {
@@ -314,7 +401,11 @@ async fn read(worker: &Worker, job: &ClaimedJob, session_id: &str) -> Result<Loa
         default_judge,
         chosen,
         watermark,
+        trace_count,
+        now,
         through,
+        max_judge_updated_at,
+        secrets_updated_at,
     })
 }
 

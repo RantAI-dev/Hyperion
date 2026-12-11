@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use hyperion_db::models::run::ScoreRecord;
-use hyperion_db::repo::online_session_evals;
+use hyperion_db::repo::{jobs, online_session_evals};
 use hyperion_db::testing::seed_org;
 use hyperion_worker::schedule;
 use serde_json::json;
@@ -61,6 +61,25 @@ async fn state(fixture: &Fixture, evaluator_id: Uuid, session_id: &str) -> (Stri
     .bind(evaluator_id)
     .bind(session_id)
     .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    row
+}
+
+async fn state_opt(
+    fixture: &Fixture,
+    evaluator_id: Uuid,
+    session_id: &str,
+) -> Option<(String, DateTime<Utc>)> {
+    let mut tx = fixture.db().tenant(fixture.org).await.unwrap();
+    let row = sqlx::query_as(
+        "select outcome, through_created_at from online_session_evals
+         where online_evaluator_id = $1 and session_id = $2",
+    )
+    .bind(evaluator_id)
+    .bind(session_id)
+    .fetch_optional(&mut *tx)
     .await
     .unwrap();
     tx.commit().await.unwrap();
@@ -277,12 +296,19 @@ async fn the_scheduler_queues_one_deduplicated_job_per_due_session() {
         )
         .await;
 
-    schedule::enqueue_due_sessions(fixture.db(), 100)
-        .await
-        .unwrap();
-    schedule::enqueue_due_sessions(fixture.db(), 100)
-        .await
-        .unwrap();
+    assert_eq!(
+        schedule::enqueue_due_sessions(fixture.db(), 100)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        schedule::enqueue_due_sessions(fixture.db(), 100)
+            .await
+            .unwrap(),
+        0,
+        "a deduplicated job is not counted as queued"
+    );
     let jobs = fixture.jobs_of_kind("online_eval").await;
     assert_eq!(jobs.len(), 1, "the due session has one queued job");
     assert_eq!(jobs[0].payload["sessionId"], "s-due");
@@ -499,6 +525,7 @@ async fn the_scheduler_skips_filtered_and_sampled_out_sessions_and_caps_a_tick()
                 online_evaluator_id: evaluator,
                 session_id: session,
                 through_created_at: arrival(&fixture, trace_id).await,
+                through_trace_count: 1,
                 outcome: "scored",
             },
         )
@@ -655,5 +682,243 @@ async fn a_conversation_metric_gets_the_session_as_conversation() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].metric, "knowledge_retention");
     assert!(rows[0].is_passed);
+    fixture.drop().await;
+}
+
+async fn judge_status_case(
+    status: u16,
+) -> (
+    Fixture,
+    Result<(), hyperion_worker::JobError>,
+    Option<(String, DateTime<Utc>)>,
+) {
+    let fixture = Fixture::new().await;
+    let server = MockServer::start().await;
+    judge_response(&server, status).await;
+    fixture.put_secret("JUDGE_KEY", "sk-test").await;
+    fixture
+        .judge(&format!("{}/v1", server.uri()), "gpt-4o-mini", "JUDGE_KEY")
+        .await;
+    fixture
+        .session_trace("status", "s-status", "hello", "answer", 20, None)
+        .await;
+    set_arrival(&fixture, "status", 20).await;
+    let evaluator_id = fixture
+        .scoped_evaluator(
+            serde_json::json!({"type": "llm_rubric", "value": "helpful"}),
+            1.0,
+            serde_json::json!({}),
+            "session",
+            5,
+        )
+        .await;
+    fixture
+        .enqueue(
+            "online_eval",
+            serde_json::json!({"sessionId": "s-status"}),
+            Some("online_eval:session:s-status"),
+        )
+        .await;
+    let job = fixture.claim().await;
+    let result = fixture.process(&job).await;
+    let mark = state_opt(&fixture, evaluator_id, "s-status").await;
+    (fixture, result, mark)
+}
+
+#[tokio::test]
+async fn a_429_judge_is_retryable_and_writes_no_mark() {
+    let (fixture, result, mark) = judge_status_case(429).await;
+    let error = result.expect_err("a rate limit retries");
+    assert!(error.retryable);
+    assert!(mark.is_none());
+    fixture.drop().await;
+}
+
+#[tokio::test]
+async fn a_408_judge_is_retryable_and_writes_no_mark() {
+    let (fixture, result, mark) = judge_status_case(408).await;
+    let error = result.expect_err("a request timeout retries");
+    assert!(error.retryable);
+    assert!(mark.is_none());
+    fixture.drop().await;
+}
+
+#[tokio::test]
+async fn a_5xx_judge_is_retryable_and_writes_no_mark() {
+    let (fixture, result, mark) = judge_status_case(500).await;
+    let error = result.expect_err("a server error retries");
+    assert!(error.retryable);
+    assert!(mark.is_none());
+    fixture.drop().await;
+}
+
+#[tokio::test]
+async fn a_400_judge_is_terminal_and_marks_failed() {
+    let (fixture, result, mark) = judge_status_case(400).await;
+    result.expect("a bad request is recorded, not retried");
+    let (outcome, _) = mark.expect("the terminal failure is marked");
+    assert_eq!(outcome, "failed");
+    fixture.drop().await;
+}
+
+#[tokio::test]
+async fn a_401_judge_rescores_after_its_judge_is_updated() {
+    let fixture = Fixture::new().await;
+    let server = MockServer::start().await;
+    judge_response(&server, 401).await;
+    fixture.put_secret("JUDGE_KEY", "sk-test").await;
+    let judge_id = fixture
+        .judge(&format!("{}/v1", server.uri()), "gpt-4o-mini", "JUDGE_KEY")
+        .await;
+    fixture
+        .session_trace("a1", "s-auth", "hello", "answer", 20, None)
+        .await;
+    set_arrival(&fixture, "a1", 20).await;
+    let evaluator_id = fixture
+        .scoped_evaluator(
+            serde_json::json!({"type": "llm_rubric", "value": "helpful"}),
+            1.0,
+            serde_json::json!({}),
+            "session",
+            5,
+        )
+        .await;
+    fixture
+        .enqueue(
+            "online_eval",
+            serde_json::json!({"sessionId": "s-auth"}),
+            Some("online_eval:session:s-auth"),
+        )
+        .await;
+    let job = fixture.claim().await;
+    fixture.process(&job).await.unwrap();
+    let (outcome, _) = state(&fixture, evaluator_id, "s-auth").await;
+    assert_eq!(outcome, "failed");
+
+    fixture
+        .sql(&format!(
+            "update judges set name = 'fixed' where id = '{judge_id}'"
+        ))
+        .await;
+    let mut tx = fixture.db().tenant(fixture.org).await.unwrap();
+    assert_eq!(
+        online_session_evals::due_sessions(&mut tx, fixture.org, fixture.project, 100)
+            .await
+            .unwrap(),
+        vec!["s-auth".to_owned()]
+    );
+    tx.commit().await.unwrap();
+
+    server.reset().await;
+    judge_response(&server, 200).await;
+    fixture
+        .enqueue(
+            "online_eval",
+            serde_json::json!({"sessionId": "s-auth"}),
+            Some("online_eval:session:s-auth:fixed"),
+        )
+        .await;
+    let job = fixture.claim().await;
+    fixture.process(&job).await.unwrap();
+    let (outcome, _) = state(&fixture, evaluator_id, "s-auth").await;
+    assert_eq!(outcome, "scored");
+    assert_eq!(scores(&fixture).await.len(), 1);
+    fixture.drop().await;
+}
+
+#[tokio::test]
+async fn a_code_scorer_that_cannot_build_marks_failed_and_waits() {
+    let fixture = Fixture::new().await;
+    fixture
+        .session_trace("h1", "s-http", "hello", "answer", 20, None)
+        .await;
+    set_arrival(&fixture, "h1", 20).await;
+    let evaluator_id = fixture
+        .scoped_evaluator(
+            serde_json::json!({
+                "type": "http",
+                "url": "https://example.com/score",
+                "headers": {"authorization": "Bearer {{ secrets.MISSING }}"}
+            }),
+            1.0,
+            serde_json::json!({}),
+            "session",
+            5,
+        )
+        .await;
+    fixture
+        .enqueue(
+            "online_eval",
+            serde_json::json!({"sessionId": "s-http"}),
+            Some("online_eval:session:s-http"),
+        )
+        .await;
+    let job = fixture.claim().await;
+    fixture.process(&job).await.unwrap();
+
+    let (outcome, _) = state(&fixture, evaluator_id, "s-http").await;
+    assert_eq!(outcome, "failed");
+    assert!(scores(&fixture).await.is_empty());
+    let mut tx = fixture.db().tenant(fixture.org).await.unwrap();
+    assert!(
+        online_session_evals::due_sessions(&mut tx, fixture.org, fixture.project, 100)
+            .await
+            .unwrap()
+            .is_empty(),
+        "a scorer config failure is not retried every minute"
+    );
+    tx.commit().await.unwrap();
+    fixture.drop().await;
+}
+
+#[tokio::test]
+async fn one_unqueueable_session_does_not_roll_back_the_project_batch() {
+    let fixture = Fixture::new().await;
+    fixture
+        .session_trace("blocked", "s-blocked", "hello", "answer", 20, None)
+        .await;
+    fixture
+        .session_trace("good", "s-good", "hello", "answer", 10, None)
+        .await;
+    fixture
+        .scoped_evaluator(
+            serde_json::json!({"type": "contains", "value": "answer"}),
+            1.0,
+            serde_json::json!({}),
+            "session",
+            5,
+        )
+        .await;
+
+    // The dedupe index is global, not per org. An active job in another org with this session's
+    // key makes this project's enqueue fail without an active row to return.
+    let (other_org, other_project) = seed_org(fixture.db(), "other").await;
+    let mut tx = fixture.db().tenant(other_org).await.unwrap();
+    let blocked_key = format!("online_eval:session:{}:s-blocked", fixture.project);
+    jobs::enqueue(
+        &mut tx,
+        &jobs::NewJob {
+            org_id: other_org,
+            project_id: Some(other_project),
+            kind: "online_eval",
+            payload: &json!({"sessionId": "s-blocked"}),
+            dedupe_key: Some(&blocked_key),
+            run_after: None,
+        },
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    let queued = schedule::enqueue_due_sessions(fixture.db(), 100)
+        .await
+        .unwrap();
+    assert_eq!(
+        queued, 1,
+        "only the session whose job row was inserted counts"
+    );
+    let jobs = fixture.jobs_of_kind("online_eval").await;
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].payload["sessionId"], "s-good");
     fixture.drop().await;
 }
