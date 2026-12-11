@@ -60,6 +60,7 @@ reviewed, merged into `main` by the lead and pushed.
 | M9-d | SCIM 2.0 users and groups, groups mapped to roles | api, db | done |
 | M9-e | Alerts to Slack and PagerDuty | worker, api, `web/` | done |
 | M9-ui | Tool-argument checks, framework map and setup checks on scans, translated languages and judge needs on a new scan, SCIM tokens and group roles, member states, alert channels, trace export settings | `web/` | done |
+| M9-f | MCP reach: red-team scans and catalog, run trials and cancel, overview and alerts, judges, feedback and scores, target versions, replay and playground (14 tools, 34 in all); key, member, secret and delete actions stay out of reach on purpose | `rust/crates/hyperion-mcp/`, `docs/mcp.md` | done |
 
 ## Later work
 

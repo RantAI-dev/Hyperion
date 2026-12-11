@@ -165,9 +165,15 @@ async fn mcp_stdio_initialize_and_tools_list() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(names.len(), 20, "tools/list: {reply}");
+    assert_eq!(
+        names.len(),
+        hyperion_mcp::tools().len(),
+        "stdio must advertise the whole table: {reply}"
+    );
     for name in [
         "list_traces",
+        "get_redteam_scan",
+        "start_redteam_scan",
         "get_trace",
         "get_suite_source",
         "put_suite_source",
