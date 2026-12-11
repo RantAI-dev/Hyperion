@@ -8,7 +8,7 @@
 # embed key and webhook secret unreadable. Back it up with the database; see docs/deploy.md.
 
 image:
-  repository: hyperion
+  repository: ghcr.io/rantai-dev/hyperion
   # Defaults to Chart.appVersion when empty.
   tag: ""
   pullPolicy: IfNotPresent
