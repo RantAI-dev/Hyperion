@@ -825,7 +825,7 @@ async fn a_connection_that_cannot_be_discovered_is_rejected_at_the_issuer() {
         .await;
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
     assert_eq!(reply.code(), "invalid_request");
-    assert_eq!(reply.json()["error"]["errors"][0]["field"], "/issuer");
+    reply.assert_invalid_fields(&["/issuer"]);
     assert!(!reply.body.contains(CLIENT_SECRET));
 
     let read = app
