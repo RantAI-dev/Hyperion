@@ -15,6 +15,7 @@ import "./styles/guard.css";
 import "./styles/settings.css";
 import "./styles/connect.css";
 import "./styles/redteam.css";
+import "./styles/monitors.css";
 
 try {
   const theme = localStorage.getItem("hyperion.theme");
