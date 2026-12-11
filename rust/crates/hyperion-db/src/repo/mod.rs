@@ -27,6 +27,7 @@ pub mod scores;
 pub mod secrets;
 pub mod sessions;
 pub mod slos;
+pub mod sso;
 pub mod suites;
 pub mod target_versions;
 pub mod targets;

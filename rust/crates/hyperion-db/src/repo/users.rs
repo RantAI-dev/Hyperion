@@ -27,6 +27,26 @@ pub async fn create(
     Ok(user)
 }
 
+/// Creates a user who signs in only through an identity provider, so it has no password.
+///
+/// # Errors
+/// `DbError::Conflict` when the email is taken.
+pub async fn create_without_password(
+    conn: &mut PgConnection,
+    email: &str,
+    name: &str,
+) -> Result<User, DbError> {
+    let user = sqlx::query_as::<_, User>(
+        "insert into users (id, email, name) values ($1, $2, $3) returning *",
+    )
+    .bind(Uuid::now_v7())
+    .bind(email)
+    .bind(name)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(user)
+}
+
 /// Finds a user by email, ignoring case.
 ///
 /// # Errors
