@@ -102,6 +102,16 @@ export interface ToolCall {
   arguments: unknown;
 }
 
+/** One message of a simulated case's transcript. */
+export interface ConversationMessage {
+  role: "system" | "user" | "assistant" | "tool";
+  text: string;
+  toolCalls: ToolCall[];
+}
+
+/** How a simulated conversation ended. */
+export type ConversationEnd = "goal_met" | "gave_up" | "max_turns";
+
 export interface TargetOutput {
   text: string;
   toolCalls: ToolCall[];
@@ -112,6 +122,9 @@ export interface TargetOutput {
   costMicroUsd: number | null;
   raw: unknown;
   traceId: string | null;
+  /** The whole transcript of a simulated case; absent on ordinary trials and old rows. */
+  conversation?: ConversationMessage[];
+  conversationEnd?: ConversationEnd;
 }
 
 export interface Score {

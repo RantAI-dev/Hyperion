@@ -290,7 +290,7 @@ impl CachedSimulatorStep {
         Self {
             reply,
             cost_micro_usd: step.cost_micro_usd,
-            tokens: step.tokens.clone(),
+            tokens: step.tokens,
         }
     }
 
@@ -330,6 +330,49 @@ mod tests {
         assert!(cache.get("k").await.is_none());
         cache.put("k", &json!({"v": 1})).await;
         assert_eq!(cache.get("k").await, Some(json!({"v": 1})));
+    }
+
+    #[test]
+    fn the_judge_key_covers_the_conversation_and_the_assertion_kind() {
+        use crate::judge::JudgeRequest;
+        use hyperion_core::{Assertion, AssertionKind, Message, Role, TargetOutput};
+        use serde_json::Value;
+        let base = JudgeRequest {
+            assertion: Assertion {
+                kind: AssertionKind::KnowledgeRetention,
+                metric: None,
+                threshold: None,
+                negate: false,
+                weight: None,
+            },
+            input: "hi".to_owned(),
+            output: TargetOutput {
+                text: "done".to_owned(),
+                ..TargetOutput::default()
+            },
+            expected: None,
+            context: Vec::new(),
+            system_prompt: None,
+            conversation: None,
+        };
+        let plain = cache_key(&Value::Null, &super::judge_request_part(&base));
+        let mut other = base.clone();
+        other.conversation = Some(vec![Message {
+            role: Role::User,
+            content: "hi".to_owned(),
+        }]);
+        assert_ne!(
+            plain,
+            cache_key(&Value::Null, &super::judge_request_part(&other)),
+            "a different transcript must not reuse a cached verdict"
+        );
+        let mut kind_changed = base.clone();
+        kind_changed.assertion.kind = AssertionKind::TurnRelevancy;
+        assert_ne!(
+            plain,
+            cache_key(&Value::Null, &super::judge_request_part(&kind_changed)),
+            "a different assertion kind must not reuse a cached verdict"
+        );
     }
 
     #[tokio::test]

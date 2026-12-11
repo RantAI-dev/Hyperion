@@ -101,6 +101,15 @@ class ToolCall(TypedDict):
     arguments: Any
 
 
+class ConversationMessage(TypedDict):
+    role: Literal["system", "user", "assistant", "tool"]
+    text: str
+    toolCalls: list[ToolCall]
+
+
+ConversationEnd = Literal["goal_met", "gave_up", "max_turns"]
+
+
 class TargetOutput(TypedDict):
     text: str
     toolCalls: list[ToolCall]
@@ -110,6 +119,8 @@ class TargetOutput(TypedDict):
     costMicroUsd: int | None
     raw: Any
     traceId: str | None
+    conversation: list[ConversationMessage]
+    conversationEnd: ConversationEnd
 
 
 class Score(TypedDict):

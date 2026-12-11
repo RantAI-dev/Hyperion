@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use clap::Args;
 use hyperion_core::{Assertion, AssertionKind, GateSpec, RunStatus, SuiteSpec};
-use hyperion_eval::{EvalError, RunPlan, RunReport, Runner, finish};
+use hyperion_eval::{EvalError, JudgeAndSimulator, RunPlan, RunReport, Runner, finish};
 use hyperion_providers::{
     CachedJudge, CachedSimulator, CachedTarget, ChatModel, ChatModelConfig, CodeScorer,
     EgressPolicy, EnvSecrets, FsCache, HttpCodeScorer, Judge, JudgeRequest, JudgeVerdict, LlmJudge,
@@ -165,9 +165,12 @@ async fn execute(args: RunArgs) -> Result<u8, Failure> {
         let (judge, simulator) =
             build_suite_judge_and_simulator(&plan.suite, &client, &policy, &prices, cache.clone())?;
         let scorers = build_suite_scorers(&plan.suite, &client, &policy, cwd)?;
-        let runner = Runner::new(target, judge, Arc::clone(&prices))
-            .with_code_scorers(scorers)
-            .with_simulator(simulator);
+        let runner = match simulator {
+            Some(simulator) => Runner::new(target, judge, Arc::clone(&prices))
+                .with_code_scorers(scorers)
+                .with_simulator(simulator),
+            None => Runner::new(target, judge, Arc::clone(&prices)).with_code_scorers(scorers),
+        };
 
         let expected: BTreeMap<String, u32> = plan
             .suite
@@ -297,8 +300,6 @@ struct JudgeSpec {
     #[serde(default)]
     api_key_env: Option<String>,
 }
-
-type JudgeAndSimulator = (Option<Arc<dyn Judge>>, Option<Arc<dyn Simulator>>);
 
 /// The suite's judge for assertions, and the simulator that plays the user of a simulated case:
 /// both are the suite's `judge:` model configuration, so a simulated case needs no second knob.

@@ -447,7 +447,8 @@ async fn a_script_assertion_is_refused_on_suite_source_push() {
         cases: vec![hyperion_core::CaseSpec {
             key: "one".to_owned(),
             description: None,
-            input: hyperion_core::CaseInput::Text("hi".to_owned()),
+            input: Some(hyperion_core::CaseInput::Text("hi".to_owned())),
+            simulate: None,
             vars: Default::default(),
             expected: None,
             context: Vec::new(),

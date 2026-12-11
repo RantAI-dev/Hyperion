@@ -208,7 +208,6 @@ async fn all_assertions_pass() {
     let runner = Runner::new(
         openai_target(&server.uri()),
         Some(llm_judge(&server.uri())),
-        None,
         prices(),
     );
     let report = runner.run(&plan, &NoopObserver).await.unwrap();
@@ -248,7 +247,6 @@ async fn a_rule_failure_skips_the_judge() {
     let runner = Runner::new(
         openai_target(&server.uri()),
         Some(llm_judge(&server.uri())),
-        None,
         prices(),
     );
     let report = runner.run(&plan, &NoopObserver).await.unwrap();
@@ -284,7 +282,6 @@ async fn judges_run_when_skipping_is_turned_off() {
     let runner = Runner::new(
         openai_target(&server.uri()),
         Some(llm_judge(&server.uri())),
-        None,
         prices(),
     );
     let report = runner.run(&plan, &NoopObserver).await.unwrap();
@@ -308,7 +305,6 @@ async fn a_judge_that_cannot_answer_is_the_trials_error() {
     let runner = Runner::new(
         openai_target(&server.uri()),
         Some(llm_judge(&server.uri())),
-        None,
         prices(),
     );
     let report = runner.run(&plan, &NoopObserver).await.unwrap();
@@ -333,7 +329,7 @@ async fn a_judge_assertion_without_a_judge_fails_with_its_code() {
         "How do I get a refund?",
         vec![rubric("Explains the 14-day window.")],
     )]));
-    let runner = Runner::new(openai_target(&server.uri()), None, None, prices());
+    let runner = Runner::new(openai_target(&server.uri()), None, prices());
     let report = runner.run(&plan, &NoopObserver).await.unwrap();
 
     let score = &report.trials[0].scores[0];
@@ -352,7 +348,7 @@ async fn a_target_500_is_the_trials_error() {
         .mount(&server)
         .await;
     let plan = plan_for(suite(vec![case("refund-policy", "hello", Vec::new())]));
-    let runner = Runner::new(http_target(&server.uri()), None, None, prices());
+    let runner = Runner::new(http_target(&server.uri()), None, prices());
     let report = runner.run(&plan, &NoopObserver).await.unwrap();
 
     let trial = &report.trials[0];
@@ -383,7 +379,7 @@ async fn a_slow_target_times_out() {
     let mut suite = suite(vec![case("refund-policy", "hello", Vec::new())]);
     suite.defaults.timeout_ms = 100;
     let plan = plan_for(suite);
-    let runner = Runner::new(http_target(&server.uri()), None, None, prices());
+    let runner = Runner::new(http_target(&server.uri()), None, prices());
     let report = runner.run(&plan, &NoopObserver).await.unwrap();
 
     let error = report.trials[0].error.as_deref().unwrap();
@@ -414,7 +410,7 @@ async fn the_budget_stops_scheduling_and_still_aggregates() {
     ]));
     plan.budget_micro_usd = Some(350);
     plan.concurrency = Some(1);
-    let runner = Runner::new(openai_target(&server.uri()), None, None, prices());
+    let runner = Runner::new(openai_target(&server.uri()), None, prices());
     let report = runner.run(&plan, &NoopObserver).await.unwrap();
 
     // One trial ran (it cost 300 micro-USD, the estimator's per-trial figure), then reserving the
@@ -445,7 +441,7 @@ async fn the_budget_reserves_in_flight_trials_at_concurrency_eight() {
     let mut plan = plan_for(suite(cases));
     plan.budget_micro_usd = Some(1_000);
     plan.concurrency = Some(8);
-    let runner = Runner::new(openai_target(&server.uri()), None, None, prices());
+    let runner = Runner::new(openai_target(&server.uri()), None, prices());
     let report = runner.run(&plan, &NoopObserver).await.unwrap();
 
     // Each trial costs 300 and the estimator knows it: three fit inside 1000 while in flight, and
@@ -515,7 +511,7 @@ async fn an_unpriced_target_runs_one_trial_alone_before_trusting_an_estimate() {
     let server = MockServer::start().await;
     mock_turn(&server, "q", 10_000).await;
     let cases: Vec<CaseSpec> = (0..8).map(|n| refund_case(&format!("c{n}"), "q")).collect();
-    let runner = Runner::new(unpriced_target(&server.uri()), None, None, prices());
+    let runner = Runner::new(unpriced_target(&server.uri()), None, prices());
 
     let free = runner
         .run(&plan_for(suite(cases.clone())), &NoopObserver)
@@ -546,7 +542,7 @@ async fn waiting_for_a_reservation_is_not_a_budget_stop() {
         refund_case("b-cheap", "cheap"),
         refund_case("c-cheap", "cheap"),
     ];
-    let runner = Runner::new(unpriced_target(&server.uri()), None, None, prices());
+    let runner = Runner::new(unpriced_target(&server.uri()), None, prices());
     let free = runner
         .run(&plan_for(suite(cases.clone())), &NoopObserver)
         .await
@@ -617,7 +613,7 @@ async fn cancellation_stops_new_trials() {
         done: AtomicU32::new(0),
         limit: 1,
     };
-    let runner = Runner::new(openai_target(&server.uri()), None, None, prices());
+    let runner = Runner::new(openai_target(&server.uri()), None, prices());
     let report = runner.run(&plan, &observer).await.unwrap();
 
     assert_eq!(report.status, RunStatus::Cancelled);
@@ -658,7 +654,7 @@ async fn an_observer_error_stops_the_run() {
         ),
     ]));
     plan.concurrency = Some(1);
-    let runner = Runner::new(openai_target(&server.uri()), None, None, prices());
+    let runner = Runner::new(openai_target(&server.uri()), None, prices());
     let error = runner.run(&plan, &FailingObserver).await.unwrap_err();
 
     assert!(matches!(error, crate::EvalError::Observer(_)), "{error}");
@@ -701,7 +697,7 @@ async fn results_are_ordered_by_case_then_index() {
     let mut plan = plan;
     plan.concurrency = Some(8);
     plan.trials = Some(2);
-    let runner = Runner::new(Arc::new(UnorderedTarget), None, None, prices());
+    let runner = Runner::new(Arc::new(UnorderedTarget), None, prices());
     let report = runner.run(&plan, &NoopObserver).await.unwrap();
 
     let order: Vec<(&str, u32)> = report
@@ -735,7 +731,7 @@ async fn a_required_case_missing_from_the_run_fails_the_gate() {
     )]));
     plan.required_case_keys.insert("refund-policy".to_owned());
     plan.required_case_keys.insert("deleted-case".to_owned());
-    let runner = Runner::new(openai_target(&server.uri()), None, None, prices());
+    let runner = Runner::new(openai_target(&server.uri()), None, prices());
     let mut report = runner.run(&plan, &NoopObserver).await.unwrap();
     finish(&mut report, &plan, None, Some(&GateSpec::default()));
 
@@ -758,7 +754,7 @@ async fn a_baseline_produces_a_comparison() {
         "How do I get a refund?",
         vec![icontains("refund")],
     )]));
-    let runner = Runner::new(openai_target(&server.uri()), None, None, prices());
+    let runner = Runner::new(openai_target(&server.uri()), None, prices());
     let mut base = runner.run(&plan, &NoopObserver).await.unwrap();
     finish(&mut base, &plan, None, None);
     let mut head = runner.run(&plan, &NoopObserver).await.unwrap();
@@ -939,4 +935,45 @@ async fn a_script_assertion_without_a_scorer_is_a_trial_error() {
     let error = trial.error.as_deref().unwrap();
     assert!(error.contains("Script scorers run only"), "{error}");
     assert_eq!(report.status, RunStatus::Failed);
+}
+
+#[test]
+fn a_simulated_trial_estimates_max_turns_of_calls() {
+    let suite = SuiteSpec {
+        version: 1,
+        key: "sim".to_owned(),
+        name: "Sim".to_owned(),
+        description: None,
+        extends: Vec::new(),
+        target: Some(serde_json::json!({"kind": "openai", "model": TARGET_MODEL})),
+        judge: None,
+        defaults: SuiteDefaults::default(),
+        triggers: Vec::new(),
+        opt_outs: Default::default(),
+        cases: vec![CaseSpec {
+            key: "chat".to_owned(),
+            description: None,
+            input: None,
+            simulate: Some(hyperion_core::SimulateSpec {
+                persona: "A customer".to_owned(),
+                goal: "Get a refund".to_owned(),
+                max_turns: 4,
+                opening_message: Some("Hi".to_owned()),
+                language: None,
+            }),
+            vars: BTreeMap::new(),
+            expected: None,
+            context: Vec::new(),
+            assert: Vec::new(),
+            tags: Vec::new(),
+            policy: CasePolicy::Default,
+            trials: None,
+            source_trace_id: None,
+        }],
+    };
+    let estimated = estimate(&plan_for(suite), &prices(), Some(TARGET_MODEL));
+    // 4 target calls + 5 simulator calls at the judge rate.
+    let one_call = (800 * 150 + 300 * 600) / 1_000;
+    assert_eq!(estimated.estimated_cost_micro_usd, MicroUsd(one_call * 9));
+    assert_eq!((estimated.cases, estimated.trials), (1, 1));
 }

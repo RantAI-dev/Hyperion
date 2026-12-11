@@ -25,6 +25,7 @@ use crate::resources::common::{self, Validation};
 use crate::state::AppState;
 use crate::views::library::{DatasetDetailView, DatasetItemView, DatasetView};
 use crate::views::suite::CaseView;
+use hyperion_db::repo::suites;
 
 /// The most items one insert may carry.
 const MAX_ITEMS_PER_REQUEST: usize = 1_000;

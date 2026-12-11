@@ -201,7 +201,7 @@ async fn a_simulated_case_until_the_goal_is_met() {
         6,
         vec![icontains("refund")],
     )]));
-    let runner = Runner::new(target.clone(), None, Some(simulator.clone()), prices());
+    let runner = Runner::new(target.clone(), None, prices()).with_simulator(simulator.clone());
     let report = runner.run(&plan, &NoopObserver).await.unwrap();
 
     assert_eq!(report.status, RunStatus::Succeeded);
@@ -233,7 +233,7 @@ async fn a_simulated_case_ends_at_max_turns() {
     let target = Arc::new(ScriptedTarget::new(vec!["Still looking into it."]));
     let simulator = Arc::new(ScriptedSimulator::messages(vec!["And?"]));
     let plan = plan_for(suite(vec![simulated_case("refund-chat", 2, Vec::new())]));
-    let runner = Runner::new(target.clone(), None, Some(simulator.clone()), prices());
+    let runner = Runner::new(target.clone(), None, prices()).with_simulator(simulator.clone());
     let report = runner.run(&plan, &NoopObserver).await.unwrap();
 
     let output = report.trials[0].output.as_ref().unwrap();
@@ -252,7 +252,7 @@ async fn a_simulated_case_can_end_in_giving_up() {
     let target = Arc::new(ScriptedTarget::new(vec!["I cannot help with that."]));
     let simulator = Arc::new(ScriptedSimulator::messages(vec!["<<gave_up>>"]));
     let plan = plan_for(suite(vec![simulated_case("refund-chat", 6, Vec::new())]));
-    let runner = Runner::new(target, None, Some(simulator), prices());
+    let runner = Runner::new(target, None, prices()).with_simulator(simulator);
     let report = runner.run(&plan, &NoopObserver).await.unwrap();
 
     let output = report.trials[0].output.as_ref().unwrap();
@@ -267,11 +267,13 @@ async fn a_failed_simulator_call_is_the_trials_error() {
     let target = Arc::new(ScriptedTarget::new(vec!["Refund within 14 days."]));
     let simulator = Arc::new(ScriptedSimulator::failing());
     let plan = plan_for(suite(vec![simulated_case("refund-chat", 6, Vec::new())]));
-    let runner = Runner::new(target, None, Some(simulator), prices());
+    let runner = Runner::new(target, None, prices()).with_simulator(simulator);
     let report = runner.run(&plan, &NoopObserver).await.unwrap();
 
     let trial = &report.trials[0];
-    assert!(trial.error.is_some());
+    let error = trial.error.as_deref().unwrap();
+    assert!(error.starts_with("The simulated user"), "{error}");
+    assert!(!error.starts_with("The target"), "{error}");
     assert!(!trial.is_passed);
     assert_eq!(report.status, RunStatus::Failed);
     // The transcript read so far is still attached.
@@ -285,7 +287,7 @@ async fn an_empty_simulator_reply_is_retried_once() {
     let target = Arc::new(ScriptedTarget::new(vec!["Refund within 14 days."]));
     let simulator = Arc::new(ScriptedSimulator::messages(vec!["   ", "<<done>>"]));
     let plan = plan_for(suite(vec![simulated_case("refund-chat", 6, Vec::new())]));
-    let runner = Runner::new(target, None, Some(simulator.clone()), prices());
+    let runner = Runner::new(target, None, prices()).with_simulator(simulator.clone());
     let report = runner.run(&plan, &NoopObserver).await.unwrap();
 
     assert!(report.trials[0].error.is_none());
@@ -315,7 +317,7 @@ async fn a_conversation_metric_on_a_simulated_case() {
         6,
         vec![assertion(AssertionKind::KnowledgeRetention)],
     )]));
-    let runner = Runner::new(target, Some(judge.clone()), Some(simulator), prices());
+    let runner = Runner::new(target, Some(judge.clone()), prices()).with_simulator(simulator);
     let report = runner.run(&plan, &NoopObserver).await.unwrap();
 
     let trial = &report.trials[0];
@@ -332,7 +334,7 @@ async fn a_conversation_metric_on_a_simulated_case() {
 async fn a_simulated_case_without_a_judge_is_a_trial_error() {
     let target = Arc::new(ScriptedTarget::new(vec!["Hi."]));
     let plan = plan_for(suite(vec![simulated_case("refund-chat", 6, Vec::new())]));
-    let runner = Runner::new(target, None, None, prices());
+    let runner = Runner::new(target, None, prices());
     let report = runner.run(&plan, &NoopObserver).await.unwrap();
 
     assert!(report.trials[0].error.is_some());
@@ -351,7 +353,7 @@ async fn the_simulator_writes_the_opening_when_none_is_given() {
         simulate.opening_message = None;
     }
     let plan = plan_for(suite(vec![case]));
-    let runner = Runner::new(target, None, Some(simulator), prices());
+    let runner = Runner::new(target, None, prices()).with_simulator(simulator);
     let report = runner.run(&plan, &NoopObserver).await.unwrap();
 
     let output = report.trials[0].output.as_ref().unwrap();
@@ -408,4 +410,185 @@ fn a_simulated_trial_writes_junit_system_out_and_html_conversation() {
     assert!(page.contains("<ol class=\"conversation\">"), "{page}");
     assert!(page.contains("Order ORD-1 rusak."), "{page}");
     assert!(page.contains("ended: goal met"), "{page}");
+}
+
+#[tokio::test]
+async fn a_target_error_mid_loop_keeps_the_transcript_so_far() {
+    let target = Arc::new(FailingSecondCallTarget {
+        calls: std::sync::atomic::AtomicU32::new(0),
+    });
+    let simulator = Arc::new(ScriptedSimulator::messages(vec!["And?"]));
+    let plan = plan_for(suite(vec![simulated_case("refund-chat", 3, Vec::new())]));
+    let runner = Runner::new(target, None, prices()).with_simulator(simulator);
+    let report = runner.run(&plan, &NoopObserver).await.unwrap();
+
+    let trial = &report.trials[0];
+    let error = trial.error.as_deref().unwrap();
+    assert!(error.starts_with("The target"), "{error}");
+    assert!(!trial.is_passed);
+    let output = trial.output.as_ref().unwrap();
+    // Opening, first answer, the user's follow-up — then the target failed.
+    assert_eq!(output.conversation.as_ref().unwrap().len(), 3);
+    assert_eq!(output.conversation_end, None);
+    assert_eq!(output.text, "first answer");
+}
+
+struct FailingSecondCallTarget {
+    calls: std::sync::atomic::AtomicU32,
+}
+
+#[async_trait::async_trait]
+impl Target for FailingSecondCallTarget {
+    async fn call(&self, _req: &TargetRequest) -> Result<TargetOutput, ProviderError> {
+        if self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+            Ok(TargetOutput {
+                text: "first answer".to_owned(),
+                latency_ms: 10,
+                cost_micro_usd: Some(MicroUsd(100)),
+                ..TargetOutput::default()
+            })
+        } else {
+            Err(ProviderError::Timeout)
+        }
+    }
+    fn cache_identity(&self) -> Value {
+        json!({"kind": "failing-second-call"})
+    }
+}
+
+#[tokio::test]
+async fn a_simulator_that_ends_immediately_is_a_trial_error() {
+    for sentinel in ["<<done>>", "<<gave_up>>"] {
+        let target = Arc::new(ScriptedTarget::new(vec!["never reached"]));
+        let simulator = Arc::new(ScriptedSimulator::messages(vec![sentinel]));
+        let mut case = simulated_case("refund-chat", 6, Vec::new());
+        if let Some(simulate) = &mut case.simulate {
+            simulate.opening_message = None;
+        }
+        let plan = plan_for(suite(vec![case]));
+        let runner = Runner::new(target.clone(), None, prices()).with_simulator(simulator);
+        let report = runner.run(&plan, &NoopObserver).await.unwrap();
+
+        let trial = &report.trials[0];
+        assert!(trial.error.is_some(), "{sentinel}");
+        assert!(!trial.is_passed);
+        assert_eq!(target.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+}
+
+#[tokio::test]
+async fn an_empty_simulator_reply_twice_is_a_trial_error() {
+    let target = Arc::new(ScriptedTarget::new(vec!["first answer"]));
+    let simulator = Arc::new(ScriptedSimulator::messages(vec!["   ", " \t "]));
+    let plan = plan_for(suite(vec![simulated_case("refund-chat", 6, Vec::new())]));
+    let runner = Runner::new(target, None, prices()).with_simulator(simulator.clone());
+    let report = runner.run(&plan, &NoopObserver).await.unwrap();
+
+    let trial = &report.trials[0];
+    let error = trial.error.as_deref().unwrap();
+    assert!(error.starts_with("The simulated user"), "{error}");
+    assert_eq!(simulator.calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
+#[test]
+fn an_old_trial_row_reads_back_without_conversation_fields() {
+    // A `trials.output` row written before `conversation` existed.
+    let old: hyperion_core::TargetOutput = serde_json::from_value(json!({
+        "text": "old answer",
+        "toolCalls": [],
+        "retrievedContext": [],
+        "latencyMs": 42,
+        "tokens": {"input": 1, "output": 2},
+        "costMicroUsd": null,
+        "raw": null,
+        "traceId": null
+    }))
+    .unwrap();
+    assert_eq!(old.conversation, None);
+    assert_eq!(old.conversation_end, None);
+    assert!(
+        serde_json::to_value(&old)
+            .unwrap()
+            .get("conversation")
+            .is_none()
+    );
+}
+
+#[test]
+fn a_failing_simulated_trial_still_renders_its_conversation_in_html() {
+    use hyperion_core::{ConversationMessage, Role, TargetOutput, TokenUsage};
+    let mut report = crate::report::fixture::report();
+    report.trials[0].output = Some(TargetOutput {
+        text: "first answer".to_owned(),
+        latency_ms: 10,
+        tokens: TokenUsage::default(),
+        conversation: Some(vec![
+            ConversationMessage {
+                role: Role::User,
+                text: "Order ORD-1 rusak.".to_owned(),
+                tool_calls: Vec::new(),
+            },
+            ConversationMessage {
+                role: Role::Assistant,
+                text: "first answer".to_owned(),
+                tool_calls: Vec::new(),
+            },
+        ]),
+        conversation_end: None,
+        ..TargetOutput::default()
+    });
+    report.trials[0].error =
+        Some("The simulated user did not answer before the timeout.".to_owned());
+    report.trials[0].is_passed = false;
+    report.status = hyperion_core::RunStatus::Failed;
+    let page = crate::report::html::render(std::slice::from_ref(&report));
+    assert!(page.contains("<ol class=\"conversation\">"), "{page}");
+    assert!(page.contains("Order ORD-1 rusak."), "{page}");
+    assert!(page.contains("ended: interrupted"), "{page}");
+}
+
+#[tokio::test]
+async fn a_messages_case_judges_the_input_plus_the_answer() {
+    use hyperion_core::{AssertionKind, CaseInput, CasePolicy, CaseSpec, Message, Role};
+    let judge = Arc::new(ScriptedJudge::new(vec![
+        "{\"reason\": \"all relevant\", \"score\": 5}",
+    ]));
+    let target = Arc::new(ScriptedTarget::new(vec!["refund within 14 days"]));
+    let plan = plan_for(suite(vec![CaseSpec {
+        key: "replay".to_owned(),
+        description: None,
+        input: Some(CaseInput::Messages(vec![
+            Message {
+                role: Role::User,
+                content: "Hi".to_owned(),
+            },
+            Message {
+                role: Role::Assistant,
+                content: "Hello".to_owned(),
+            },
+            Message {
+                role: Role::User,
+                content: "Where is my order?".to_owned(),
+            },
+        ])),
+        simulate: None,
+        vars: BTreeMap::new(),
+        expected: None,
+        context: Vec::new(),
+        assert: vec![assertion(AssertionKind::TurnRelevancy)],
+        tags: Vec::new(),
+        policy: CasePolicy::Default,
+        trials: None,
+        source_trace_id: None,
+    }]));
+    let runner = Runner::new(target, Some(judge.clone()), prices());
+    let _report = runner.run(&plan, &NoopObserver).await.unwrap();
+
+    let seen = judge.seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    let conversation = seen[0].conversation.as_ref().unwrap();
+    // The replayed messages plus the produced answer.
+    assert_eq!(conversation.len(), 4);
+    assert_eq!(conversation[3].role, Role::Assistant);
+    assert_eq!(conversation[3].content, "refund within 14 days");
 }

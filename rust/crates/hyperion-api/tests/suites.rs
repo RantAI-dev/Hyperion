@@ -438,3 +438,121 @@ async fn the_suite_list_filters_by_exact_key() {
 
     app.shutdown().await;
 }
+
+fn simulated_case(key: &str) -> CaseSpec {
+    CaseSpec {
+        key: key.to_owned(),
+        description: None,
+        input: None,
+        simulate: Some(hyperion_core::SimulateSpec {
+            persona: "A customer".to_owned(),
+            goal: "Get a refund".to_owned(),
+            max_turns: 6,
+            opening_message: Some("Hi".to_owned()),
+            language: None,
+        }),
+        vars: Default::default(),
+        expected: None,
+        context: Vec::new(),
+        assert: Vec::new(),
+        tags: Vec::new(),
+        policy: CasePolicy::Default,
+        trials: None,
+        source_trace_id: None,
+    }
+}
+
+#[tokio::test]
+async fn a_case_saving_a_broken_simulated_shape_is_refused() {
+    let app = TestApp::new().await;
+    let (cookie, signup) = app.signup("owner@example.com", "Acme").await;
+    let org_id = common::id_of(&signup, "/org/id");
+    let project_id = app.create_project(&cookie, &org_id, "Support").await;
+    let target_id = app.create_target(&cookie, &project_id, "support-bot").await;
+    let suite_id = app
+        .create_suite(
+            &cookie,
+            &project_id,
+            "support-bot",
+            "agent",
+            Some(&target_id),
+            &[],
+            None,
+        )
+        .await;
+    let path = format!("/v1/projects/{project_id}/suites/{suite_id}/cases");
+
+    let mut specked = simulated_case("refund-chat");
+    specked.simulate = None;
+    let neither = app
+        .post(
+            &path,
+            serde_json::json!({"spec": specked}),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(neither.status, StatusCode::BAD_REQUEST, "{}", neither.body);
+    neither.assert_invalid_fields(&["/spec"]);
+
+    let mut both = simulated_case("refund-chat");
+    both.input = Some(CaseInput::Text("hi".to_owned()));
+    let both = app
+        .post(
+            &path,
+            serde_json::json!({"spec": both}),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(both.status, StatusCode::BAD_REQUEST, "{}", both.body);
+    both.assert_invalid_fields(&["/spec"]);
+
+    let mut huge_turns = simulated_case("refund-chat");
+    huge_turns.simulate.as_mut().unwrap().max_turns = u32::MAX;
+    let huge = app
+        .post(
+            &path,
+            serde_json::json!({"spec": huge_turns}),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(huge.status, StatusCode::BAD_REQUEST, "{}", huge.body);
+    huge.assert_invalid_fields(&["/spec/simulate/maxTurns"]);
+
+    let mut conv = simulated_case("refund-chat");
+    conv.simulate = None;
+    conv.input = Some(CaseInput::Text("hi".to_owned()));
+    conv.assert = vec![hyperion_core::Assertion {
+        kind: hyperion_core::AssertionKind::KnowledgeRetention,
+        metric: None,
+        threshold: None,
+        negate: false,
+        weight: None,
+    }];
+    let single_turn = app
+        .post(
+            &path,
+            serde_json::json!({"spec": conv}),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(
+        single_turn.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        single_turn.body
+    );
+    single_turn.assert_invalid_fields(&["/spec/assert/0"]);
+
+    // A simulated case saves and reads back.
+    let saved = app
+        .post(
+            &path,
+            serde_json::json!({"spec": simulated_case("refund-chat")}),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(saved.status, StatusCode::CREATED, "{}", saved.body);
+    assert!(saved.body.contains("persona"), "{}", saved.body);
+
+    app.shutdown().await;
+}

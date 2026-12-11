@@ -1794,7 +1794,8 @@
         "language": {
           "type": "string",
           "pattern": "^[A-Za-z]{1,3}(-[A-Za-z0-9]{1,8})*$",
-          "description": "BCP 47 tag, e.g. id or en."
+          "description": "BCP 47 tag, e.g. id or en.",
+          "maxLength": 32
         }
       }
     }

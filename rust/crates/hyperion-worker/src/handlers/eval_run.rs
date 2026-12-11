@@ -343,7 +343,7 @@ pub(super) async fn execute(
             worker.config.egress.clone(),
             Arc::clone(&prices),
         ) {
-            Ok(pair) => (Some(pair.0), Some(pair.1)),
+            Ok(pair) => pair,
             Err(error) => {
                 let mut tx = worker.db.tenant(org_id).await.map_err(JobError::from)?;
                 fail_run(&mut tx, org_id, run.id, "internal").await?;
@@ -412,9 +412,14 @@ pub(super) async fn execute(
         Arc::clone(&cancelled),
     );
     let watcher = observer.watch_cancellation();
-    let runner = Runner::new(target, judge, Arc::clone(&prices))
-        .with_code_scorers(vec![code_scorer])
-        .with_simulator(simulator);
+    let runner = match simulator {
+        Some(simulator) => Runner::new(target, judge, Arc::clone(&prices))
+            .with_code_scorers(vec![code_scorer])
+            .with_simulator(simulator),
+        None => {
+            Runner::new(target, judge, Arc::clone(&prices)).with_code_scorers(vec![code_scorer])
+        }
+    };
     let result = runner.run(&plan, &observer).await;
     watcher.abort();
     let mut report = match result {

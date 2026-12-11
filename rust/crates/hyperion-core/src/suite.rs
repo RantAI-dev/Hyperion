@@ -444,8 +444,10 @@ impl CaseSpec {
         {
             errors.push((at("/input"), "must not be an empty message list".to_owned()));
         }
-        if let Err(error) = validate_conversation_metric(self, defaults, &at) {
-            errors.push((error.field, error.message));
+        if let Err(SuiteError::Invalid { field, message }) =
+            validate_conversation_metric(self, defaults, &at)
+        {
+            errors.push((field, message));
         }
         errors
     }
@@ -636,9 +638,11 @@ cases:
     }
 
     #[test]
-    fn conversation_metric_on_one_assistant_turn_is_a_validation_error() {
-        let yaml = "version: 1\nkey: k\nname: N\ncases:\n  - key: c\n    input:\n      - {role: user, content: hi}\n      - {role: assistant, content: hello}\n    assert:\n      - type: turn_relevancy\n";
-        assert!(SuiteSpec::from_yaml(yaml).is_err());
+    fn conversation_metric_on_one_assistant_turn_plus_answer_is_valid() {
+        // The target's answer belongs to the conversation, so one assistant input message plus
+        // that answer is a two-turn conversation.
+        let yaml = "version: 1\nkey: k\nname: N\ncases:\n  - key: c\n    input:\n      - {role: user, content: hi}\n      - {role: assistant, content: hello}\n      - {role: user, content: more}\n    assert:\n      - type: turn_relevancy\n";
+        assert!(SuiteSpec::from_yaml(yaml).is_ok());
     }
 
     #[test]

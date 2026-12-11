@@ -40,11 +40,6 @@ pub fn build_with_client(
     Ok(Arc::new(LlmJudge::new(model)))
 }
 
-type JudgeAndSimulator = (
-    Arc<dyn hyperion_providers::Judge>,
-    Arc<dyn hyperion_providers::Simulator>,
-);
-
 /// The judge and the simulated user, both the project's default judge model.
 pub fn build_pair_with_client(
     row: &Judge,
@@ -52,11 +47,12 @@ pub fn build_pair_with_client(
     client: reqwest::Client,
     policy: EgressPolicy,
     prices: Arc<PriceTable>,
-) -> Result<JudgeAndSimulator, JobError> {
+) -> Result<hyperion_eval::JudgeAndSimulator, JobError> {
     let model = model_of(row, secrets, client, policy, prices)?;
     let simulator: Arc<dyn hyperion_providers::Simulator> =
         Arc::new(LlmSimulator::new(model.clone()));
-    Ok((Arc::new(LlmJudge::new(model)), simulator))
+    let judge: Arc<dyn hyperion_providers::Judge> = Arc::new(LlmJudge::new(model));
+    Ok((Some(judge), Some(simulator)))
 }
 
 fn model_of(
