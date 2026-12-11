@@ -273,6 +273,8 @@ pub struct TraceFilters<'a> {
     /// Keeps traces with at least one span that used this prompt; the version narrows it further.
     pub prompt_key: Option<&'a str>,
     pub prompt_version: Option<i32>,
+    /// The external user id the app sent, exactly.
+    pub external_user_id: Option<&'a str>,
 }
 
 /// One page of the project's traces, newest start first. The cursor carries `started_at`, because
@@ -308,6 +310,7 @@ pub async fn list(
                  where s.org_id = t.org_id and s.project_id = t.project_id
                    and s.trace_id = t.trace_id and s.prompt_key = $13
                    and ($14::integer is null or s.prompt_version = $14)))
+           and ($15::text is null or t.external_user_id = $15)
          order by t.started_at desc, t.id desc
          limit $12",
     )
@@ -325,6 +328,7 @@ pub async fn list(
     .bind(request.fetch_limit())
     .bind(filters.prompt_key)
     .bind(filters.prompt_version)
+    .bind(filters.external_user_id)
     .fetch_all(&mut *conn)
     .await?;
     Ok(build(rows, request, |trace| Cursor {

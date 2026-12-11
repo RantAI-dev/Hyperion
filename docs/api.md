@@ -199,7 +199,7 @@ prove `email_verified: true`. The callback sets the same session cookie as passw
   `[REDACTED:<kind>]`. Empty or missing `kinds` stores the text unchanged. A span's `hyperion.prompt.key`
   (string) and `hyperion.prompt.version` (integer, or a string holding one) are stored on that span; a version that
   is not a positive integer is ignored, not an ingest error.
-- `GET /v1/projects/{p}/traces` (`sessionId`, `targetKey`, `status`, `q`, `from`, `to`, `hasFeedback`,
+- `GET /v1/projects/{p}/traces` (`sessionId`, `externalUserId`, `targetKey`, `status`, `q`, `from`, `to`, `hasFeedback`,
   `promptKey`, `promptVersion`) paged. `promptKey` keeps the traces with at least one span that used that prompt;
   `promptVersion` narrows that to one version and needs `promptKey` (`400 invalid_request` at `promptVersion`).
 - `GET …/traces/{traceId}` → Trace with `spans: Span[]` (flat, with `parentSpanId`), `scores`, `feedback`

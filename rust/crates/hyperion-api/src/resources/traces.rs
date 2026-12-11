@@ -78,6 +78,9 @@ struct TraceFilter {
     /// Narrows that to one version; it needs `promptKey`.
     #[serde(default)]
     prompt_version: Option<i32>,
+    /// The traces of one end user, by the id the app sent.
+    #[serde(default)]
+    external_user_id: Option<String>,
 }
 
 /// `assert` is one assertion or an array, so the case editor can send either shape.
@@ -162,6 +165,7 @@ async fn list_traces(
             has_feedback: filter.has_feedback.unwrap_or(false),
             prompt_key: filter.prompt_key.as_deref(),
             prompt_version: filter.prompt_version,
+            external_user_id: filter.external_user_id.as_deref(),
         },
         &request,
     )

@@ -520,3 +520,34 @@ async fn an_embed_token_pinned_to_a_target_sees_only_that_targets_users() {
     assert_eq!(hidden.status, StatusCode::NOT_FOUND);
     app.shutdown().await;
 }
+
+#[tokio::test]
+async fn the_trace_list_filters_by_one_users_id() {
+    // The user page links to "this user's traces"; the list must hold exactly theirs.
+    let (app, cookie, _org_id, project_id) = setup().await;
+    let listed = app
+        .get(
+            &format!("/v1/projects/{project_id}/traces?externalUserId=user-a"),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(listed.status, StatusCode::OK, "{}", listed.body);
+    let body = listed.json();
+    let mut ids: Vec<&str> = body["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["traceId"].as_str().unwrap())
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(ids, ["a1", "a2"]);
+
+    let nobody = app
+        .get(
+            &format!("/v1/projects/{project_id}/traces?externalUserId=user-z"),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(nobody.json()["data"].as_array().unwrap().len(), 0);
+    app.shutdown().await;
+}
