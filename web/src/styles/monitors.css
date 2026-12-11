@@ -1,0 +1,12 @@
+/* Alert channels: the name over its kind and masked destination; a failure over its reason. */
+
+.channel-name,
+.channel-delivery {
+  display: grid;
+  gap: 2px;
+  justify-items: start;
+}
+
+.channel-name .faint {
+  font-size: var(--text-sm);
+}

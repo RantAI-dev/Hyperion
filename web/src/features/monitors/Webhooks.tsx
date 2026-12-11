@@ -8,15 +8,7 @@ import { useToast } from "../../components/Toast";
 import { ApiError, api } from "../../lib/api";
 import { ago } from "../../lib/format";
 import type { Webhook } from "../../lib/types";
-
-const EVENTS: [string, string][] = [
-  ["run.completed", "A run finished"],
-  ["run.regressed", "A run regressed against the previous version"],
-  ["slo.breached", "An objective was missed"],
-  ["slo.recovered", "An objective recovered"],
-  ["redteam.finding_found", "A red-team scan found something"],
-  ["feedback.received", "A user gave feedback"],
-];
+import { EVENTS } from "./events";
 
 export function Webhooks({ projectId }: { projectId: string }) {
   const client = useQueryClient();

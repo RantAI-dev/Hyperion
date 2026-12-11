@@ -11,7 +11,9 @@ import { useToast } from "../../components/Toast";
 import { api } from "../../lib/api";
 import { ago, span, when } from "../../lib/format";
 import { usePaged, useProjectId } from "../../lib/hooks";
+import { useMe, useProject } from "../../lib/session";
 import type { Alert, Slo } from "../../lib/types";
+import { AlertChannels } from "./AlertChannels";
 import { indicatorOf, indicatorValue } from "./indicators";
 import { Scoring } from "./Scoring";
 import { SloDialog } from "./SloDialog";
@@ -21,6 +23,7 @@ const TABS = [
   ["slos", "Objectives"],
   ["scoring", "Scoring"],
   ["alerts", "Alerts"],
+  ["channels", "Slack and PagerDuty"],
   ["webhooks", "Webhooks"],
 ] as const;
 type Tab = (typeof TABS)[number][0];
@@ -38,12 +41,13 @@ export function MonitorsPage() {
     <>
       <PageHead
         title="Monitors"
-        description="Objectives and scoring on production traffic. When an objective is missed for its window, an alert fires and every webhook subscribed to it is called."
+        description="Objectives and scoring on production traffic. When an objective is missed for its window, an alert fires and goes to every Slack channel, PagerDuty service and webhook subscribed to it."
       />
       <Tabs label="Monitors" tabs={TABS} value={tab} onChange={setTab} />
       {tab === "slos" ? <Slos projectId={projectId} /> : null}
       {tab === "scoring" ? <Scoring projectId={projectId} /> : null}
       {tab === "alerts" ? <Alerts projectId={projectId} /> : null}
+      {tab === "channels" ? <Channels projectId={projectId} /> : null}
       {tab === "webhooks" ? <Webhooks projectId={projectId} /> : null}
     </>
   );
@@ -220,4 +224,15 @@ function Alerts({ projectId }: { projectId: string }) {
       />
     </div>
   );
+}
+
+/** Channels need the caller's role: members read them, owners and admins change them. */
+function Channels({ projectId }: { projectId: string }) {
+  const me = useMe();
+  const project = useProject(projectId);
+  if (me.isPending || project.isPending) return <SkeletonRows rows={3} />;
+  if (project.isError)
+    return <ErrorCallout error={project.error} retry={() => project.refetch()} />;
+  const role = me.data?.orgs.find((o) => o.org.id === project.data.orgId)?.role;
+  return <AlertChannels projectId={projectId} canManage={role === "owner" || role === "admin"} />;
 }
