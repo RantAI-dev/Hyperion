@@ -92,6 +92,10 @@ pub struct MemberView {
     pub email: String,
     pub name: String,
     pub role: String,
+    /// SCIM suspended this membership; it no longer grants access.
+    pub is_suspended: bool,
+    /// The role comes from the identity provider's mapped groups, so an admin cannot set it.
+    pub is_role_from_groups: bool,
     #[serde(serialize_with = "hyperion_db::time::serialize")]
     pub created_at: DateTime<Utc>,
 }
@@ -103,6 +107,8 @@ impl From<Member> for MemberView {
             email: member.email,
             name: member.name,
             role: member.role,
+            is_suspended: member.is_suspended,
+            is_role_from_groups: member.is_role_from_groups,
             created_at: member.created_at,
         }
     }

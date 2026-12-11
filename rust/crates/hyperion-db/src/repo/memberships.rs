@@ -120,6 +120,28 @@ pub async fn access_of(
     Ok(access)
 }
 
+/// The same membership row locked for the rest of the transaction, so role and suspension writes
+/// serialize with each other.
+///
+/// # Errors
+/// A driver error.
+pub async fn lock_access(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    user_id: Uuid,
+) -> Result<Option<MembershipAccess>, DbError> {
+    let access = sqlx::query_as::<_, (String, bool)>(
+        "select role, is_suspended from memberships
+         where org_id = $1 and user_id = $2 for update",
+    )
+    .bind(org_id)
+    .bind(user_id)
+    .fetch_optional(&mut *conn)
+    .await?
+    .map(|(role, is_suspended)| MembershipAccess { role, is_suspended });
+    Ok(access)
+}
+
 /// Suspends or restores a membership. The row is kept so reactivation restores the same role.
 ///
 /// # Errors
@@ -149,7 +171,14 @@ pub async fn set_suspended(
 /// A driver error.
 pub async fn list(conn: &mut PgConnection, org_id: Uuid) -> Result<Vec<Member>, DbError> {
     let members = sqlx::query_as::<_, Member>(
-        "select m.id, m.user_id, m.role, u.email, u.name, m.created_at
+        "select m.id, m.user_id, m.role, u.email, u.name, m.is_suspended,
+                exists (
+                  select 1
+                  from scim_group_members gm
+                  join scim_groups g on g.org_id = gm.org_id and g.id = gm.group_id
+                  where gm.org_id = m.org_id and gm.user_id = m.user_id and g.role is not null
+                ) as is_role_from_groups,
+                m.created_at
          from memberships m join users u on u.id = m.user_id
          where m.org_id = $1
          order by m.created_at, m.id",
@@ -158,6 +187,26 @@ pub async fn list(conn: &mut PgConnection, org_id: Uuid) -> Result<Vec<Member>, 
     .fetch_all(&mut *conn)
     .await?;
     Ok(members)
+}
+
+/// The membership row locked for a role change, so two admins cannot overwrite each other.
+///
+/// # Errors
+/// `DbError::NotFound` when the person is not a member.
+pub async fn lock(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    user_id: Uuid,
+) -> Result<Membership, DbError> {
+    let membership = sqlx::query_as::<_, Membership>(
+        "select * from memberships where org_id = $1 and user_id = $2 for update",
+    )
+    .bind(org_id)
+    .bind(user_id)
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or(DbError::NotFound)?;
+    Ok(membership)
 }
 
 /// Changes a member's role.

@@ -68,9 +68,9 @@ prove `email_verified: true`. The callback sets the same session cookie as passw
 
 - `GET /v1/orgs` (orgs of the caller) · `POST /v1/orgs` `{name, slug?}` → `201 Org` (caller becomes owner)
 - `GET /v1/orgs/{orgId}` · `PATCH /v1/orgs/{orgId}` `{name}`
-- `GET /v1/orgs/{orgId}/members` → `{data: [{userId, email, name, role, createdAt}]}` ·
+- `GET /v1/orgs/{orgId}/members` → `{data: [{userId, email, name, role, isSuspended, isRoleFromGroups, createdAt}]}` ·
   `POST /v1/orgs/{orgId}/members` `{email, role}` (user must exist; else `404`) ·
-  `PATCH /v1/orgs/{orgId}/members/{userId}` `{role}` · `DELETE …/members/{userId}` (`409 conflict` for the last owner)
+  `PATCH /v1/orgs/{orgId}/members/{userId}` `{role}` (`409 conflict` while SCIM-mapped groups decide it) · `DELETE …/members/{userId}` (`409 conflict` for the last owner)
 - `GET /v1/orgs/{orgId}/projects` · `POST /v1/orgs/{orgId}/projects` `{name, slug?}` → `201 Project`
 - `GET /v1/projects/{projectId}` · `PATCH /v1/projects/{projectId}` `{name?, settings?}`
 - `GET /v1/orgs/{orgId}/audit-events` → paged AuditEvent
@@ -94,8 +94,8 @@ type, list shape and error body; the admin routes below follow the normal `{data
 [`docs/scim.md`](scim.md).
 
 - `POST /v1/orgs/{orgId}/scim/tokens` `{name}` → `201 {scimToken, token}` (the token is shown once) ·
-  `GET /v1/orgs/{orgId}/scim/tokens` → `{data: [ScimToken]}` · `DELETE …/scim/tokens/{id}` → `204`
-- `GET /v1/orgs/{orgId}/scim/groups` → `{data: [ScimGroupMapping]}` ·
+  `GET /v1/orgs/{orgId}/scim/tokens?limit&cursor` → `{data: [ScimToken], nextCursor}` · `DELETE …/scim/tokens/{id}` → `204`
+- `GET /v1/orgs/{orgId}/scim/groups?limit&cursor` → `{data: [ScimGroupMapping], nextCursor}` ·
   `PUT /v1/orgs/{orgId}/scim/groups/{id}` `{role: "admin"|"member"|"viewer"|null}` → `ScimGroupMapping`.
   Owners and admins only; `role: null` removes the mapping, so the SSO default role applies.
 - `ScimToken`: `{id, orgId, name, prefix, lastUsedAt, revokedAt, createdAt, updatedAt}`.

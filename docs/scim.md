@@ -26,7 +26,8 @@ source server.
    type to HTTP header / bearer token with that secret. The discovery documents are
    `/scim/v2/ServiceProviderConfig`, `/scim/v2/ResourceTypes` and `/scim/v2/Schemas`.
 3. Optionally map groups to roles through the admin API (below). Entra and Okta push groups only if
-   you enable group provisioning.
+   you enable group provisioning. Token and group lists are paginated like every other admin list
+   (`limit`, `cursor`, `nextCursor`).
 
 ## Protocol surface
 
@@ -51,20 +52,24 @@ Not implemented, and advertised as such in `ServiceProviderConfig`: bulk operati
 
 Only `eq`, on the attributes the two vendors use:
 
-- Users: `userName` (case-insensitive email match), `externalId`, `id`, `active`.
+- Users: `userName`, `displayName` (both case-insensitive), `externalId`, `id`, `active`.
 - Groups: `displayName` (case-insensitive), `externalId`, `id`.
 
 Anything else is `400` with `scimType: "invalidFilter"`.
 
 ## Mapping
 
-- `userName` is the person's email. It is matched to an existing Hyperion user case-insensitively;
-  SCIM never creates a second account for an email that already exists anywhere on the instance.
-  That user gets a membership in the token's org.
-- The SCIM `id` and `externalId` are stored per org in `scim_users`, so the same person can be
-  provisioned by two organisations with two external ids.
-- A SCIM group is stored per org in `scim_groups`, with its `displayName` unique per org and its
-  members in `scim_group_members`.
+- `userName` is the person's email. On first provision it is matched to an existing Hyperion user
+  case-insensitively; SCIM never creates a second account for an email that already exists anywhere
+  on the instance. That user gets a membership in the token's org.
+- The SCIM `id`, `userName`, `displayName`, `externalId` and the `name` parts are stored per org in
+  `scim_users`. A SCIM write never changes the global `users` row after it is created, so one org's
+  provider cannot rename or re-address an account that belongs to another; adopting an existing
+  account changes nothing on it. A `userName` that belongs to a different existing account answers
+  `409 uniqueness`.
+- `externalId` is unique per org for users and groups. A SCIM group is stored per org in
+  `scim_groups`; SCIM does not require its `displayName` to be unique, and neither does Hyperion.
+  Members live in `scim_group_members`.
 
 ### Groups to roles
 
@@ -79,9 +84,16 @@ curl -sS -X PUT "$HYPERION/v1/orgs/$ORG_ID/scim/groups/$GROUP_ID" \
 `role` is `admin`, `member`, `viewer` or `null`. A person's role is recomputed in the same
 transaction on every membership or mapping change:
 
-1. The highest role among their mapped groups (`admin` > `member` > `viewer`), else
-2. the SSO connection's `defaultRole`, else
-3. `member`.
+- While the person is in at least one mapped group, the highest such role wins (`admin` >
+  `member` > `viewer`).
+- Once they are in no mapped group, their current role stays. The SSO connection's `defaultRole`
+  applies when SCIM first provisions them, not when their last group goes, so an admin promotion is
+  not undone by a later profile change.
+
+While a mapped group decides the role, `PATCH /v1/orgs/{orgId}/members/{userId}` answers `409
+conflict` and says the role comes from the identity provider's groups. Change the group mapping
+instead. `GET …/members` carries `isSuspended` and `isRoleFromGroups` so the admin screen can say
+the same.
 
 An owner is never changed by a group mapping, deactivation or delete. A `PATCH` that tries to
 deactivate an owner, and a `DELETE` of one, answer `409` with `scimType: "mutability"`.
@@ -114,9 +126,10 @@ IdPs branch on RFC 7644 §3.12, so `/scim/v2` errors use that body and not the
 ```
 
 This is a deliberate protocol exception, written at the one function that builds it
-(`resources/scim/error.rs`). The response still carries `x-request-id`, and the underlying
-`code` from `.agents/error-codes.tsv` is logged. The `/v1/orgs/{orgId}/scim/…` admin routes keep the
-normal `{error:{code,message,requestId}}` body.
+(`resources/scim/error.rs`). Unknown paths and wrong methods under `/scim/v2` use the same body
+(`404` and `405`). The response still carries `x-request-id`, and the underlying `code` from
+`.agents/error-codes.tsv` is logged. The `/v1/orgs/{orgId}/scim/…` admin routes keep the normal
+`{error:{code,message,requestId}}` body.
 
 ## Audit
 

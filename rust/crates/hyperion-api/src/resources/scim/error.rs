@@ -29,6 +29,7 @@ pub struct ScimError {
 #[derive(Serialize)]
 struct ErrorBody<'a> {
     schemas: [&'a str; 1],
+    // RFC 7644 §3.12 makes status a JSON string, not a number; clients parse it as text.
     status: String,
     #[serde(rename = "scimType", skip_serializing_if = "Option::is_none")]
     scim_type: Option<&'a str>,
@@ -76,6 +77,17 @@ impl ScimError {
     #[must_use]
     pub fn not_found() -> Self {
         Self::new(ErrorCode::NotFound).detail("The resource does not exist.")
+    }
+
+    #[must_use]
+    pub fn unknown_path() -> Self {
+        Self::new(ErrorCode::NotFound).detail("No SCIM resource exists at this path.")
+    }
+
+    #[must_use]
+    pub fn method_not_allowed() -> Self {
+        Self::new(ErrorCode::MethodNotAllowed)
+            .detail("This method is not served on this SCIM resource.")
     }
 
     #[must_use]

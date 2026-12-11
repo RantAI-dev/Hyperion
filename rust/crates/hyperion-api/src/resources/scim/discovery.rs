@@ -10,17 +10,23 @@ use crate::state::AppState;
 
 use super::{
     GROUP_SCHEMA, LIST_SCHEMA, RESOURCE_TYPE_SCHEMA, SCHEMA_SCHEMA, SERVICE_PROVIDER_CONFIG_SCHEMA,
-    ScimAccess, ScimJson, USER_SCHEMA, resource_location,
+    ScimAccess, ScimJson, USER_SCHEMA, method_not_allowed, resource_location,
 };
 
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route(
             "/scim/v2/ServiceProviderConfig",
-            get(service_provider_config),
+            get(service_provider_config).fallback(method_not_allowed),
         )
-        .route("/scim/v2/ResourceTypes", get(resource_types))
-        .route("/scim/v2/Schemas", get(schemas))
+        .route(
+            "/scim/v2/ResourceTypes",
+            get(resource_types).fallback(method_not_allowed),
+        )
+        .route(
+            "/scim/v2/Schemas",
+            get(schemas).fallback(method_not_allowed),
+        )
 }
 
 async fn service_provider_config(_access: ScimAccess) -> ScimJson<Value> {

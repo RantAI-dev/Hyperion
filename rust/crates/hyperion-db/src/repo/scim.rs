@@ -8,6 +8,7 @@ use crate::models::scim::{
     ScimGroup, ScimGroupMemberRecord, ScimGroupSummary, ScimToken, ScimTokenLookup, ScimUser,
     ScimUserRecord,
 };
+use crate::page::{Cursor, Page, PageRequest, build};
 
 /// What a new SCIM token needs; the caller hashes and prefixes the secret.
 pub struct NewScimToken<'a> {
@@ -41,20 +42,35 @@ pub async fn create_token(
     Ok(token)
 }
 
-/// The tenant's tokens, oldest first. The hash is never selected.
+/// One page of the tenant's tokens, newest first. The hash is never selected.
 ///
 /// # Errors
 /// A driver error.
-pub async fn list_tokens(conn: &mut PgConnection, org_id: Uuid) -> Result<Vec<ScimToken>, DbError> {
-    let tokens = sqlx::query_as::<_, ScimToken>(
+pub async fn list_tokens(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    request: &PageRequest,
+) -> Result<Page<ScimToken>, DbError> {
+    let (after_at, after_id) = request.after();
+    let rows = sqlx::query_as::<_, ScimToken>(
         "select id, org_id, name, prefix, '' as token_hash, last_used_at, revoked_at,
                 created_at, updated_at
-         from scim_tokens where org_id = $1 order by created_at, id",
+         from scim_tokens
+         where org_id = $1
+           and ($2::timestamptz is null or (created_at, id) < ($2, $3::uuid))
+         order by created_at desc, id desc
+         limit $4",
     )
     .bind(org_id)
+    .bind(after_at)
+    .bind(after_id)
+    .bind(request.fetch_limit())
     .fetch_all(&mut *conn)
     .await?;
-    Ok(tokens)
+    Ok(build(rows, request, |token| Cursor {
+        created_at: token.created_at,
+        id: token.id,
+    }))
 }
 
 /// One token of the tenant.
@@ -132,12 +148,13 @@ pub async fn touch_token(conn: &mut PgConnection, id: Uuid) -> Result<(), DbErro
 #[derive(Debug, Default, Clone)]
 pub struct ScimUserFilter {
     pub user_name: Option<String>,
+    pub display_name: Option<String>,
     pub external_id: Option<String>,
     pub id: Option<String>,
     pub active: Option<bool>,
 }
 
-/// One SCIM user of the tenant, joined with the person and membership.
+/// One SCIM user of the tenant, joined with the membership that decides its access.
 ///
 /// # Errors
 /// A driver error.
@@ -147,11 +164,10 @@ pub async fn get_user(
     id: Uuid,
 ) -> Result<Option<ScimUserRecord>, DbError> {
     let user = sqlx::query_as::<_, ScimUserRecord>(
-        "select s.id, s.org_id, s.user_id, s.external_id, s.given_name, s.family_name,
-                u.email as user_name, u.name as display_name, m.is_suspended,
+        "select s.id, s.org_id, s.user_id, s.user_name, s.display_name,
+                s.external_id, s.given_name, s.family_name, m.is_suspended,
                 s.created_at, s.updated_at
          from scim_users s
-         join users u on u.id = s.user_id
          join memberships m on m.org_id = s.org_id and m.user_id = s.user_id
          where s.org_id = $1 and s.id = $2",
     )
@@ -162,26 +178,51 @@ pub async fn get_user(
     Ok(user)
 }
 
-/// The SCIM user for an email in this org, matched case-insensitively.
+/// The same row, locked for the rest of the transaction. Every `PUT`, `PATCH` and `DELETE` takes
+/// this lock before reading, so two concurrent writes cannot rewrite each other.
 ///
 /// # Errors
 /// A driver error.
-pub async fn find_user_by_email(
+pub async fn lock_user(
     conn: &mut PgConnection,
     org_id: Uuid,
-    email: &str,
+    id: Uuid,
 ) -> Result<Option<ScimUserRecord>, DbError> {
     let user = sqlx::query_as::<_, ScimUserRecord>(
-        "select s.id, s.org_id, s.user_id, s.external_id, s.given_name, s.family_name,
-                u.email as user_name, u.name as display_name, m.is_suspended,
+        "select s.id, s.org_id, s.user_id, s.user_name, s.display_name,
+                s.external_id, s.given_name, s.family_name, m.is_suspended,
                 s.created_at, s.updated_at
          from scim_users s
-         join users u on u.id = s.user_id
          join memberships m on m.org_id = s.org_id and m.user_id = s.user_id
-         where s.org_id = $1 and lower(u.email) = lower($2)",
+         where s.org_id = $1 and s.id = $2
+         for update of s",
     )
     .bind(org_id)
-    .bind(email)
+    .bind(id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(user)
+}
+
+/// The SCIM user for a userName in this org, matched case-insensitively.
+///
+/// # Errors
+/// A driver error.
+pub async fn find_user_by_name(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    user_name: &str,
+) -> Result<Option<ScimUserRecord>, DbError> {
+    let user = sqlx::query_as::<_, ScimUserRecord>(
+        "select s.id, s.org_id, s.user_id, s.user_name, s.display_name,
+                s.external_id, s.given_name, s.family_name, m.is_suspended,
+                s.created_at, s.updated_at
+         from scim_users s
+         join memberships m on m.org_id = s.org_id and m.user_id = s.user_id
+         where s.org_id = $1 and lower(s.user_name) = lower($2)",
+    )
+    .bind(org_id)
+    .bind(user_name)
     .fetch_optional(&mut *conn)
     .await?;
     Ok(user)
@@ -199,22 +240,23 @@ pub async fn list_users(
     limit: i64,
 ) -> Result<(Vec<ScimUserRecord>, i64), DbError> {
     let rows = sqlx::query_as::<_, ScimUserRecord>(
-        "select s.id, s.org_id, s.user_id, s.external_id, s.given_name, s.family_name,
-                u.email as user_name, u.name as display_name, m.is_suspended,
+        "select s.id, s.org_id, s.user_id, s.user_name, s.display_name,
+                s.external_id, s.given_name, s.family_name, m.is_suspended,
                 s.created_at, s.updated_at
          from scim_users s
-         join users u on u.id = s.user_id
          join memberships m on m.org_id = s.org_id and m.user_id = s.user_id
          where s.org_id = $1
-           and ($2::text is null or lower(u.email) = lower($2::text))
-           and ($3::text is null or s.external_id = $3::text)
-           and ($4::text is null or s.id::text = $4::text)
-           and ($5::boolean is null or (not m.is_suspended) = $5::boolean)
+           and ($2::text is null or lower(s.user_name) = lower($2::text))
+           and ($3::text is null or lower(s.display_name) = lower($3::text))
+           and ($4::text is null or s.external_id = $4::text)
+           and ($5::text is null or s.id::text = $5::text)
+           and ($6::boolean is null or (not m.is_suspended) = $6::boolean)
          order by s.created_at, s.id
-         limit $6 offset $7",
+         limit $7 offset $8",
     )
     .bind(org_id)
     .bind(filter.user_name.as_deref())
+    .bind(filter.display_name.as_deref())
     .bind(filter.external_id.as_deref())
     .bind(filter.id.as_deref())
     .bind(filter.active)
@@ -225,16 +267,17 @@ pub async fn list_users(
     let total = sqlx::query_scalar::<_, i64>(
         "select count(*)
          from scim_users s
-         join users u on u.id = s.user_id
          join memberships m on m.org_id = s.org_id and m.user_id = s.user_id
          where s.org_id = $1
-           and ($2::text is null or lower(u.email) = lower($2::text))
-           and ($3::text is null or s.external_id = $3::text)
-           and ($4::text is null or s.id::text = $4::text)
-           and ($5::boolean is null or (not m.is_suspended) = $5::boolean)",
+           and ($2::text is null or lower(s.user_name) = lower($2::text))
+           and ($3::text is null or lower(s.display_name) = lower($3::text))
+           and ($4::text is null or s.external_id = $4::text)
+           and ($5::text is null or s.id::text = $5::text)
+           and ($6::boolean is null or (not m.is_suspended) = $6::boolean)",
     )
     .bind(org_id)
     .bind(filter.user_name.as_deref())
+    .bind(filter.display_name.as_deref())
     .bind(filter.external_id.as_deref())
     .bind(filter.id.as_deref())
     .bind(filter.active)
@@ -243,55 +286,67 @@ pub async fn list_users(
     Ok((rows, total))
 }
 
-/// Stores the SCIM resource for an existing Hyperion user.
+/// The per-org SCIM attributes one write carries. They never reach the global `users` row.
+pub struct ScimUserAttributes<'a> {
+    pub user_name: &'a str,
+    pub display_name: &'a str,
+    pub external_id: Option<&'a str>,
+    pub given_name: Option<&'a str>,
+    pub family_name: Option<&'a str>,
+}
+
+/// Stores the SCIM resource for an existing Hyperion user. The caller has already created the
+/// global account when it was new; this row is the only place a later SCIM write touches.
 ///
 /// # Errors
-/// `DbError::Conflict` when the user is already mapped in this org.
+/// `DbError::Conflict` when the user is already mapped in this org or the external id is taken.
 pub async fn create_user(
     conn: &mut PgConnection,
     org_id: Uuid,
     user_id: Uuid,
-    external_id: Option<&str>,
-    given_name: Option<&str>,
-    family_name: Option<&str>,
+    attributes: &ScimUserAttributes<'_>,
 ) -> Result<ScimUser, DbError> {
     let user = sqlx::query_as::<_, ScimUser>(
-        "insert into scim_users (id, org_id, user_id, external_id, given_name, family_name)
-         values ($1, $2, $3, $4, $5, $6) returning *",
+        "insert into scim_users
+           (id, org_id, user_id, user_name, display_name, external_id, given_name, family_name)
+         values ($1, $2, $3, $4, $5, $6, $7, $8) returning *",
     )
     .bind(Uuid::now_v7())
     .bind(org_id)
     .bind(user_id)
-    .bind(external_id)
-    .bind(given_name)
-    .bind(family_name)
+    .bind(attributes.user_name)
+    .bind(attributes.display_name)
+    .bind(attributes.external_id)
+    .bind(attributes.given_name)
+    .bind(attributes.family_name)
     .fetch_one(&mut *conn)
     .await?;
     Ok(user)
 }
 
-/// Replaces the external id the IdP stores for this user.
+/// Replaces the per-org attributes a SCIM `PUT` or `PATCH` carries. It never touches `users`.
 ///
 /// # Errors
-/// `DbError::NotFound` when the SCIM user does not exist in this tenant.
+/// `DbError::Conflict` when the external id is taken; `NotFound` when the SCIM user is gone.
 pub async fn update_user_attributes(
     conn: &mut PgConnection,
     org_id: Uuid,
     id: Uuid,
-    external_id: Option<&str>,
-    given_name: Option<&str>,
-    family_name: Option<&str>,
+    attributes: &ScimUserAttributes<'_>,
 ) -> Result<ScimUser, DbError> {
     let user = sqlx::query_as::<_, ScimUser>(
         "update scim_users
-         set external_id = $3, given_name = $4, family_name = $5
+         set user_name = $3, display_name = $4, external_id = $5,
+             given_name = $6, family_name = $7
          where org_id = $1 and id = $2 returning *",
     )
     .bind(org_id)
     .bind(id)
-    .bind(external_id)
-    .bind(given_name)
-    .bind(family_name)
+    .bind(attributes.user_name)
+    .bind(attributes.display_name)
+    .bind(attributes.external_id)
+    .bind(attributes.given_name)
+    .bind(attributes.family_name)
     .fetch_optional(&mut *conn)
     .await?
     .ok_or(DbError::NotFound)?;
@@ -387,27 +442,61 @@ pub async fn list_groups(
     Ok((rows, total))
 }
 
-/// The tenant's groups with their member counts, for the admin screen.
+/// One page of the tenant's groups with their member counts, newest first, for the admin screen.
 ///
 /// # Errors
 /// A driver error.
 pub async fn group_summaries(
     conn: &mut PgConnection,
     org_id: Uuid,
-) -> Result<Vec<ScimGroupSummary>, DbError> {
-    let groups = sqlx::query_as::<_, ScimGroupSummary>(
+    request: &PageRequest,
+) -> Result<Page<ScimGroupSummary>, DbError> {
+    let (after_at, after_id) = request.after();
+    let rows = sqlx::query_as::<_, ScimGroupSummary>(
         "select g.id, g.org_id, g.external_id, g.display_name, g.role,
                 (select count(*) from scim_group_members m where m.group_id = g.id)
                   as member_count,
                 g.created_at, g.updated_at
          from scim_groups g
          where g.org_id = $1
-         order by g.created_at, g.id",
+           and ($2::timestamptz is null or (g.created_at, g.id) < ($2, $3::uuid))
+         order by g.created_at desc, g.id desc
+         limit $4",
     )
     .bind(org_id)
+    .bind(after_at)
+    .bind(after_id)
+    .bind(request.fetch_limit())
     .fetch_all(&mut *conn)
     .await?;
-    Ok(groups)
+    Ok(build(rows, request, |group| Cursor {
+        created_at: group.created_at,
+        id: group.id,
+    }))
+}
+
+/// One group with its member count, for the mapping endpoint's response.
+///
+/// # Errors
+/// A driver error.
+pub async fn get_group_summary(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    id: Uuid,
+) -> Result<Option<ScimGroupSummary>, DbError> {
+    let group = sqlx::query_as::<_, ScimGroupSummary>(
+        "select g.id, g.org_id, g.external_id, g.display_name, g.role,
+                (select count(*) from scim_group_members m where m.group_id = g.id)
+                  as member_count,
+                g.created_at, g.updated_at
+         from scim_groups g
+         where g.org_id = $1 and g.id = $2",
+    )
+    .bind(org_id)
+    .bind(id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(group)
 }
 
 /// One group of the tenant.
@@ -428,10 +517,30 @@ pub async fn get_group(
     Ok(group)
 }
 
+/// The same group, locked for the rest of the transaction. Group `PUT`, `PATCH` and `DELETE` take
+/// this lock before reading members, so concurrent member edits serialize.
+///
+/// # Errors
+/// A driver error.
+pub async fn lock_group(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    id: Uuid,
+) -> Result<Option<ScimGroup>, DbError> {
+    let group = sqlx::query_as::<_, ScimGroup>(
+        "select * from scim_groups where org_id = $1 and id = $2 for update",
+    )
+    .bind(org_id)
+    .bind(id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(group)
+}
+
 /// Stores a group.
 ///
 /// # Errors
-/// `DbError::Conflict` when the display name is taken in this org.
+/// `DbError::Conflict` when the external id is taken in this org.
 pub async fn create_group(
     conn: &mut PgConnection,
     org_id: Uuid,
@@ -454,7 +563,7 @@ pub async fn create_group(
 /// Replaces the attributes a SCIM `PUT` carries.
 ///
 /// # Errors
-/// `DbError::Conflict` when the display name is taken; `NotFound` when the group is gone.
+/// `DbError::Conflict` when the external id is taken; `NotFound` when the group is gone.
 pub async fn update_group(
     conn: &mut PgConnection,
     org_id: Uuid,
@@ -641,9 +750,51 @@ pub async fn remove_group_member(
     Ok(result.rows_affected() > 0)
 }
 
-/// Recomputes the membership role from the groups the user is in. The highest mapped role wins;
-/// with none it is the SSO connection's default role, else `member`. An owner is never changed.
-/// Returns the role now held, or `None` when the user is not a member.
+/// The role a person gets when SCIM first provisions them: the SSO connection's default, else
+/// `member`. Later, only a mapped group changes it; removing the last mapped group leaves the
+/// current role alone.
+///
+/// # Errors
+/// A driver error.
+pub async fn default_role(conn: &mut PgConnection, org_id: Uuid) -> Result<String, DbError> {
+    let role = sqlx::query_scalar::<_, String>(
+        "select default_role from sso_connections where org_id = $1",
+    )
+    .bind(org_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(role.unwrap_or_else(|| "member".to_owned()))
+}
+
+/// True while the person belongs to at least one group mapped to a role, so an admin cannot set
+/// their role without contradicting the identity provider.
+///
+/// # Errors
+/// A driver error.
+pub async fn has_mapped_group(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    user_id: Uuid,
+) -> Result<bool, DbError> {
+    let found = sqlx::query_scalar::<_, bool>(
+        "select exists (
+           select 1
+           from scim_group_members gm
+           join scim_groups g on g.org_id = gm.org_id and g.id = gm.group_id
+           where gm.org_id = $1 and gm.user_id = $2 and g.role is not null
+         )",
+    )
+    .bind(org_id)
+    .bind(user_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(found)
+}
+
+/// Recomputes the membership role from the groups the user is in. The highest mapped role wins
+/// while the person is in a mapped group; with none their current role stays. An owner is never
+/// changed. The membership row is locked first so concurrent group edits cannot leave a stale
+/// role. Returns the role now held, or `None` when the user is not a member.
 ///
 /// # Errors
 /// A driver error.
@@ -653,7 +804,7 @@ pub async fn recompute_role(
     user_id: Uuid,
 ) -> Result<Option<String>, DbError> {
     let current = sqlx::query_scalar::<_, String>(
-        "select role from memberships where org_id = $1 and user_id = $2",
+        "select role from memberships where org_id = $1 and user_id = $2 for update",
     )
     .bind(org_id)
     .bind(user_id)
@@ -679,26 +830,21 @@ pub async fn recompute_role(
     .bind(user_id)
     .fetch_one(&mut *conn)
     .await?;
-    let fallback = sqlx::query_scalar::<_, String>(
-        "select default_role from sso_connections where org_id = $1",
-    )
-    .bind(org_id)
-    .fetch_optional(&mut *conn)
-    .await?
-    .unwrap_or_else(|| "member".to_owned());
+    let Some(rank) = rank else {
+        return Ok(Some(current));
+    };
     let role = match rank {
-        Some(3) => "admin".to_owned(),
-        Some(2) => "member".to_owned(),
-        Some(1) => "viewer".to_owned(),
-        _ => fallback,
+        3 => "admin",
+        2 => "member",
+        _ => "viewer",
     };
     if role != current {
         sqlx::query("update memberships set role = $3 where org_id = $1 and user_id = $2")
             .bind(org_id)
             .bind(user_id)
-            .bind(&role)
+            .bind(role)
             .execute(&mut *conn)
             .await?;
     }
-    Ok(Some(role))
+    Ok(Some(role.to_owned()))
 }

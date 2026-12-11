@@ -13,7 +13,7 @@ use uuid::Uuid;
 use crate::access::{Need, OrgAccess};
 use crate::crypto::{random_base62, sha256_hex};
 use crate::error::{ApiResult, AppError};
-use crate::extract::{JsonBody, List, PathParams};
+use crate::extract::{JsonBody, List, PaginationQuery, PathParams, QueryParams, map_page};
 use crate::resources::common::{self, Validation};
 use crate::state::AppState;
 
@@ -97,15 +97,14 @@ fn admin(access: &OrgAccess) -> ApiResult<()> {
 async fn list_tokens(
     State(state): State<AppState>,
     access: OrgAccess,
+    QueryParams(page): QueryParams<PaginationQuery>,
 ) -> ApiResult<Json<List<ScimToken>>> {
     admin(&access)?;
+    let request = page.request()?;
     let mut tx = state.db().tenant(access.org_id).await?;
-    let tokens = scim::list_tokens(&mut tx, access.org_id).await?;
+    let tokens = scim::list_tokens(&mut tx, access.org_id, &request).await?;
     tx.commit().await?;
-    Ok(Json(List {
-        data: tokens,
-        next_cursor: None,
-    }))
+    Ok(Json(List::from(tokens)))
 }
 
 async fn create_token(
@@ -186,15 +185,14 @@ async fn revoke_token(
 async fn list_groups(
     State(state): State<AppState>,
     access: OrgAccess,
+    QueryParams(page): QueryParams<PaginationQuery>,
 ) -> ApiResult<Json<List<ScimGroupMappingView>>> {
     admin(&access)?;
+    let request = page.request()?;
     let mut tx = state.db().tenant(access.org_id).await?;
-    let groups = scim::group_summaries(&mut tx, access.org_id).await?;
+    let groups = scim::group_summaries(&mut tx, access.org_id, &request).await?;
     tx.commit().await?;
-    Ok(Json(List {
-        data: groups.into_iter().map(ScimGroupMappingView::from).collect(),
-        next_cursor: None,
-    }))
+    Ok(Json(map_page(groups, ScimGroupMappingView::from)))
 }
 
 async fn set_role(
@@ -212,7 +210,7 @@ async fn set_role(
         check.finish()?;
     }
     let mut tx = state.db().tenant(access.org_id).await?;
-    let group = scim::get_group(&mut tx, access.org_id, path.id)
+    let group = scim::lock_group(&mut tx, access.org_id, path.id)
         .await?
         .ok_or_else(AppError::not_found)?;
     let members = scim::group_user_ids(&mut tx, access.org_id, group.id).await?;
@@ -220,13 +218,11 @@ async fn set_role(
     for user_id in members {
         scim::recompute_role(&mut tx, access.org_id, user_id).await?;
     }
-    let groups = scim::group_summaries(&mut tx, access.org_id).await?;
-    tx.commit().await?;
-    let view = groups
-        .into_iter()
-        .find(|group| group.id == path.id)
+    let view = scim::get_group_summary(&mut tx, access.org_id, path.id)
+        .await?
         .map(ScimGroupMappingView::from)
         .ok_or_else(AppError::not_found)?;
+    tx.commit().await?;
     common::audit(
         &state,
         access.org_id,

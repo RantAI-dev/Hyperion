@@ -18,18 +18,24 @@ use super::filter;
 use super::patch::{self, MemberPath, PatchKind, PatchRequest};
 use super::{
     GROUP_SCHEMA, ScimAccess, ScimBody, ScimJson, ScimListQuery, ScimMeta, ScimQuery, audit_write,
-    list_response, page, resource_location,
+    list_response, method_not_allowed, page, resource_location,
 };
 
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route("/scim/v2/Groups", get(list_groups).post(create_group))
+        .route(
+            "/scim/v2/Groups",
+            get(list_groups)
+                .post(create_group)
+                .fallback(method_not_allowed),
+        )
         .route(
             "/scim/v2/Groups/{id}",
             get(get_group)
                 .put(replace_group)
                 .patch(patch_group)
-                .delete(delete_group),
+                .delete(delete_group)
+                .fallback(method_not_allowed),
         )
 }
 
@@ -261,7 +267,7 @@ async fn replace_group(
     let id = parse_id(&id)?;
     let name = display_name(&input)?;
     let mut tx = state.db().tenant(access.org_id).await?;
-    let group = scim::get_group(&mut tx, access.org_id, id)
+    let group = scim::lock_group(&mut tx, access.org_id, id)
         .await?
         .ok_or_else(ScimError::not_found)?;
     let old = scim::group_user_ids(&mut tx, access.org_id, group.id).await?;
@@ -298,7 +304,7 @@ async fn patch_group(
 ) -> ScimResult<ScimJson<ScimGroupResource>> {
     let id = parse_id(&id)?;
     let mut tx = state.db().tenant(access.org_id).await?;
-    let group = scim::get_group(&mut tx, access.org_id, id)
+    let group = scim::lock_group(&mut tx, access.org_id, id)
         .await?
         .ok_or_else(ScimError::not_found)?;
     let old = scim::group_user_ids(&mut tx, access.org_id, group.id).await?;
@@ -472,7 +478,7 @@ async fn delete_group(
 ) -> ScimResult<StatusCode> {
     let id = parse_id(&id)?;
     let mut tx = state.db().tenant(access.org_id).await?;
-    let group = scim::get_group(&mut tx, access.org_id, id)
+    let group = scim::lock_group(&mut tx, access.org_id, id)
         .await?
         .ok_or_else(ScimError::not_found)?;
     let old = scim::group_user_ids(&mut tx, access.org_id, group.id).await?;
