@@ -207,7 +207,8 @@ fn case_for(trace: &Trace) -> CaseSpec {
     CaseSpec {
         key: "online".to_owned(),
         description: None,
-        input: CaseInput::Text(trace.input.clone().unwrap_or_default()),
+        input: Some(CaseInput::Text(trace.input.clone().unwrap_or_default())),
+        simulate: None,
         vars: BTreeMap::new(),
         expected: None,
         context: Vec::new(),
@@ -396,6 +397,7 @@ async fn score_with_judge(
             expected: None,
             context: Vec::new(),
             system_prompt: None,
+            conversation: None,
             tool_calls: if needs_tool_calls {
                 output.tool_calls.clone()
             } else {

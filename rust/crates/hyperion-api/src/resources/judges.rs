@@ -293,6 +293,15 @@ async fn create_calibration(
         state.config().allow_private_networks,
     );
     check.finish()?;
+    {
+        let mut check = Validation::new();
+        if let Ok(assertion) =
+            serde_json::from_value::<hyperion_core::Assertion>(request.assertion.clone())
+        {
+            common::check_single_turn_assertion(&mut check, "/assertion", &assertion);
+        }
+        check.finish()?;
+    }
 
     let mut tx = state.db().tenant(access.org_id).await?;
     let judge = resolve(&mut tx, &access, path.judge_id).await?;
@@ -347,12 +356,15 @@ async fn patch_calibration(
     check.name("/input", &input, 20_000);
     check.name("/output", &output, 20_000);
     check_fraction(&mut check, "/humanValue", human_value);
+    if let Ok(parsed) = serde_json::from_value::<hyperion_core::Assertion>(assertion.clone()) {
+        common::check_single_turn_assertion(&mut check, "/assertion", &parsed);
+    }
     if item.template_key.is_some() && assertion_patched {
         check.push(
             "/assertion",
             "The item came from a judge template; its assertion cannot be changed.",
         );
-    } else {
+    } else if assertion_patched {
         check_calibration_assertion(
             &mut check,
             &assertion,

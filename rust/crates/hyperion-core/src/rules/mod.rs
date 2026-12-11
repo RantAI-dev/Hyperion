@@ -231,7 +231,8 @@ mod tests {
         CaseSpec {
             key: "case".to_owned(),
             description: None,
-            input: crate::suite::CaseInput::Text("ignored".to_owned()),
+            input: Some(crate::suite::CaseInput::Text("ignored".to_owned())),
+            simulate: None,
             vars: std::collections::BTreeMap::new(),
             expected: Some("Acme Corp".to_owned()),
             context: Vec::new(),

@@ -34,7 +34,9 @@ pub use judge_templates::{
     Template, TemplateAssertion, catalogue, expand, find,
 };
 pub use money::MicroUsd;
-pub use output::{Message, Role, TargetOutput, TokenUsage, ToolCall};
+pub use output::{
+    ConversationEnd, ConversationMessage, Message, Role, TargetOutput, TokenUsage, ToolCall,
+};
 pub use render::{RenderError, render_case};
 pub use rules::{
     InjectionMatch, PII_KINDS, PiiMatch, PreparedAssertion, RuleContext, detect_injection,
@@ -43,4 +45,7 @@ pub use rules::{
 pub use run::{CaseOutcome, MetricTemplate, RunStatus, RunSummary, TrialResult};
 pub use score::{Score, ScoreSource};
 pub use stats::{mean, percentile, wilson_interval};
-pub use suite::{CaseInput, CasePolicy, CaseSpec, SuiteDefaults, SuiteSpec, TriggerKind};
+pub use suite::{
+    CaseInput, CasePolicy, CaseSpec, SimulateSpec, SuiteDefaults, SuiteSpec, TriggerKind,
+    is_language_tag,
+};

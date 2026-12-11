@@ -5,11 +5,12 @@ use std::sync::Arc;
 
 use clap::Args;
 use hyperion_core::{Assertion, AssertionKind, GateSpec, RunStatus, SuiteSpec};
-use hyperion_eval::{EvalError, RunPlan, RunReport, Runner, finish};
+use hyperion_eval::{EvalError, JudgeAndSimulator, RunPlan, RunReport, Runner, finish};
 use hyperion_providers::{
-    CachedJudge, CachedTarget, ChatModel, ChatModelConfig, CodeScorer, EgressPolicy, EnvSecrets,
-    FsCache, HttpCodeScorer, Judge, JudgeRequest, JudgeVerdict, LlmJudge, PriceTable,
-    ProviderError, ResponseCache, Target, TargetConfig, build_client, build_target,
+    CachedJudge, CachedSimulator, CachedTarget, ChatModel, ChatModelConfig, CodeScorer,
+    EgressPolicy, EnvSecrets, FsCache, HttpCodeScorer, Judge, JudgeRequest, JudgeVerdict, LlmJudge,
+    LlmSimulator, PriceTable, ProviderError, ResponseCache, Simulator, SimulatorStep, Target,
+    TargetConfig, build_client, build_target,
 };
 use serde::Deserialize;
 
@@ -161,9 +162,15 @@ async fn execute(args: RunArgs) -> Result<u8, Failure> {
     let mut reports = Vec::new();
     for (plan, skipped_required, cwd) in &plans {
         let target = build_suite_target(&plan.suite, &client, &policy, &prices, cache.clone())?;
-        let judge = build_suite_judge(&plan.suite, &client, &policy, &prices, cache.clone())?;
+        let (judge, simulator) =
+            build_suite_judge_and_simulator(&plan.suite, &client, &policy, &prices, cache.clone())?;
         let scorers = build_suite_scorers(&plan.suite, &client, &policy, cwd)?;
-        let runner = Runner::new(target, judge, Arc::clone(&prices)).with_code_scorers(scorers);
+        let runner = match simulator {
+            Some(simulator) => Runner::new(target, judge, Arc::clone(&prices))
+                .with_code_scorers(scorers)
+                .with_simulator(simulator),
+            None => Runner::new(target, judge, Arc::clone(&prices)).with_code_scorers(scorers),
+        };
 
         let expected: BTreeMap<String, u32> = plan
             .suite
@@ -294,15 +301,17 @@ struct JudgeSpec {
     api_key_env: Option<String>,
 }
 
-fn build_suite_judge(
+/// The suite's judge for assertions, and the simulator that plays the user of a simulated case:
+/// both are the suite's `judge:` model configuration, so a simulated case needs no second knob.
+fn build_suite_judge_and_simulator(
     suite: &SuiteSpec,
     client: &reqwest::Client,
     policy: &EgressPolicy,
     prices: &Arc<PriceTable>,
     cache: Option<Arc<dyn ResponseCache>>,
-) -> Result<Option<Arc<dyn Judge>>, Failure> {
+) -> Result<JudgeAndSimulator, Failure> {
     let Some(raw) = suite.judge.clone() else {
-        return Ok(None);
+        return Ok((None, None));
     };
     let spec: JudgeSpec = serde_json::from_value(raw)
         .map_err(|error| Failure::Usage(format!("suite \"{}\": judge: {error}", suite.key)))?;
@@ -327,7 +336,10 @@ fn build_suite_judge(
         // A missing judge secret must not discard the target's trials: every judge call fails and
         // the trial's error names the variable the operator has to set.
         Err(ProviderError::MissingSecret(name)) => {
-            return Ok(Some(Arc::new(MissingSecretJudge { name }) as Arc<dyn Judge>));
+            let judge: Arc<dyn Judge> = Arc::new(MissingSecretJudge { name: name.clone() });
+            let simulator: Arc<dyn Simulator> =
+                Arc::new(MissingSecretSimulator { name: name.clone() });
+            return Ok((Some(judge), Some(simulator)));
         }
         Err(error) => {
             return Err(Failure::Usage(format!(
@@ -336,11 +348,20 @@ fn build_suite_judge(
             )));
         }
     };
+    // One model, two roles: the judge scores assertions, the simulator plays the user.
+    let plain_simulator: Arc<dyn Simulator> = Arc::new(LlmSimulator::new(model.clone()));
     let judge: Arc<dyn Judge> = Arc::new(LlmJudge::new(model));
-    Ok(Some(match cache {
-        Some(cache) => Arc::new(CachedJudge::new(judge, cache)),
-        None => judge,
-    }))
+    let simulator: Arc<dyn Simulator> = match cache.clone() {
+        Some(cache) => Arc::new(CachedSimulator::new(plain_simulator, cache)),
+        None => plain_simulator,
+    };
+    Ok((
+        Some(match cache {
+            Some(cache) => Arc::new(CachedJudge::new(judge, cache)),
+            None => judge,
+        }),
+        Some(simulator),
+    ))
 }
 
 /// The code scorers of a suite: the local script scorer (from the suite file's directory) and
@@ -392,6 +413,27 @@ impl Judge for MissingSecretJudge {
 
     fn cache_identity(&self) -> serde_json::Value {
         serde_json::json!({"kind": "missing-secret", "name": self.name})
+    }
+}
+
+/// The simulator twin of [`MissingSecretJudge`]: the run still measures the target, and every
+/// simulated trial reports which variable is missing.
+struct MissingSecretSimulator {
+    name: String,
+}
+
+#[async_trait::async_trait]
+impl Simulator for MissingSecretSimulator {
+    async fn next_message(
+        &self,
+        _spec: &hyperion_core::SimulateSpec,
+        _history: &[hyperion_core::Message],
+    ) -> Result<SimulatorStep, ProviderError> {
+        Err(ProviderError::MissingSecret(self.name.clone()))
+    }
+
+    fn cache_identity(&self) -> serde_json::Value {
+        serde_json::json!({"kind": "missing-secret-simulator", "name": self.name})
     }
 }
 

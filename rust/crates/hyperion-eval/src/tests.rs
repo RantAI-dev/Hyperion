@@ -38,7 +38,8 @@ pub(crate) fn case(key: &str, input: &str, assert: Vec<Assertion>) -> CaseSpec {
     CaseSpec {
         key: key.to_owned(),
         description: None,
-        input: CaseInput::Text(input.to_owned()),
+        input: Some(CaseInput::Text(input.to_owned())),
+        simulate: None,
         vars: BTreeMap::new(),
         expected: None,
         context: Vec::new(),
@@ -86,7 +87,7 @@ pub(crate) fn assertion(kind: AssertionKind) -> Assertion {
     }
 }
 
-fn icontains(value: &str) -> Assertion {
+pub(crate) fn icontains(value: &str) -> Assertion {
     assertion(AssertionKind::Icontains {
         value: value.to_owned(),
     })
@@ -934,4 +935,45 @@ async fn a_script_assertion_without_a_scorer_is_a_trial_error() {
     let error = trial.error.as_deref().unwrap();
     assert!(error.contains("Script scorers run only"), "{error}");
     assert_eq!(report.status, RunStatus::Failed);
+}
+
+#[test]
+fn a_simulated_trial_estimates_max_turns_of_calls() {
+    let suite = SuiteSpec {
+        version: 1,
+        key: "sim".to_owned(),
+        name: "Sim".to_owned(),
+        description: None,
+        extends: Vec::new(),
+        target: Some(serde_json::json!({"kind": "openai", "model": TARGET_MODEL})),
+        judge: None,
+        defaults: SuiteDefaults::default(),
+        triggers: Vec::new(),
+        opt_outs: Default::default(),
+        cases: vec![CaseSpec {
+            key: "chat".to_owned(),
+            description: None,
+            input: None,
+            simulate: Some(hyperion_core::SimulateSpec {
+                persona: "A customer".to_owned(),
+                goal: "Get a refund".to_owned(),
+                max_turns: 4,
+                opening_message: Some("Hi".to_owned()),
+                language: None,
+            }),
+            vars: BTreeMap::new(),
+            expected: None,
+            context: Vec::new(),
+            assert: Vec::new(),
+            tags: Vec::new(),
+            policy: CasePolicy::Default,
+            trials: None,
+            source_trace_id: None,
+        }],
+    };
+    let estimated = estimate(&plan_for(suite), &prices(), Some(TARGET_MODEL));
+    // 4 target calls + 5 simulator calls at the judge rate.
+    let one_call = (800 * 150 + 300 * 600) / 1_000;
+    assert_eq!(estimated.estimated_cost_micro_usd, MicroUsd(one_call * 9));
+    assert_eq!((estimated.cases, estimated.trials), (1, 1));
 }

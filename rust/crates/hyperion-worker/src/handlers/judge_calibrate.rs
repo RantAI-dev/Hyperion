@@ -129,6 +129,7 @@ async fn score_item(
             expected: item.expected.clone(),
             context,
             system_prompt: None,
+            conversation: None,
             tool_calls,
             reason_language: item.language.clone().or(expanded.language),
         })

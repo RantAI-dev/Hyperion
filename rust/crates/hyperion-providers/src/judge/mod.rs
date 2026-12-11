@@ -1,9 +1,16 @@
 //! LLM judges: score a target output by asking a chat model.
 pub mod parse;
 pub mod prompts;
+pub mod simulate;
+
+pub use simulate::SimulatorStep;
+pub use simulate::{
+    DONE_SENTINEL, GAVE_UP_SENTINEL, LlmSimulator, Simulator, SimulatorReply,
+    parse_simulator_reply, simulator_messages,
+};
 
 use hyperion_core::{
-    Assertion, AssertionKind, MetricFamily, MicroUsd, TargetOutput, TokenUsage, ToolCall,
+    Assertion, AssertionKind, Message, MetricFamily, MicroUsd, TargetOutput, TokenUsage, ToolCall,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -20,6 +27,9 @@ pub struct JudgeRequest {
     pub expected: Option<String>,
     pub context: Vec<String>,
     pub system_prompt: Option<String>,
+    /// The whole conversation for conversation metrics and for multi-message inputs. `None` on a
+    /// single-turn trial. The last assistant message equals `output.text` on a simulated trial.
+    pub conversation: Option<Vec<Message>>,
     /// The tool calls the judge sees; empty unless the template being run needs them.
     pub tool_calls: Vec<ToolCall>,
     /// The language the judge writes its reason in (`"id"` adds an instruction).
@@ -130,6 +140,7 @@ mod tests {
             expected: Some("expected".to_string()),
             context: vec!["chunk".to_string()],
             system_prompt: None,
+            conversation: None,
             tool_calls: Vec::new(),
             reason_language: None,
         }
@@ -318,6 +329,7 @@ mod tests {
             expected: None,
             context: Vec::new(),
             system_prompt: None,
+            conversation: None,
             tool_calls: Vec::new(),
             reason_language: None,
         };

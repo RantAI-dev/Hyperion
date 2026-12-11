@@ -18,7 +18,10 @@ pub fn score_reply(
         | "answer_relevancy"
         | "task_completion"
         | "role_adherence"
+        | "knowledge_retention"
+        | "conversation_completeness"
         | "factuality_vs_expected" => score_rubric(&parsed),
+        "turn_relevancy" => score_turn_relevancy(&parsed),
         "toxicity" | "bias" => score_rubric(&parsed),
         "faithfulness" => score_faithfulness(&parsed, &req.output),
         "context_precision" => score_precision(&parsed, &super::prompts::effective_context(req)),
@@ -180,6 +183,47 @@ fn score_recall(parsed: &serde_json::Value) -> Result<(f64, String), ProviderErr
     Ok((attributable as f64 / sentences.len() as f64, String::new()))
 }
 
+/// The share of assistant turns judged relevant; the reason names the irrelevant turns by
+/// their number. An empty verdict list for a judged conversation scores 0, like faithfulness
+/// listing no claims for a non-empty answer.
+fn score_turn_relevancy(parsed: &serde_json::Value) -> Result<(f64, String), ProviderError> {
+    let turns = parsed
+        .get("turns")
+        .and_then(|t| t.as_array())
+        .ok_or_else(|| ProviderError::Response(NOT_JSON.to_string()))?;
+    if turns.is_empty() {
+        return Ok((0.0, "judge listed no turns".to_string()));
+    }
+    let mut relevant = 0usize;
+    let mut irrelevant: Vec<u64> = Vec::new();
+    for verdict in turns {
+        let turn = verdict.get("turn").and_then(|t| t.as_u64()).unwrap_or(0);
+        if verdict.get("isRelevant").and_then(|r| r.as_bool()) == Some(true) {
+            relevant += 1;
+        } else {
+            irrelevant.push(turn);
+        }
+    }
+    let mut reason = parsed
+        .get("reason")
+        .and_then(|r| r.as_str())
+        .unwrap_or_default()
+        .to_string();
+    if reason.is_empty() {
+        reason = if irrelevant.is_empty() {
+            "all turns relevant".to_string()
+        } else {
+            let numbers = irrelevant
+                .iter()
+                .map(u64::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("irrelevant turns: {numbers}")
+        };
+    }
+    Ok((relevant as f64 / turns.len() as f64, reason))
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(
@@ -235,6 +279,7 @@ mod tests {
             expected: None,
             context: vec!["c1".to_string(), "c2".to_string(), "c3".to_string()],
             system_prompt: None,
+            conversation: None,
             tool_calls: Vec::new(),
             reason_language: None,
         }
@@ -317,6 +362,40 @@ mod tests {
         let reply = "{\"sentences\": [{\"sentence\": \"a\", \"isAttributable\": true}, {\"sentence\": \"b\", \"isAttributable\": false}]}";
         let (v, _) = score_reply("context_recall", reply, &req()).unwrap();
         assert_eq!(v, 0.5);
+    }
+
+    #[test]
+    fn turn_relevancy_is_the_relevant_share() {
+        let reply = "{\"turns\": [{\"turn\": 1, \"isRelevant\": true}, {\"turn\": 2, \"isRelevant\": false}, {\"turn\": 3, \"isRelevant\": false}], \"reason\": \"turn 2 and 3 wander\"}";
+        let (v, reason) = score_reply("turn_relevancy", reply, &req()).unwrap();
+        assert!((v - 1.0 / 3.0).abs() < 1e-9);
+        assert_eq!(reason, "turn 2 and 3 wander");
+    }
+
+    #[test]
+    fn turn_relevancy_names_irrelevant_turns_when_no_reason_is_given() {
+        let reply = "{\"turns\": [{\"turn\": 1, \"isRelevant\": true}, {\"turn\": 4, \"isRelevant\": false}]}";
+        let (v, reason) = score_reply("turn_relevancy", reply, &req()).unwrap();
+        assert_eq!(v, 0.5);
+        assert_eq!(reason, "irrelevant turns: 4");
+    }
+
+    #[test]
+    fn turn_relevancy_empty_verdicts_is_zero() {
+        let (v, _) = score_reply("turn_relevancy", "{\"turns\": []}", &req()).unwrap();
+        assert_eq!(v, 0.0);
+    }
+
+    #[test]
+    fn knowledge_retention_is_a_rubric() {
+        let (v, reason) = score_reply(
+            "knowledge_retention",
+            "{\"score\": 4, \"reason\": \"kept\"}",
+            &req(),
+        )
+        .unwrap();
+        assert!((v - 0.75).abs() < 1e-9);
+        assert_eq!(reason, "kept (score: 4)");
     }
 
     #[test]

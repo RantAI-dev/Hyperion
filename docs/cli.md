@@ -97,6 +97,16 @@ and `0` before the first trial finishes, so the first trial always starts.
 
 When the budget stops the queue the run writes `budget_exceeded` in the report and exits `3`.
 
+### Simulated users
+
+A case may carry `simulate: {persona, goal, maxTurns?, openingMessage?, language?}` instead of
+`input`. The user is then played by the suite's `judge:` model configuration, and the conversation
+runs until the simulated user ends it (`<<done>>` when the goal is met, `<<gave_up>>` when it
+cannot be) or `maxTurns` target answers have happened. The trial's output is the target's last
+answer and carries the whole transcript. Conversation metrics — `knowledge_retention`,
+`conversation_completeness`, `turn_relevancy` — read the transcript; on a single-turn case they
+are a suite validation error. See `examples/simulated-support.suite.yaml`.
+
 ### Extends
 
 An `extends` path must resolve inside the current working directory. A suite committed to a

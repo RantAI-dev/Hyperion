@@ -269,3 +269,13 @@
   outline: 2px solid var(--focus);
   outline-offset: 1px;
 }
+
+/* A simulated case's conversation inside a run's trial, under its header. */
+.sim-transcript {
+  display: grid;
+  gap: var(--s-3);
+}
+
+.sim-end {
+  font-size: var(--text-sm);
+}

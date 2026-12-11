@@ -181,7 +181,8 @@ fn convert_item(
     Some(CaseSpec {
         key: case_key(None, index, seen),
         description: None,
-        input: CaseInput::Text(input),
+        input: Some(CaseInput::Text(input)),
+        simulate: None,
         vars: BTreeMap::new(),
         expected,
         context,
@@ -316,7 +317,7 @@ mod tests {
         assert_eq!(report.suite.cases[0].key, "case-1");
         assert_eq!(
             report.suite.cases[0].input,
-            CaseInput::Text("hello?".to_owned())
+            Some(CaseInput::Text("hello?".to_owned()))
         );
         assert_eq!(report.suite.cases[0].expected.as_deref(), Some("hi"));
         assert_eq!(report.suite.cases[0].context, vec!["c1", "c2"]);

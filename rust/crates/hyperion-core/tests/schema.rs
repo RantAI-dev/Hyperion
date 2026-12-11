@@ -139,9 +139,21 @@ fn every_assertion_kind() -> Vec<AssertionKind> {
         AssertionKind::RoleAdherence {
             role: "seller".into(),
         },
+        AssertionKind::KnowledgeRetention,
+        AssertionKind::ConversationCompleteness,
+        AssertionKind::TurnRelevancy,
         AssertionKind::Toxicity,
         AssertionKind::Bias,
         AssertionKind::FactualityVsExpected,
+        AssertionKind::Http {
+            url: "https://example.com/score".into(),
+            headers: std::collections::BTreeMap::new(),
+            timeout_ms: None,
+        },
+        AssertionKind::Script {
+            command: vec!["score.sh".into()],
+            timeout_ms: None,
+        },
     ]
 }
 
@@ -151,7 +163,7 @@ fn every_assertion_kind_validates_against_the_schema_and_round_trips() {
     let assertion_schema = schema.pointer("/$defs/assertion").unwrap().clone();
     let validator = jsonschema::validator_for(&assertion_schema).unwrap();
     let kinds = every_assertion_kind();
-    assert_eq!(kinds.len(), 30, "every AssertionKind variant is covered");
+    assert_eq!(kinds.len(), 35, "every AssertionKind variant is covered");
     for kind in kinds {
         let assertion = Assertion {
             kind,
@@ -211,6 +223,14 @@ fn invalid_suites_are_rejected_by_both() {
         (
             "empty name",
             "version: 1\nkey: bad\nname: ''\ncases:\n  - key: one\n    input: hi\n",
+        ),
+        (
+            "input and simulate together",
+            "version: 1\nkey: bad\nname: Bad\ncases:\n  - key: one\n    input: hi\n    simulate: {persona: P, goal: G}\n",
+        ),
+        (
+            "neither input nor simulate",
+            "version: 1\nkey: bad\nname: Bad\ncases:\n  - key: one\n    description: nothing\n",
         ),
     ];
     for (label, yaml) in cases {

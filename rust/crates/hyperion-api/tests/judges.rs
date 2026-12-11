@@ -610,3 +610,40 @@ async fn a_judge_base_url_cannot_point_at_a_private_or_metadata_address() {
 
     app.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_calibration_item_refuses_a_conversation_metric() {
+    // A calibration item is one input and one output; a conversation metric cannot score it.
+    let app = TestApp::new().await;
+    let (cookie, signup) = app.signup("owner@example.com", "Acme").await;
+    let org = common::id_of(&signup, "/org/id");
+    let project = project(&app, &cookie, &org).await;
+    let judge = app
+        .post(
+            &format!("/v1/projects/{project}/judges"),
+            json!({
+                "key": "grader",
+                "name": "Grader",
+                "provider": "openai",
+                "model": "gpt-4o-mini",
+                "config": {}
+            }),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    let judge_id = common::id_of(&judge.json(), "/id");
+    let item = app
+        .post(
+            &format!("/v1/projects/{project}/judges/{judge_id}/calibration-items"),
+            json!({
+                "assertion": {"type": "turn_relevancy"},
+                "input": "hi",
+                "output": "hello",
+                "humanValue": 0.9
+            }),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    item.assert_invalid_fields(&["/assertion"]);
+    app.shutdown().await;
+}

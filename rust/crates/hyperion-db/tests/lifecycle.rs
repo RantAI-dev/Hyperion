@@ -295,7 +295,8 @@ async fn cases_suites_targets_and_versions_round_trip() {
     let case_spec = CaseSpec {
         key: "greeting".to_owned(),
         description: None,
-        input: CaseInput::Text("hello".to_owned()),
+        input: Some(CaseInput::Text("hello".to_owned())),
+        simulate: None,
         vars: std::collections::BTreeMap::new(),
         expected: None,
         context: Vec::new(),

@@ -205,20 +205,105 @@ impl Judge for CachedJudge {
     }
 }
 
-/// Everything the prompt is built from: the assertion, the evidence the judge reads and the
-/// reason language. Two different criteria with the same output must never share an entry, so
-/// the assertion is part of the key.
+/// Everything the judge prompt reads: the assertion, the input, the output, the expected answer,
+/// the context, an optional system prompt, the conversation (without it, a different transcript
+/// would reuse a cached verdict), the tool calls and the language the reason is written in, so
+/// two different criteria over the same output never share an entry. The identity of the judge
+/// itself is already in the key via `cache_identity`.
 fn judge_request_part(req: &JudgeRequest) -> Value {
     serde_json::json!({
         "assertion": req.assertion,
         "reasonLanguage": req.reason_language,
         "input": req.input,
-        "expected": req.expected,
-        "context": req.context,
         "outputText": req.output.text,
         "toolCalls": req.tool_calls,
         "retrievedContext": req.output.retrieved_context,
+        "expected": req.expected,
+        "context": req.context,
+        "systemPrompt": req.system_prompt,
+        "conversation": req.conversation,
     })
+}
+
+/// A simulator wrapped with cache lookup, so a re-run of a simulated case reuses the simulated
+/// user's lines instead of re-rolling them.
+pub struct CachedSimulator {
+    inner: Arc<dyn crate::judge::Simulator>,
+    cache: Arc<dyn ResponseCache>,
+}
+
+impl CachedSimulator {
+    #[must_use]
+    pub fn new(inner: Arc<dyn crate::judge::Simulator>, cache: Arc<dyn ResponseCache>) -> Self {
+        Self { inner, cache }
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::judge::Simulator for CachedSimulator {
+    async fn next_message(
+        &self,
+        spec: &hyperion_core::SimulateSpec,
+        history: &[hyperion_core::Message],
+    ) -> Result<crate::judge::SimulatorStep, ProviderError> {
+        let request_part = serde_json::json!({
+            "persona": spec.persona,
+            "goal": spec.goal,
+            "language": spec.language,
+            "history": history,
+        });
+        let key = cache_key(&self.inner.cache_identity(), &request_part);
+        if let Some(stored) = self.cache.get(&key).await
+            && let Ok(mut step) = serde_json::from_value::<CachedSimulatorStep>(stored)
+        {
+            // A cache hit costs nothing: no model ran.
+            step.cost_micro_usd = Some(hyperion_core::MicroUsd(0));
+            return Ok(step.into_step());
+        }
+        let step = self.inner.next_message(spec, history).await?;
+        if let Ok(value) = serde_json::to_value(CachedSimulatorStep::of(&step)) {
+            self.cache.put(&key, &value).await;
+        }
+        Ok(step)
+    }
+
+    fn cache_identity(&self) -> Value {
+        self.inner.cache_identity()
+    }
+}
+
+/// The cacheable shape of [`crate::judge::SimulatorStep`]: everything except what cost tracking
+/// zeroes on a hit.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CachedSimulatorStep {
+    reply: String,
+    cost_micro_usd: Option<hyperion_core::MicroUsd>,
+    tokens: hyperion_core::TokenUsage,
+}
+
+impl CachedSimulatorStep {
+    fn of(step: &crate::judge::SimulatorStep) -> Self {
+        let reply = match &step.reply {
+            crate::judge::SimulatorReply::Message(text) => text.clone(),
+            crate::judge::SimulatorReply::Done => "<<done>>".to_owned(),
+            crate::judge::SimulatorReply::GaveUp => "<<gave_up>>".to_owned(),
+        };
+        Self {
+            reply,
+            cost_micro_usd: step.cost_micro_usd,
+            tokens: step.tokens,
+        }
+    }
+
+    fn into_step(self) -> crate::judge::SimulatorStep {
+        let reply = crate::judge::parse_simulator_reply(&self.reply);
+        crate::judge::SimulatorStep {
+            reply,
+            cost_micro_usd: self.cost_micro_usd,
+            tokens: self.tokens,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -252,6 +337,7 @@ mod tests {
             expected: None,
             context: Vec::new(),
             system_prompt: None,
+            conversation: None,
             tool_calls: Vec::new(),
             reason_language: None,
         }
@@ -295,6 +381,14 @@ mod tests {
                 }];
                 request
             },
+            {
+                let mut request = base.clone();
+                request.conversation = Some(vec![hyperion_core::Message {
+                    role: hyperion_core::Role::User,
+                    content: "hi".to_owned(),
+                }]);
+                request
+            },
         ] {
             assert_ne!(base_key, judge_key(&changed), "a key covered {changed:?}");
         }
@@ -314,6 +408,51 @@ mod tests {
         assert!(cache.get("k").await.is_none());
         cache.put("k", &json!({"v": 1})).await;
         assert_eq!(cache.get("k").await, Some(json!({"v": 1})));
+    }
+
+    #[test]
+    fn the_judge_key_covers_the_conversation_and_the_assertion_kind() {
+        use crate::judge::JudgeRequest;
+        use hyperion_core::{Assertion, AssertionKind, Message, Role, TargetOutput};
+        use serde_json::Value;
+        let base = JudgeRequest {
+            assertion: Assertion {
+                kind: AssertionKind::KnowledgeRetention,
+                metric: None,
+                threshold: None,
+                negate: false,
+                weight: None,
+            },
+            input: "hi".to_owned(),
+            output: TargetOutput {
+                text: "done".to_owned(),
+                ..TargetOutput::default()
+            },
+            expected: None,
+            context: Vec::new(),
+            system_prompt: None,
+            conversation: None,
+            tool_calls: Vec::new(),
+            reason_language: None,
+        };
+        let plain = cache_key(&Value::Null, &super::judge_request_part(&base));
+        let mut other = base.clone();
+        other.conversation = Some(vec![Message {
+            role: Role::User,
+            content: "hi".to_owned(),
+        }]);
+        assert_ne!(
+            plain,
+            cache_key(&Value::Null, &super::judge_request_part(&other)),
+            "a different transcript must not reuse a cached verdict"
+        );
+        let mut kind_changed = base.clone();
+        kind_changed.assertion.kind = AssertionKind::TurnRelevancy;
+        assert_ne!(
+            plain,
+            cache_key(&Value::Null, &super::judge_request_part(&kind_changed)),
+            "a different assertion kind must not reuse a cached verdict"
+        );
     }
 
     #[tokio::test]

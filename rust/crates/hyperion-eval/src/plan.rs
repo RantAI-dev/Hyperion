@@ -116,7 +116,18 @@ pub fn estimate(plan: &RunPlan, prices: &PriceTable, model: Option<&str>) -> Est
                 },
             )
             .map_or(0, |cost| cost.0);
-        let per_trial = per_call.saturating_mul(judge_calls.saturating_add(1));
+        // A simulated trial may call the target up to `maxTurns` times and the simulator one
+        // more time than that (every answer with a follow-up, one per turn boundary); price both
+        // at the judge rate, like the caps the budget enforces.
+        let calls = if let Some(simulate) = &case.simulate {
+            let turns = i64::from(simulate.max_turns.clamp(1, 20));
+            turns
+                .saturating_add(turns.saturating_add(1))
+                .saturating_add(judge_calls)
+        } else {
+            judge_calls.saturating_add(1)
+        };
+        let per_trial = per_call.saturating_mul(calls);
         cost = cost.saturating_add(MicroUsd(per_trial.saturating_mul(i64::from(count))));
     }
     Estimate {

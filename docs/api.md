@@ -130,6 +130,8 @@ prove `email_verified: true`. The callback sets the same session cookie as passw
   isAutoAttached, source, revision, isArchived, caseCount, createdAt, updatedAt}`.
 - Case: `{id, suiteId, key, spec: CaseSpec, policy, position, sourceTraceId, isArchived, createdAt, updatedAt}`.
 - `SuiteSpec`, `CaseSpec`, `Assertion`, `GateSpec` are the `hyperion-core` types (JSON Schema at `GET /v1/schemas/suite`).
+  A case carries `input` or `simulate: {persona, goal, maxTurns?, openingMessage?, language?}` (exactly one).
+  The simulated user is played by the judge the run already uses; the trial's `output` then carries the transcript.
 - Assertions can be code scorers: `http` (POST trial to the URL) runs everywhere, `script` (a local command)
   runs only in `hyperion eval run`. The server refuses a `script` assertion on every write (suite and case
   create and patch, `PUT …/by-key/{key}/source`, import) with `400 invalid_request` at the assertion's pointer.
@@ -161,6 +163,9 @@ prove `email_verified: true`. The callback sets the same session cookie as passw
   reason, judgeId, costMicroUsd: integer|null, assertion, createdAt}` (`assertion` is the assertion the
   score came from; for a template it carries the resolved `version` and `language`; scores written
   before migration 0018 have no snapshot, so `assertion` is `null` there).
+  `TargetOutput` on a simulated case also carries `conversation: [{role, text, toolCalls: [{name, arguments}]}]` —
+  the whole transcript — and `conversationEnd: "goal_met"|"gave_up"|"max_turns"`; both are absent on ordinary trials and
+  on rows written before they existed.
 - Cost: a model with no row in the price table costs an unknown amount. Its `costMicroUsd` is `null` and every sum that
   includes it carries `isCostPartial: true` — the sum is a lower bound, never a zero standing in for a price. A `Score`'s
   `costMicroUsd` is `null` when the judge model is unpriced and `0` for a rule or a human, which cost nothing. `RunSummary`

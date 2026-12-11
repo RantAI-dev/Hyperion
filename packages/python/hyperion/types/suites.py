@@ -23,10 +23,19 @@ class ChatMessage(TypedDict):
     content: str
 
 
+class SimulateSpec(TypedDict, total=False):
+    persona: str
+    goal: str
+    maxTurns: int
+    openingMessage: str | None
+    language: str | None
+
+
 class CaseSpec(TypedDict, total=False):
     key: str
     description: str | None
     input: Any
+    simulate: SimulateSpec | None
     vars: dict[str, Any]
     expected: str | None
     context: list[str]

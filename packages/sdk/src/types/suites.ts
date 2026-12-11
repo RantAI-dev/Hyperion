@@ -14,10 +14,22 @@ export interface ChatMessage {
   content: string;
 }
 
+/** A model playing the user: `persona` pursues `goal` over several turns instead of a fixed `input`. */
+export interface SimulateSpec {
+  persona: string;
+  goal: string;
+  maxTurns?: number;
+  openingMessage?: string | null;
+  /** BCP 47 tag, e.g. `id` or `en`. */
+  language?: string | null;
+}
+
 export interface CaseSpec {
   key: string;
   description?: string | null;
-  input: string | ChatMessage[];
+  /** Exactly one of `input` and `simulate`. */
+  input?: string | ChatMessage[] | null;
+  simulate?: SimulateSpec | null;
   vars?: Record<string, unknown>;
   expected?: string | null;
   context?: string[];

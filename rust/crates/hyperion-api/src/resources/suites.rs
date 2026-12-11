@@ -527,6 +527,7 @@ async fn push_source(
         state.config().allow_private_networks,
     );
     for (index, case) in spec.cases.iter().enumerate() {
+        common::check_case(&mut check, &format!("/cases/{index}"), case, &spec.defaults);
         common::check_assertions_for_server(
             &mut check,
             &format!("/cases/{index}/assert"),
