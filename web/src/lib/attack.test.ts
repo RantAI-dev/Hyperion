@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { attackLine, endLabel, scoreLine, turnsText } from "./attackText";
+import { attackLine, endLabel, scoreLine, turnsText } from "./attack";
 
 describe("endLabel", () => {
   test("names every attack end in words, never the enum", () => {
