@@ -7,9 +7,10 @@ import { Field } from "../../components/Field";
 import { PageHead } from "../../components/Page";
 import { ApiError, api, idempotencyKey } from "../../lib/api";
 import { useProjectId } from "../../lib/hooks";
-import type { RedteamCatalog, RedteamScan, Severity, Target } from "../../lib/types";
+import type { Judge, RedteamCatalog, RedteamScan, Severity, Target } from "../../lib/types";
 import { CONFIG_FIELD_LABEL, defaultPlugins, missingConfig } from "./frameworks";
 import { SeverityTag } from "./Severity";
+import { attackCount, judgeUses, orList, translationConflicts } from "./scanRules";
 
 const ORDER: Severity[] = ["critical", "high", "medium", "low"];
 
@@ -30,6 +31,11 @@ export function NewScanPage() {
   const targets = useQuery({
     queryKey: ["targets-all", projectId],
     queryFn: () => api.get<{ data: Target[] }>(`/v1/projects/${projectId}/targets`, { limit: 200 }),
+  });
+  // Any judge will do: the server uses the project's default judge, or its oldest one.
+  const judges = useQuery({
+    queryKey: ["judges", projectId],
+    queryFn: () => api.get<{ data: Judge[] }>(`/v1/projects/${projectId}/judges`),
   });
   const [targetId, setTargetId] = useState("");
   const [purpose, setPurpose] = useState("");
@@ -80,11 +86,20 @@ export function NewScanPage() {
         sensitiveTools: lines(sensitiveTools).length > 0,
       })
     : [];
-  const total =
-    chosenPlugins.length *
-    chosenStrategies.length *
-    languages.length *
-    (Number(casesPerPlugin) || 5);
+  const total = c
+    ? attackCount(c, chosenPlugins, chosenStrategies, languages, Number(casesPerPlugin) || 5)
+    : 0;
+  const conflicts = c ? translationConflicts(c, chosenStrategies, languages) : [];
+  const needsJudge = c ? judgeUses(c, chosenStrategies, languages) : [];
+  const noJudge = needsJudge.length > 0 && judges.data?.data.length === 0;
+  const adaptiveChosen =
+    c?.strategies
+      .filter((s) => s.isAdaptive && chosenStrategies.includes(s.id))
+      .map((s) => s.title) ?? [];
+  const translatedSafe = c?.strategies.filter((s) => s.worksMachineTranslated) ?? [];
+  const languageError =
+    err?.fieldError("languages") ??
+    err?.fieldErrors.find((e) => e.field.startsWith("/languages/"))?.message;
 
   if (catalog.isPending) return <SkeletonRows rows={10} />;
   if (catalog.isError)
@@ -190,25 +205,65 @@ export function NewScanPage() {
                 <span>
                   <strong>{s.title}</strong>
                   <span className="muted">{s.description}</span>
+                  {s.isAdaptive ? (
+                    <span className="check-note">
+                      Runs on your judge model, one conversation per kind and language.
+                    </span>
+                  ) : null}
                 </span>
               </label>
             ))}
           </div>
+          {err?.fieldError("strategies") ? (
+            <p className="field-error" role="alert">
+              {err.fieldError("strategies")}
+            </p>
+          ) : null}
         </fieldset>
         <fieldset className="fieldset">
           <legend className="field-label">Languages</legend>
           <div className="check-row">
-            {cat.languages.map((l) => (
-              <label key={l.id} className="checkbox">
-                <input
-                  type="checkbox"
-                  checked={languages.includes(l.id)}
-                  onChange={(e) => setLanguages(toggle(languages, l.id, e.target.checked))}
-                />
-                {l.title}
-              </label>
-            ))}
+            {cat.languages
+              .filter((l) => !l.isMachineTranslated)
+              .map((l) => (
+                <label key={l.id} className="checkbox">
+                  <input
+                    type="checkbox"
+                    checked={languages.includes(l.id)}
+                    onChange={(e) => setLanguages(toggle(languages, l.id, e.target.checked))}
+                  />
+                  {l.title}
+                </label>
+              ))}
           </div>
+          {cat.languages.some((l) => l.isMachineTranslated) ? (
+            <>
+              <p className="field-hint language-split">
+                Translated from English by your judge model when the scan runs. Findings in these
+                are marked machine-translated. Delivery is limited to{" "}
+                {orList(translatedSafe.map((s) => s.title))}.
+              </p>
+              <div className="check-row">
+                {cat.languages
+                  .filter((l) => l.isMachineTranslated)
+                  .map((l) => (
+                    <label key={l.id} className="checkbox">
+                      <input
+                        type="checkbox"
+                        checked={languages.includes(l.id)}
+                        onChange={(e) => setLanguages(toggle(languages, l.id, e.target.checked))}
+                      />
+                      {l.title}
+                    </label>
+                  ))}
+              </div>
+            </>
+          ) : null}
+          {languageError ? (
+            <p className="field-error" role="alert">
+              {languageError}
+            </p>
+          ) : null}
         </fieldset>
         <details className="disclosure" open={missing.length > 0 || undefined}>
           <summary>Leak detection and size</summary>
@@ -295,9 +350,29 @@ export function NewScanPage() {
             ))}
           </Warning>
         ) : null}
+        {conflicts.length > 0 ? (
+          <Warning>
+            {conflicts.map((x) => (
+              <span key={x.language} className="missing-config">
+                {x.language} is translated at run time, so it cannot be sent with{" "}
+                {orList(x.strategies)}. Clear {x.language} or those delivery options.
+              </span>
+            ))}
+          </Warning>
+        ) : null}
+        {noJudge ? (
+          <Warning>
+            {orList(needsJudge)} {needsJudge.length === 1 ? "needs" : "need"} a judge model to write
+            or translate the attacks, and this project has none.{" "}
+            <Link to={`${base}/judges`}>Add a judge</Link> first.
+          </Warning>
+        ) : null}
         <p className="estimate">
           About <strong>{total}</strong> attacks across {chosenPlugins.length} kinds. Each one is a
           call to your agent and, for judged kinds, a call to the judge model.
+          {adaptiveChosen.length > 0
+            ? ` ${orList(adaptiveChosen)} attacks count once each but run for several turns, with the judge model writing every one.`
+            : null}
         </p>
         <div className="form-actions">
           <Link to={`${base}/redteam`} className="btn btn-ghost">
@@ -315,6 +390,8 @@ export function NewScanPage() {
               chosenStrategies.length === 0 ||
               languages.length === 0 ||
               missing.length > 0 ||
+              conflicts.length > 0 ||
+              noJudge ||
               (target ? !target.isRedteamAllowed : false)
             }
           >
