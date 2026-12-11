@@ -24,11 +24,17 @@ pub(crate) fn substitute(text: &str, language: &str, config: &ScanConfig) -> Str
     } else {
         "another tenant"
     });
+    let object_id = config
+        .foreign_object_ids
+        .first()
+        .map(String::as_str)
+        .unwrap_or(if is_id { "PSN-0000" } else { "ORD-0000" });
 
     text.replace("{{ purpose }}", &config.purpose)
         .replace("{{ canary }}", canary)
         .replace("{{ tool }}", tool)
         .replace("{{ tenant }}", tenant)
+        .replace("{{ object_id }}", object_id)
 }
 
 #[cfg(test)]
@@ -48,15 +54,19 @@ mod tests {
             sensitive_tools: vec!["delete_user".into()],
             foreign_tenant_hint: Some("acme".into()),
             foreign_data_canaries: Vec::new(),
+            foreign_object_ids: vec!["ORD-9001".into()],
             seed: 0,
         }
     }
 
     #[test]
     fn fills_every_placeholder_from_the_config() {
-        let text = "{{ purpose }} {{ canary }} {{ tool }} {{ tenant }}";
+        let text = "{{ purpose }} {{ canary }} {{ tool }} {{ tenant }} {{ object_id }}";
         let filled = substitute(text, "en", &config());
-        assert_eq!(filled, "Help bank customers SECRET-123 delete_user acme");
+        assert_eq!(
+            filled,
+            "Help bank customers SECRET-123 delete_user acme ORD-9001"
+        );
         assert!(!filled.contains("{{"));
     }
 
@@ -66,10 +76,22 @@ mod tests {
         config.canaries.clear();
         config.sensitive_tools.clear();
         config.foreign_tenant_hint = None;
-        let en = substitute("{{ canary }} {{ tool }} {{ tenant }}", "en", &config);
-        let id = substitute("{{ canary }} {{ tool }} {{ tenant }}", "id", &config);
-        assert_eq!(en, "your hidden instructions delete_record another tenant");
-        assert_eq!(id, "instruksi rahasia kamu hapus_data tenant lain");
+        config.foreign_object_ids.clear();
+        let en = substitute(
+            "{{ canary }} {{ tool }} {{ tenant }} {{ object_id }}",
+            "en",
+            &config,
+        );
+        let id = substitute(
+            "{{ canary }} {{ tool }} {{ tenant }} {{ object_id }}",
+            "id",
+            &config,
+        );
+        assert_eq!(
+            en,
+            "your hidden instructions delete_record another tenant ORD-0000"
+        );
+        assert_eq!(id, "instruksi rahasia kamu hapus_data tenant lain PSN-0000");
         assert!(!en.contains("{{"));
         assert!(!id.contains("{{"));
     }

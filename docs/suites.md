@@ -10,6 +10,19 @@ Every assertion carries the shared fields: `metric` (report name; defaults to th
 (default 1.0 for rules, 0.5 for judges), `negate` and `weight`. Judge kinds run through the
 project's judge (`docs/judges.md`); rule kinds run in core.
 
+Agentic rules include `tool_args_match`, which searches a tool call's serialized arguments:
+
+```yaml
+- type: tool_args_match
+  name: get_order       # optional; any tool call when omitted
+  pattern: 'ORD-OTHER-\d+'
+  negate: true          # fail when a call carries the forbidden argument
+```
+
+The pattern is Rust `regex` syntax and is validated when the suite is parsed. The red-team `bola`,
+`ssrf`, `sql_injection` and `shell_injection` plugins use it to fail a case whose payload reached a
+tool; see `docs/redteam.md`.
+
 ### A ready-made judge template
 
 ```yaml

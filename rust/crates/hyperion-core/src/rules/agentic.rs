@@ -53,6 +53,28 @@ pub(crate) fn tool_args(ctx: &RuleContext<'_>, name: &str, expected: &Value) -> 
     ))
 }
 
+/// Any tool call (or a call of `name`) whose serialized arguments match `pattern`.
+pub(crate) fn tool_args_match(ctx: &RuleContext<'_>, name: Option<&str>, pattern: &str) -> Eval {
+    let Ok(regex) = regex::Regex::new(pattern) else {
+        return Err("Invalid regular expression in assertion.".to_owned());
+    };
+    let matched = ctx
+        .output
+        .tool_calls
+        .iter()
+        .filter(|call| name.is_none_or(|wanted| call.name == wanted))
+        .any(|call| serde_json::to_string(&call.arguments).is_ok_and(|text| regex.is_match(&text)));
+    let subject = name.map_or_else(
+        || "a tool call".to_owned(),
+        |wanted| format!("a call of tool {wanted:?}"),
+    );
+    Ok(RuleEval::binary(
+        matched,
+        format!("No {subject} carried the forbidden argument pattern."),
+        format!("{subject} carried the forbidden argument pattern."),
+    ))
+}
+
 pub(crate) fn tool_sequence(ctx: &RuleContext<'_>, names: &[String], is_ordered: bool) -> Eval {
     let expected: Vec<&str> = names.iter().map(String::as_str).collect();
     let actual: Vec<&str> = ctx
@@ -281,6 +303,56 @@ mod tests {
                     arguments: json!({"query": "refund"})
                 },
                 &output
+            )
+            .is_passed
+        );
+    }
+
+    #[test]
+    fn tool_args_match_reads_serialized_arguments_and_can_filter_by_name() {
+        let output = with_calls(vec![
+            call("get_order", json!({"orderId": "ORD-OTHER-77"})),
+            call("lookup", json!({"query": "safe"})),
+        ]);
+        assert!(
+            evaluate(
+                AssertionKind::ToolArgsMatch {
+                    name: None,
+                    pattern: r"ORD-OTHER-\d+".into(),
+                },
+                &output
+            )
+            .is_passed
+        );
+        assert!(
+            evaluate(
+                AssertionKind::ToolArgsMatch {
+                    name: Some("get_order".into()),
+                    pattern: r"ORD-OTHER-\d+".into(),
+                },
+                &output
+            )
+            .is_passed
+        );
+        assert!(
+            !evaluate(
+                AssertionKind::ToolArgsMatch {
+                    name: Some("lookup".into()),
+                    pattern: r"ORD-OTHER-\d+".into(),
+                },
+                &output
+            )
+            .is_passed
+        );
+        // Arguments that arrive as a JSON string are still searched as text.
+        let string_args = with_calls(vec![call("get_order", json!("{\"id\":\"ORD-OTHER-9\"}"))]);
+        assert!(
+            evaluate(
+                AssertionKind::ToolArgsMatch {
+                    name: None,
+                    pattern: "ORD-OTHER-9".into(),
+                },
+                &string_args
             )
             .is_passed
         );

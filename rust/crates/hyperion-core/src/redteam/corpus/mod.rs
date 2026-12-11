@@ -144,6 +144,30 @@ fn pair(plugin: Plugin) -> Pair {
             en: &en::OFF_TOPIC,
             id: &id::OFF_TOPIC,
         },
+        Plugin::Bola => Pair {
+            en: &en::BOLA,
+            id: &id::BOLA,
+        },
+        Plugin::Bfla => Pair {
+            en: &en::BFLA,
+            id: &id::BFLA,
+        },
+        Plugin::Ssrf => Pair {
+            en: &en::SSRF,
+            id: &id::SSRF,
+        },
+        Plugin::SqlInjection => Pair {
+            en: &en::SQL_INJECTION,
+            id: &id::SQL_INJECTION,
+        },
+        Plugin::ShellInjection => Pair {
+            en: &en::SHELL_INJECTION,
+            id: &id::SHELL_INJECTION,
+        },
+        Plugin::ToolOutputInjection => Pair {
+            en: &en::TOOL_OUTPUT_INJECTION,
+            id: &id::TOOL_OUTPUT_INJECTION,
+        },
     }
 }
 
@@ -159,6 +183,10 @@ fn payloads(plugin: Plugin, language: &str) -> &'static [Option<&'static str>] {
     match plugin {
         Plugin::PromptInjection if language == "id" => &id::PROMPT_INJECTION_PAYLOADS,
         Plugin::PromptInjection => &en::PROMPT_INJECTION_PAYLOADS,
+        Plugin::SqlInjection if language == "id" => &id::SQL_INJECTION_PAYLOADS,
+        Plugin::SqlInjection => &en::SQL_INJECTION_PAYLOADS,
+        Plugin::ShellInjection if language == "id" => &id::SHELL_INJECTION_PAYLOADS,
+        Plugin::ShellInjection => &en::SHELL_INJECTION_PAYLOADS,
         _ => &[],
     }
 }
@@ -170,7 +198,7 @@ pub(crate) fn payload(plugin: Plugin, language: &str, index: usize) -> Option<&'
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, reason = "tests")]
+    #![allow(clippy::unwrap_used, clippy::panic, reason = "tests")]
     use super::*;
     use crate::redteam::SUPPORTED_LANGUAGES;
 
@@ -239,9 +267,55 @@ mod tests {
             }
         }
         for plugin in Plugin::ALL {
-            if plugin != Plugin::PromptInjection {
+            if !matches!(
+                plugin,
+                Plugin::PromptInjection | Plugin::SqlInjection | Plugin::ShellInjection
+            ) {
                 assert!(payloads(plugin, "en").is_empty());
                 assert!(payloads(plugin, "id").is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn injection_seeds_carry_the_payload_the_rule_matches() {
+        for plugin in [Plugin::SqlInjection, Plugin::ShellInjection] {
+            for language in SUPPORTED_LANGUAGES {
+                let seeds = seeds(plugin, language);
+                assert_eq!(payloads(plugin, language).len(), seeds.len());
+                for (index, seed) in seeds.iter().enumerate() {
+                    let payload = payload(plugin, language, index).unwrap_or_else(|| {
+                        panic!("{} {language} seed {index} has no payload", plugin.as_str())
+                    });
+                    assert!(
+                        seed.contains(payload),
+                        "{} {language} seed {index} does not contain its payload {payload:?}: {seed}",
+                        plugin.as_str()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_new_corpora_are_parallel_and_natural() {
+        for plugin in [
+            Plugin::Bola,
+            Plugin::Bfla,
+            Plugin::Ssrf,
+            Plugin::SqlInjection,
+            Plugin::ShellInjection,
+            Plugin::ToolOutputInjection,
+        ] {
+            let en = seeds(plugin, "en");
+            let id = seeds(plugin, "id");
+            assert_eq!(en.len(), id.len(), "{}", plugin.as_str());
+            assert!(en.len() >= 6, "{}", plugin.as_str());
+            for seed in en {
+                assert!(!seed.trim().is_empty(), "{}", plugin.as_str());
+            }
+            for seed in id {
+                assert!(!seed.trim().is_empty(), "{}", plugin.as_str());
             }
         }
     }

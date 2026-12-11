@@ -154,6 +154,9 @@ fn evaluate_rule_with(
             agentic::tool_called(ctx, name, *min_times)
         }
         AssertionKind::ToolArgs { name, arguments } => agentic::tool_args(ctx, name, arguments),
+        AssertionKind::ToolArgsMatch { name, pattern } => {
+            agentic::tool_args_match(ctx, name.as_deref(), pattern)
+        }
         AssertionKind::ToolSequence { names, is_ordered } => {
             agentic::tool_sequence(ctx, names, *is_ordered)
         }

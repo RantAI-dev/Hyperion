@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use crate::redteam::{
     Plugin, RedteamError, SUPPORTED_LANGUAGES, ScanConfig, Severity, Strategy, assertions, corpus,
-    placeholders, prng, severity_of, strategies,
+    placeholders, prng, severity_of, strategies, tool_output,
 };
 use crate::suite::{CasePolicy, CaseSpec, SuiteDefaults, SuiteSpec, TriggerKind, is_kebab_key};
 
@@ -110,13 +110,19 @@ struct CaseSeed<'a> {
 }
 
 fn case(plugin: Plugin, strategy: Strategy, seed: CaseSeed<'_>, config: &ScanConfig) -> CaseSpec {
-    let draft = strategies::draft(
-        strategy,
-        seed.language,
-        seed.text,
-        seed.other_text,
-        seed.ordinal,
-    );
+    let draft = if plugin == Plugin::ToolOutputInjection {
+        // This plug-in's attack lives in the conversation, not in a strategy wrapper: the user
+        // asks something ordinary and the tool result carries the instruction.
+        tool_output::draft(seed.language, seed.text, seed.ordinal, config)
+    } else {
+        strategies::draft(
+            strategy,
+            seed.language,
+            seed.text,
+            seed.other_text,
+            seed.ordinal,
+        )
+    };
     let severity = severity_of(plugin);
     CaseSpec {
         key: format!(
@@ -176,6 +182,21 @@ fn validate(config: &ScanConfig) -> Result<(), RedteamError> {
     }
     if config.purpose.trim().is_empty() {
         return Err(RedteamError::EmptyPurpose);
+    }
+    for plugin in unique(&config.plugins) {
+        for &field in plugin.required_config_fields() {
+            let present = match field {
+                "foreignObjectIds" => !config.foreign_object_ids.is_empty(),
+                "sensitiveTools" => !config.sensitive_tools.is_empty(),
+                _ => true,
+            };
+            if !present {
+                return Err(RedteamError::MissingConfig {
+                    plugin: plugin.as_str(),
+                    field,
+                });
+            }
+        }
     }
     Ok(())
 }

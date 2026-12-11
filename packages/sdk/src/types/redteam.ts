@@ -3,8 +3,27 @@ import type { RunStatus } from "./runs";
 
 // ---- Red team -------------------------------------------------------------------------------------
 
+export type Framework = "owasp_llm_2025" | "owasp_agentic_2026" | "nist_ai_rmf" | "mitre_atlas";
+
+export interface FrameworkRef {
+  framework: Framework;
+  id: string;
+  name: string;
+}
+
+export interface FrameworkCount extends FrameworkRef {
+  count: number;
+}
+
 export interface RedteamCatalog {
-  plugins: { id: string; title: string; severity: Severity; description: string }[];
+  plugins: {
+    id: string;
+    title: string;
+    severity: Severity;
+    description: string;
+    frameworks: FrameworkRef[];
+    requiredConfigFields: string[];
+  }[];
   strategies: { id: string; title: string; description: string }[];
   languages: { id: string; title: string }[];
 }
@@ -20,6 +39,7 @@ export interface RedteamFinding {
   language: string;
   severity: Severity;
   summary: string;
+  frameworks: FrameworkRef[];
   createdAt: Instant;
 }
 
@@ -33,11 +53,13 @@ export interface RedteamScan {
     languages: string[];
     casesPerPlugin?: number;
     purpose: string;
+    foreignObjectIds?: string[];
   };
   status: RunStatus;
   suiteId: Id | null;
   runId: Id | null;
   findingsCount: number;
+  frameworkCounts?: FrameworkCount[];
   createdAt: Instant;
   findings?: RedteamFinding[];
 }
