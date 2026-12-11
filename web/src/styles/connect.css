@@ -1,0 +1,138 @@
+/* Connect an agent: numbered setup steps, code to copy, and the wait for the first trace. */
+
+.setup-steps {
+  counter-reset: step;
+  list-style: none;
+  margin: 0 0 var(--s-6);
+  padding: 0;
+  display: grid;
+  gap: var(--s-6);
+  max-width: 52rem;
+}
+
+.setup-steps > li {
+  counter-increment: step;
+  display: grid;
+  gap: var(--s-3);
+  padding-left: var(--s-7);
+  position: relative;
+}
+
+/* The steps are a real sequence, so the number is content, set in the heading's line. */
+.setup-steps > li::before {
+  content: counter(step);
+  position: absolute;
+  left: 0;
+  top: 0.1rem;
+  width: 1.75rem;
+  height: 1.75rem;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--grid);
+  border-radius: 50%;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-2);
+  background: var(--paper-raised);
+}
+
+.setup-steps h2 {
+  font-size: var(--text-lg);
+}
+
+.setup-steps p {
+  margin: 0;
+  max-width: 68ch;
+}
+
+.choice-grid {
+  grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr));
+}
+
+.choice-grid .muted {
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+
+.code-block {
+  position: relative;
+}
+
+/* Setup code is read top to bottom and copied whole; a scroll box inside the page hides half of it. */
+.code-block .code {
+  padding-right: 6rem;
+  max-height: none;
+}
+
+.code-block-copy {
+  position: absolute;
+  top: var(--s-2);
+  right: var(--s-2);
+}
+
+.setup-wait {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-3);
+  padding: var(--s-4);
+  border: 1px dashed var(--grid);
+  border-radius: var(--radius);
+  background: var(--paper-raised);
+}
+
+.setup-wait[data-done] {
+  border-style: solid;
+  border-color: var(--green);
+  background: var(--green-tint);
+}
+
+.setup-wait p {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+}
+
+.setup-pulse {
+  width: 0.625rem;
+  height: 0.625rem;
+  border-radius: 50%;
+  background: var(--blue);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .setup-pulse {
+    animation: setup-pulse 1.6s var(--ease-out) infinite;
+  }
+}
+
+@keyframes setup-pulse {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in oklch, var(--blue) 45%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 0.6rem color-mix(in oklch, var(--blue) 0%, transparent);
+  }
+}
+
+@media (max-width: 40rem) {
+  .setup-steps > li {
+    padding-left: 2.25rem;
+  }
+
+  .setup-steps > li::before {
+    width: 1.5rem;
+    height: 1.5rem;
+    top: 0;
+    font-size: var(--text-xs);
+  }
+
+  .code-block .code {
+    padding-right: var(--s-4);
+    padding-top: 2.75rem;
+  }
+}

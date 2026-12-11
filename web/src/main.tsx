@@ -13,6 +13,7 @@ import "./styles/library.css";
 import "./styles/playground.css";
 import "./styles/guard.css";
 import "./styles/settings.css";
+import "./styles/connect.css";
 
 try {
   const theme = localStorage.getItem("hyperion.theme");
