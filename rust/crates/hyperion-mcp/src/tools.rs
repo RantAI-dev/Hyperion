@@ -271,7 +271,7 @@ pub fn tools() -> Vec<Tool> {
         read(
             "compare_runs",
             "Compare runs",
-            "Compare a run with its baseline run, or with `baseRunId` when given: the pass-rate delta and the per-case regressions between the two. Both runs must have finished; an unfinished or failed run is answered with a reason, not an error.",
+            "Compare a run with its baseline run, or with `baseRunId` when given: the pass-rate delta and the per-case regressions between the two. A run that is still queued or running is the error `run_not_finished` (call again later); a run that failed or was cancelled has no summary, so `comparison` is null and `reason` says which side and why.",
             &[
                 project(),
                 ("runId", string("The head run to compare.")),

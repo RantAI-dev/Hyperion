@@ -216,8 +216,8 @@ fn error_result(text: impl Into<String>) -> CallToolResult {
     CallToolResult::error(vec![ContentBlock::text(text.into())])
 }
 
-/// A suite's id from its key: `list_suites` is the only route that names suites by key, so the
-/// scan pages over it. The page size and the page count bound one lookup.
+/// A suite's id from its key, in one filtered list call. A project suite and an inherited org or
+/// platform suite may share a key; then the caller must name the suite by id.
 async fn suite_id<B: Backend>(
     backend: &B,
     project_id: &str,
@@ -228,37 +228,32 @@ async fn suite_id<B: Backend>(
         return Ok(suite_id.to_owned());
     }
     let key = need_text("start_run", args, "suiteKey")?;
-    let mut cursor: Option<String> = None;
-    for _ in 0..5 {
-        let page_args = json!({"limit": "200", "cursor": cursor.take()});
-        let path = query(
-            &format!("/v1/projects/{}/suites", encode(project_id)),
-            &Arguments(&page_args),
-            &["limit", "cursor"],
-        );
-        let page = api(backend, "GET", &path, auth, None).await?;
-        if let Some(data) = page.get("data").and_then(Value::as_array)
-            && let Some(suite) = data
-                .iter()
-                .find(|suite| suite.get("key").and_then(Value::as_str) == Some(key))
-        {
-            return suite
-                .get("id")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-                .ok_or_else(|| error_result("internal: The suite has no id."));
-        }
-        cursor = page
-            .get("nextCursor")
+    let filter = json!({"key": key, "limit": "2"});
+    let path = query(
+        &format!("/v1/projects/{}/suites", encode(project_id)),
+        &Arguments(&filter),
+        &["key", "limit"],
+    );
+    let page = api(backend, "GET", &path, auth, None).await?;
+    let matches: Vec<&Value> = page
+        .get("data")
+        .and_then(Value::as_array)
+        .map(|data| data.iter().collect())
+        .unwrap_or_default();
+    match matches.as_slice() {
+        [] => Err(error_result(format!(
+            "not_found: No suite has key `{key}`. Use `list_suites` to find one."
+        ))),
+        [suite] => suite
+            .get("id")
             .and_then(Value::as_str)
-            .map(str::to_owned);
-        if cursor.is_none() {
-            break;
-        }
+            .map(str::to_owned)
+            .ok_or_else(|| error_result("internal: The suite has no id.")),
+        _ => Err(error_result(format!(
+            "conflict: More than one suite has key `{key}` (a project suite and an inherited one). \
+             Pass `suiteId` instead; `list_suites` shows each suite's id and level."
+        ))),
     }
-    Err(error_result(format!(
-        "not_found: No suite has key `{key}`. Use `list_suites` to find one."
-    )))
 }
 
 /// A target's id from its key: the routes accept either, so this is one lookup.
@@ -1189,7 +1184,7 @@ mod tests {
             Some(json!({"suiteId": "suite-1", "targetId": "target-1"}))
         );
 
-        // A suite key resolves by scanning the list.
+        // A suite key resolves with one filtered list call.
         let fake = Fake::with(vec![
             Reply::Ok(
                 StatusCode::OK,
@@ -1209,7 +1204,7 @@ mod tests {
         let calls = fake.calls();
         assert_eq!(
             calls[0].1,
-            format!("/v1/projects/{PROJECT}/suites?limit=200")
+            format!("/v1/projects/{PROJECT}/suites?key=support-bot&limit=2")
         );
         assert_eq!(
             calls[1].2,
@@ -1231,6 +1226,27 @@ mod tests {
         assert!(is_error(&result));
         assert!(text(&result).contains("not_found"), "{}", text(&result));
         assert_eq!(fake.calls().len(), 1, "no run starts without a suite");
+
+        // A key shared by a project suite and an inherited one asks for the id.
+        let fake = Fake::with(vec![Reply::Ok(
+            StatusCode::OK,
+            json!({"data": [{"id": "suite-1", "key": "base"}, {"id": "suite-2", "key": "base"}],
+                   "nextCursor": null}),
+        )]);
+        let result = dispatch(
+            &fake,
+            "start_run",
+            json!({"projectId": PROJECT, "suiteKey": "base", "targetId": "target-1"}),
+            None,
+        )
+        .await;
+        assert!(is_error(&result));
+        assert!(text(&result).contains("suiteId"), "{}", text(&result));
+        assert_eq!(
+            fake.calls().len(),
+            1,
+            "no run starts with an ambiguous suite"
+        );
 
         // A prompt key resolves to the id for the version route.
         let fake = Fake::with(vec![

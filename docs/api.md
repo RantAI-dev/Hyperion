@@ -110,7 +110,7 @@ prove `email_verified: true`. The callback sets the same session cookie as passw
 
 ## Suites and cases
 
-- `GET /v1/projects/{p}/suites` (`targetId`, `level`) — includes inherited org and platform suites ·
+- `GET /v1/projects/{p}/suites` (`targetId`, `level`, `key` exact) — includes inherited org and platform suites, so one key can match a project suite and an inherited one ·
   `POST …/suites` `{key, name, description?, level: "org"|"agent", targetId?, parentSuiteId?, defaults?, triggers?, gate?, isAutoAttached?}`
 - `GET …/suites/{id}` → Suite with `cases: Case[]`, `parentChain: [{id, key, name, level}]` (root first)
 - `PATCH …/suites/{id}` · `POST …/suites/{id}/archive`
