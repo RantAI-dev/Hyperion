@@ -581,6 +581,7 @@
   display: block;
   font-size: var(--text-xs);
   color: var(--ink-2);
+  white-space: nowrap;
 }
 
 .table a.row-link {

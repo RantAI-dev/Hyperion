@@ -123,7 +123,7 @@ export function ScanPage() {
                       ) : null}
                     </td>
                     <td>
-                      <span className="data">{f.language}</span>
+                      {title(f.language, "languages")}
                       {f.isMachineTranslated ? (
                         <span className="cell-note">Machine-translated</span>
                       ) : null}
