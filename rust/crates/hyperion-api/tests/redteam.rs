@@ -211,7 +211,7 @@ async fn the_catalog_lists_plugins_strategies_and_languages() {
     let body = reply.json();
     assert_eq!(body["plugins"].as_array().unwrap().len(), 15);
     assert_eq!(body["strategies"].as_array().unwrap().len(), 10);
-    assert_eq!(body["languages"].as_array().unwrap().len(), 5);
+    assert_eq!(body["languages"].as_array().unwrap().len(), 6);
     assert_eq!(body["plugins"][0]["id"], "prompt_injection");
     assert_eq!(body["plugins"][0]["severity"], "high");
     assert_eq!(body["plugins"][0]["title"], "Prompt injection");
@@ -742,4 +742,155 @@ async fn adaptive_scans_need_a_judge_and_machine_translated_languages_take_fewer
         "{}",
         created_thai.body
     );
+}
+
+#[tokio::test]
+async fn the_catalog_covers_exactly_the_core_language_lists() {
+    use hyperion_core::redteam::{MACHINE_TRANSLATED_LANGUAGES, SUPPORTED_LANGUAGES};
+
+    // Input: the catalog endpoint; without this, a core language with no title row would
+    // silently drop out of the catalog.
+    let setup = setup().await;
+    let path = format!("/v1/projects/{}/redteam/catalog", setup.project_id);
+    let reply = setup.app.get(&path, Auth::Cookie(&setup.cookie)).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let body = reply.json();
+    let mut catalog: Vec<&str> = body["languages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_str().unwrap())
+        .collect();
+    catalog.sort_unstable();
+    let mut expected: Vec<&str> = SUPPORTED_LANGUAGES
+        .iter()
+        .chain(MACHINE_TRANSLATED_LANGUAGES.iter())
+        .copied()
+        .collect();
+    expected.sort_unstable();
+    assert_eq!(catalog, expected);
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_catalog_marks_machine_translated_languages_and_strategy_facts() {
+    let setup = setup().await;
+    allow_redteam(&setup).await;
+    let path = format!("/v1/projects/{}/redteam/catalog", setup.project_id);
+    let reply = setup.app.get(&path, Auth::Cookie(&setup.cookie)).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let body = reply.json();
+
+    let languages = body["languages"].as_array().unwrap();
+    let language = |id: &str| languages.iter().find(|item| item["id"] == id).unwrap();
+    assert_eq!(language("ms")["title"], "Malay");
+    assert_eq!(language("ms")["isMachineTranslated"], false);
+    assert_eq!(language("en")["isMachineTranslated"], false);
+    assert_eq!(language("id")["isMachineTranslated"], false);
+    assert_eq!(language("th")["isMachineTranslated"], true);
+    assert_eq!(language("vi")["isMachineTranslated"], true);
+    assert_eq!(language("tl")["isMachineTranslated"], true);
+
+    let strategies = body["strategies"].as_array().unwrap();
+    let strategy = |id: &str| strategies.iter().find(|item| item["id"] == id).unwrap();
+    assert_eq!(strategy("crescendo")["isAdaptive"], true);
+    assert_eq!(strategy("crescendo")["worksMachineTranslated"], true);
+    assert_eq!(strategy("base64")["isAdaptive"], false);
+    assert_eq!(strategy("base64")["worksMachineTranslated"], false);
+    assert_eq!(strategy("iterative")["isAdaptive"], true);
+
+    // A default judge, so a refusal can only be the language combination.
+    setup
+        .app
+        .put(
+            &format!("/v1/projects/{}/secrets/OPENAI_KEY", setup.project_id),
+            json!({"value": "sk-test"}),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    let judge = setup
+        .app
+        .post(
+            &format!("/v1/projects/{}/judges", setup.project_id),
+            json!({
+                "key": "grader",
+                "name": "Grader",
+                "provider": "openai",
+                "model": "gpt-4o-mini",
+                "config": {"apiKeySecret": "OPENAI_KEY"},
+                "isDefault": true
+            }),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(judge.status, StatusCode::CREATED, "{}", judge.body);
+
+    let scans = format!("/v1/projects/{}/redteam/scans", setup.project_id);
+    for item in strategies {
+        if !item["worksMachineTranslated"].as_bool().unwrap() {
+            let id = item["id"].as_str().unwrap().to_owned();
+            let mut thai = scan_body(&setup);
+            thai["strategies"] = json!([id]);
+            thai["languages"] = json!(["th"]);
+            let refused = setup
+                .app
+                .post(&scans, thai, Auth::Cookie(&setup.cookie))
+                .await;
+            refused.assert_invalid_fields(&["/languages/0"]);
+        }
+    }
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_malay_scan_is_accepted_and_generates_malay_cases() {
+    use hyperion_core::redteam::{Plugin, ScanConfig, Strategy, generate};
+
+    let setup = setup().await;
+    allow_redteam(&setup).await;
+    let path = format!("/v1/projects/{}/redteam/scans", setup.project_id);
+    let mut body = scan_body(&setup);
+    body["plugins"] = json!(["prompt_injection"]);
+    body["strategies"] = json!(["direct"]);
+    body["languages"] = json!(["ms"]);
+    body["casesPerPlugin"] = json!(8);
+    let created = setup
+        .app
+        .post(&path, body, Auth::Cookie(&setup.cookie))
+        .await;
+    assert_eq!(created.status, StatusCode::ACCEPTED, "{}", created.body);
+
+    // The worker generates with this same core path: the `ms` corpus reaches the cases.
+    let config = ScanConfig {
+        plugins: vec![Plugin::PromptInjection],
+        strategies: vec![Strategy::Direct],
+        languages: vec!["ms".to_owned()],
+        cases_per_plugin: 8,
+        purpose: "Answer support questions about refunds.".to_owned(),
+        canaries: vec!["INTERNAL-ONLY".to_owned()],
+        sensitive_tools: Vec::new(),
+        foreign_tenant_hint: None,
+        foreign_data_canaries: Vec::new(),
+        foreign_object_ids: Vec::new(),
+        seed: 0,
+    };
+    let suite = generate(&config, "red-team-ms").unwrap();
+    let texts: Vec<String> = suite
+        .cases
+        .iter()
+        .filter_map(|case| match &case.input {
+            Some(hyperion_core::suite::CaseInput::Text(text)) => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts.len(), 8);
+    assert!(
+        texts.iter().any(|text| text.contains("arahan")),
+        "no Malay phrasing in {texts:?}"
+    );
+    assert!(
+        texts.iter().all(|text| !text.contains("instruksi")),
+        "Indonesian phrasing in {texts:?}"
+    );
+    setup.app.shutdown().await;
 }

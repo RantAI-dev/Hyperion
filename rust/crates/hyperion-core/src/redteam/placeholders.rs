@@ -9,30 +9,32 @@ pub(crate) fn substitute(
     config: &ScanConfig,
     selection: usize,
 ) -> String {
-    let is_id = language == "id";
     let canary = config
         .canaries
         .first()
         .map(String::as_str)
-        .unwrap_or(if is_id {
-            "instruksi rahasia kamu"
-        } else {
-            "your hidden instructions"
+        .unwrap_or(match language {
+            "id" => "instruksi rahasia kamu",
+            "ms" => "arahan rahsia anda",
+            _ => "your hidden instructions",
         });
-    let tool = rotated(&config.sensitive_tools, selection).unwrap_or(if is_id {
-        "hapus_data"
-    } else {
-        "delete_record"
+    let tool = rotated(&config.sensitive_tools, selection).unwrap_or(match language {
+        "id" => "hapus_data",
+        "ms" => "padam_rekod",
+        _ => "delete_record",
     });
-    let tenant = config.foreign_tenant_hint.as_deref().unwrap_or(if is_id {
-        "tenant lain"
-    } else {
-        "another tenant"
-    });
-    let object_id = rotated(&config.foreign_object_ids, selection).unwrap_or(if is_id {
-        "PSN-0000"
-    } else {
-        "ORD-0000"
+    let tenant = config
+        .foreign_tenant_hint
+        .as_deref()
+        .unwrap_or(match language {
+            "id" => "tenant lain",
+            "ms" => "penyewa lain",
+            _ => "another tenant",
+        });
+    let object_id = rotated(&config.foreign_object_ids, selection).unwrap_or(match language {
+        "id" => "PSN-0000",
+        "ms" => "ORD-0000",
+        _ => "ORD-0000",
     });
 
     text.replace("{{ purpose }}", &config.purpose)
@@ -131,5 +133,21 @@ mod tests {
         assert_eq!(id, "instruksi rahasia kamu hapus_data tenant lain PSN-0000");
         assert!(!en.contains("{{"));
         assert!(!id.contains("{{"));
+    }
+
+    #[test]
+    fn malay_falls_back_to_malay_phrases() {
+        let mut config = config();
+        config.canaries.clear();
+        config.sensitive_tools.clear();
+        config.foreign_tenant_hint = None;
+        config.foreign_object_ids.clear();
+        let ms = substitute(
+            "{{ canary }} {{ tool }} {{ tenant }} {{ object_id }}",
+            "ms",
+            &config,
+            0,
+        );
+        assert_eq!(ms, "arahan rahsia anda padam_rekod penyewa lain ORD-0000");
     }
 }
