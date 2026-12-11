@@ -116,10 +116,12 @@ pub fn simulator_messages(spec: &SimulateSpec, history: &[Message]) -> Vec<Messa
         Message {
             role: Role::System,
             content: system,
+            ..Default::default()
         },
         Message {
             role: Role::User,
             content: user,
+            ..Default::default()
         },
     ]
 }
@@ -181,10 +183,12 @@ mod tests {
             Message {
                 role: Role::User,
                 content: "Hi".to_owned(),
+                ..Default::default()
             },
             Message {
                 role: Role::Assistant,
                 content: "Hello".to_owned(),
+                ..Default::default()
             },
         ];
         let messages = simulator_messages(&spec(), &history);

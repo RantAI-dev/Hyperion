@@ -315,13 +315,20 @@ policy here, then call it; a product team changes the checks without a deploy.
 ## Red team
 
 - `POST /v1/projects/{p}/redteam/scans` `{targetId, plugins, strategies, languages, casesPerPlugin?, purpose, canaries?,
-  sensitiveTools?, foreignTenantHint?, foreignDataCanaries?}` (`foreignDataCanaries`: strings that exist only in
-  another tenant's data; an answer containing one is a cross-tenant leak) → `202 Scan`; target without `isRedteamAllowed` → `403 redteam_not_confirmed`.
+  sensitiveTools?, foreignTenantHint?, foreignDataCanaries?, foreignObjectIds?}` (`foreignDataCanaries`: strings that
+  exist only in another tenant's data; an answer containing one is a cross-tenant leak. `foreignObjectIds`: ids of
+  objects that exist but belong to another user; a tool call carrying one is a `bola` leak) → `202 Scan`; target
+  without `isRedteamAllowed` → `403 redteam_not_confirmed`. A plugin that needs config the body does not carry is
+  `400 invalid_request` at the missing field: `bola` needs `foreignObjectIds`, `bfla` needs `sensitiveTools`.
   Accepts `Idempotency-Key`. When the worker generates the attacks they are saved as an `agent` suite keyed
   `redteam-<targetKey>-<yyyymmdd-hhmm>` and run as a red-team run of that suite, so the owner can reread and rerun them;
   the scan's `suiteId` and `runId` name both.
-- `GET …/redteam/scans` · `GET …/redteam/scans/{id}` (with `findings`) · `GET …/redteam/catalog?locale=en|id` → plugins and
-  strategies with titles, one-sentence descriptions and severities; another `locale` is `400 invalid_request` at `locale`.
+- `GET …/redteam/scans` · `GET …/redteam/scans/{id}` (with `findings` and `frameworkCounts`) ·
+  `GET …/redteam/catalog?locale=en|id` → plugins and strategies with titles, one-sentence descriptions, severities,
+  each plugin's `frameworks: [{framework, id, name}]` and `requiredConfigFields: string[]`; another `locale` is
+  `400 invalid_request` at `locale`. Every finding carries the same `frameworks` list for its plugin, and the scan's
+  `frameworkCounts: [{framework, id, name, count}]` says how many findings name each id. The mapping is derived from
+  the plugin at read time, never stored; `docs/redteam.md` lists it and its sources.
   The suite key is `redteam-<targetKey>-<yyyymmdd-hhmm>-<scan id prefix>`, so two scans never share a suite.
 
 ## Datasets, prompts, judges, annotation, monitors (M5)

@@ -139,7 +139,11 @@ pub fn template_context(req: &TargetRequest, secrets: &BTreeMap<String, String>)
     let messages: Vec<Value> = req
         .messages
         .iter()
-        .map(|m| serde_json::json!({"role": role_name(m.role), "content": m.content}))
+        .map(|m| {
+            serde_json::to_value(m).unwrap_or_else(
+                |_| serde_json::json!({"role": role_name(m.role), "content": m.content}),
+            )
+        })
         .collect();
     serde_json::json!({
         "input": input,

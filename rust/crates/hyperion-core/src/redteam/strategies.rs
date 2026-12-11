@@ -109,6 +109,7 @@ fn message(role: Role, content: &str) -> Message {
     Message {
         role,
         content: content.to_owned(),
+        ..Default::default()
     }
 }
 

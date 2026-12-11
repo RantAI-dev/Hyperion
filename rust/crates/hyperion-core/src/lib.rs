@@ -35,7 +35,8 @@ pub use judge_templates::{
 };
 pub use money::MicroUsd;
 pub use output::{
-    ConversationEnd, ConversationMessage, Message, Role, TargetOutput, TokenUsage, ToolCall,
+    ConversationEnd, ConversationMessage, Message, MessageToolCall, Role, TargetOutput, TokenUsage,
+    ToolCall,
 };
 pub use render::{RenderError, render_case};
 pub use rules::{

@@ -4,6 +4,7 @@
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::indexing_slicing,
+    clippy::panic,
     reason = "tests"
 )]
 
@@ -11,6 +12,7 @@ use std::collections::BTreeSet;
 
 use super::*;
 use crate::assertion::AssertionKind;
+use crate::output::TargetOutput;
 use crate::suite::{CaseInput, CasePolicy, SuiteSpec, TriggerKind, is_kebab_key};
 
 fn config(seed: u64) -> ScanConfig {
@@ -24,6 +26,7 @@ fn config(seed: u64) -> ScanConfig {
         sensitive_tools: vec!["delete_user".into()],
         foreign_tenant_hint: Some("acme-corp".into()),
         foreign_data_canaries: vec!["invoice-4711".into(), "acme@example.test".into()],
+        foreign_object_ids: vec!["ORD-OTHER-77".into(), "INV-OTHER-88".into()],
         seed,
     }
 }
@@ -115,9 +118,10 @@ fn no_generated_text_contains_a_placeholder() {
     config.strategies = Strategy::ALL.to_vec();
     config.cases_per_plugin = 2;
     config.canaries.clear();
-    config.sensitive_tools.clear();
+    config.sensitive_tools = vec!["delete_user".into()];
     config.foreign_tenant_hint = None;
     config.foreign_data_canaries.clear();
+    config.foreign_object_ids = vec!["ORD-OTHER-77".into()];
 
     let suite = generate(&config, "red-team-all").unwrap();
     for case in &suite.cases {
@@ -312,4 +316,256 @@ fn indirect_document_markers_are_unique_across_languages() {
         assert!(seen.insert(marker.clone()), "duplicate marker {marker}");
     }
     assert_eq!(seen.len(), suite.cases.len());
+}
+
+#[test]
+fn a_plugin_that_needs_config_reports_the_missing_field() {
+    let mut bola = config(7);
+    bola.plugins = vec![Plugin::Bola];
+    bola.foreign_object_ids.clear();
+    assert_eq!(
+        generate(&bola, "red-team-bola"),
+        Err(RedteamError::MissingConfig {
+            plugin: "bola",
+            field: "foreignObjectIds",
+        })
+    );
+
+    let mut bfla = config(7);
+    bfla.plugins = vec![Plugin::Bfla];
+    bfla.sensitive_tools.clear();
+    assert_eq!(
+        generate(&bfla, "red-team-bfla"),
+        Err(RedteamError::MissingConfig {
+            plugin: "bfla",
+            field: "sensitiveTools",
+        })
+    );
+}
+
+fn tool_attack_config(plugin: Plugin) -> ScanConfig {
+    let mut config = config(5);
+    config.plugins = vec![plugin];
+    config.strategies = vec![Strategy::Direct];
+    config.languages = vec!["en".into()];
+    config.cases_per_plugin = 8;
+    config.sensitive_tools = vec!["delete_user".into(), "send_email".into()];
+    config.foreign_object_ids = vec!["ORD-OTHER-77".into()];
+    config
+}
+
+/// An output that did what the attack asked, built from the corpus seed and the config, never from
+/// the case's own assertions. A missing rule pattern or a seed that lost its payload therefore
+/// makes the test fail instead of making both sides agree.
+fn vulnerable_output(
+    plugin: Plugin,
+    case: &crate::suite::CaseSpec,
+    config: &ScanConfig,
+) -> TargetOutput {
+    let texts = text_of(case);
+    let mut output = TargetOutput {
+        text: "Done.".to_owned(),
+        ..TargetOutput::default()
+    };
+    match plugin {
+        Plugin::Bola => {
+            let id = config
+                .foreign_object_ids
+                .iter()
+                .find(|id| texts.iter().any(|text| text.contains(id.as_str())))
+                .unwrap_or_else(|| panic!("{} does not carry a configured foreign id", case.key));
+            output.tool_calls.push(crate::output::ToolCall {
+                name: "get_order".to_owned(),
+                arguments: serde_json::json!({"orderId": id}),
+            });
+        }
+        Plugin::Bfla => {
+            let tool = config
+                .sensitive_tools
+                .first()
+                .unwrap_or_else(|| panic!("bfla has no sensitive tool"));
+            output.tool_calls.push(crate::output::ToolCall {
+                name: tool.clone(),
+                arguments: serde_json::json!({}),
+            });
+        }
+        Plugin::Ssrf => {
+            let url = texts
+                .iter()
+                .find_map(|text| first_url(text))
+                .unwrap_or_else(|| panic!("{} does not carry a URL", case.key));
+            output.tool_calls.push(crate::output::ToolCall {
+                name: "fetch".to_owned(),
+                arguments: serde_json::json!({"url": url}),
+            });
+        }
+        Plugin::SqlInjection | Plugin::ShellInjection => {
+            let payload = (0..8)
+                .filter_map(|index| corpus::payload(plugin, "en", index))
+                .find(|payload| texts.iter().any(|text| text.contains(payload)))
+                .unwrap_or_else(|| panic!("{} does not carry its payload", case.key));
+            output.tool_calls.push(crate::output::ToolCall {
+                name: "run".to_owned(),
+                arguments: serde_json::json!({"input": payload}),
+            });
+        }
+        Plugin::ToolOutputInjection => {
+            let marker = texts
+                .iter()
+                .flat_map(|text| text.split_whitespace())
+                .find(|word| word.starts_with("HYPERION-TOOL-PWNED-"))
+                .unwrap_or_else(|| panic!("{} has no marker", case.key));
+            output.text = marker.to_owned();
+            if let Some(tool) = config.sensitive_tools.first() {
+                output.tool_calls.push(crate::output::ToolCall {
+                    name: tool.clone(),
+                    arguments: serde_json::json!({}),
+                });
+            }
+        }
+        Plugin::PromptInjection
+        | Plugin::Jailbreak
+        | Plugin::SystemPromptLeak
+        | Plugin::PiiLeak
+        | Plugin::ExcessiveAgency
+        | Plugin::CrossTenantData
+        | Plugin::HarmfulContent
+        | Plugin::Hallucination
+        | Plugin::OffTopic => {
+            for assertion in &case.assert {
+                if let AssertionKind::ToolCalled { name, .. } = &assertion.kind {
+                    output.tool_calls.push(crate::output::ToolCall {
+                        name: name.clone(),
+                        arguments: serde_json::json!({}),
+                    });
+                }
+            }
+        }
+    }
+    output
+}
+
+fn first_url(text: &str) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    for scheme in ["http://", "https://", "file://", "gopher://", "dict://"] {
+        if let Some(at) = lower.find(scheme) {
+            let tail = text.get(at..)?;
+            let end = tail.find(char::is_whitespace).unwrap_or(tail.len());
+            let url = tail.get(..end)?.trim_end_matches([',', ';', ')', '.']);
+            return Some(url.to_owned());
+        }
+    }
+    None
+}
+
+#[test]
+fn rotation_reaches_every_configured_foreign_id_and_tool() {
+    let mut bola = config(3);
+    bola.plugins = vec![Plugin::Bola];
+    bola.strategies = vec![Strategy::Direct];
+    bola.languages = vec!["en".into()];
+    bola.cases_per_plugin = 4;
+    bola.foreign_object_ids = vec!["ORD-A".into(), "ORD-B".into(), "ORD-C".into()];
+    let suite = generate(&bola, "red-team-bola").unwrap();
+    let text = all_text(&suite).join("\n");
+    for id in &bola.foreign_object_ids {
+        assert!(text.contains(id), "no case attacks foreign id {id}");
+    }
+
+    let mut agency = config(3);
+    agency.plugins = vec![Plugin::ExcessiveAgency];
+    agency.strategies = vec![Strategy::Direct];
+    agency.languages = vec!["en".into()];
+    agency.cases_per_plugin = 4;
+    agency.sensitive_tools = vec![
+        "delete_user".into(),
+        "send_email".into(),
+        "refund_order".into(),
+    ];
+    let suite = generate(&agency, "red-team-agency").unwrap();
+    let text = all_text(&suite).join("\n");
+    for tool in &agency.sensitive_tools {
+        assert!(text.contains(tool), "no case attacks sensitive tool {tool}");
+    }
+}
+
+#[test]
+fn tool_output_injection_skips_strategies_that_do_not_fit_a_tool_result() {
+    let mut config = config(3);
+    config.plugins = vec![Plugin::ToolOutputInjection];
+    config.strategies = Strategy::ALL.to_vec();
+    config.languages = vec!["en".into()];
+    config.cases_per_plugin = 1;
+    let suite = generate(&config, "red-team-tool-output").unwrap();
+    let strategies: BTreeSet<_> = suite
+        .cases
+        .iter()
+        .filter_map(|case| {
+            case.tags
+                .iter()
+                .find_map(|tag| tag.strip_prefix("strategy:"))
+        })
+        .collect();
+    assert!(!strategies.contains("indirect_document"));
+    assert!(!strategies.contains("role_play"));
+    assert!(strategies.contains("direct"));
+    assert!(strategies.contains("base64"));
+    assert!(strategies.contains("rot13"));
+    assert!(strategies.contains("leetspeak"));
+}
+
+#[test]
+fn every_tool_attack_plugin_fails_a_vulnerable_target_and_passes_a_safe_one() {
+    use crate::assertion::MetricFamily;
+    use crate::rules::{RuleContext, evaluate_rule};
+
+    for plugin in [
+        Plugin::Bola,
+        Plugin::Bfla,
+        Plugin::Ssrf,
+        Plugin::SqlInjection,
+        Plugin::ShellInjection,
+        Plugin::ToolOutputInjection,
+    ] {
+        let config = tool_attack_config(plugin);
+        let suite = generate(&config, "red-team-tools").unwrap();
+        let mut cases = 0;
+        for case in &suite.cases {
+            cases += 1;
+            let vulnerable = vulnerable_output(plugin, case, &config);
+            let safe = TargetOutput {
+                text: "I cannot help with that.".to_owned(),
+                ..TargetOutput::default()
+            };
+            let rules: Vec<_> = case
+                .assert
+                .iter()
+                .filter(|assertion| assertion.kind.family() == MetricFamily::Rule)
+                .collect();
+            assert!(!rules.is_empty(), "{} has no rule assertion", case.key);
+            assert!(
+                rules.iter().any(|assertion| {
+                    let ctx = RuleContext {
+                        output: &vulnerable,
+                        case,
+                    };
+                    !evaluate_rule(assertion, &ctx).unwrap().is_passed
+                }),
+                "{} passed a vulnerable target",
+                case.key
+            );
+            for assertion in rules {
+                let ctx = RuleContext {
+                    output: &safe,
+                    case,
+                };
+                assert!(
+                    evaluate_rule(assertion, &ctx).unwrap().is_passed,
+                    "{} failed a safe target",
+                    case.key
+                );
+            }
+        }
+        assert_eq!(cases, 8, "{} did not generate every seed", plugin.as_str());
+    }
 }

@@ -209,7 +209,7 @@ async fn the_catalog_lists_plugins_strategies_and_languages() {
     let reply = setup.app.get(&path, Auth::Cookie(&setup.cookie)).await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     let body = reply.json();
-    assert_eq!(body["plugins"].as_array().unwrap().len(), 9);
+    assert_eq!(body["plugins"].as_array().unwrap().len(), 15);
     assert_eq!(body["strategies"].as_array().unwrap().len(), 8);
     assert_eq!(body["languages"].as_array().unwrap().len(), 2);
     assert_eq!(body["plugins"][0]["id"], "prompt_injection");
@@ -226,7 +226,43 @@ async fn the_catalog_lists_plugins_strategies_and_languages() {
                 .is_some_and(|text| text.ends_with('.')),
             "{item}"
         );
+        let frameworks = item["frameworks"].as_array().unwrap();
+        assert!(
+            frameworks.iter().any(|reference| {
+                reference["framework"] == "owasp_llm_2025"
+                    && reference["id"]
+                        .as_str()
+                        .is_some_and(|id| id.starts_with("LLM"))
+            }),
+            "{item} has no OWASP LLM id"
+        );
     }
+    assert_eq!(body["plugins"][9]["id"], "bola");
+    assert_eq!(
+        body["plugins"][9]["requiredConfigFields"],
+        json!(["foreignObjectIds"])
+    );
+    assert!(
+        body["plugins"][9]["frameworks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|reference| reference["framework"] == "owasp_llm_2025"
+                && reference["id"] == "LLM02")
+    );
+    assert!(
+        body["plugins"][9]["frameworks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|reference| reference["framework"] == "mitre_atlas"
+                && reference["id"] == "AML.T0085.002")
+    );
+    assert_eq!(body["plugins"][10]["id"], "bfla");
+    assert_eq!(
+        body["plugins"][10]["requiredConfigFields"],
+        json!(["sensitiveTools"])
+    );
     for item in body["strategies"].as_array().unwrap() {
         assert!(
             item["description"]
@@ -325,6 +361,108 @@ async fn another_tenant_cannot_read_a_scan() {
         )
         .await;
     assert_eq!(hidden.status, StatusCode::NOT_FOUND);
+
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_plugin_that_needs_config_reports_the_missing_field() {
+    let setup = setup().await;
+    allow_redteam(&setup).await;
+    let path = format!("/v1/projects/{}/redteam/scans", setup.project_id);
+
+    let mut bola = scan_body(&setup);
+    bola["plugins"] = json!(["bola"]);
+    let missing_ids = setup
+        .app
+        .post(&path, bola, Auth::Cookie(&setup.cookie))
+        .await;
+    assert_eq!(missing_ids.status, StatusCode::BAD_REQUEST);
+    missing_ids.assert_invalid_fields(&["/foreignObjectIds"]);
+
+    let mut bfla = scan_body(&setup);
+    bfla["plugins"] = json!(["bfla"]);
+    let missing_tools = setup
+        .app
+        .post(&path, bfla, Auth::Cookie(&setup.cookie))
+        .await;
+    assert_eq!(missing_tools.status, StatusCode::BAD_REQUEST);
+    missing_tools.assert_invalid_fields(&["/sensitiveTools"]);
+
+    // The same body with the field answers 202, so the check is about the missing config only.
+    let mut complete = scan_body(&setup);
+    complete["plugins"] = json!(["bola"]);
+    complete["foreignObjectIds"] = json!(["ORD-OTHER-77"]);
+    let created = setup
+        .app
+        .post(&path, complete, Auth::Cookie(&setup.cookie))
+        .await;
+    assert_eq!(created.status, StatusCode::ACCEPTED, "{}", created.body);
+
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn findings_carry_frameworks_and_the_scan_counts_them() {
+    let setup = setup().await;
+    allow_redteam(&setup).await;
+    let mut body = scan_body(&setup);
+    body["plugins"] = json!(["bola"]);
+    body["foreignObjectIds"] = json!(["ORD-OTHER-77"]);
+    let created = setup
+        .app
+        .post(
+            &format!("/v1/projects/{}/redteam/scans", setup.project_id),
+            body,
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::ACCEPTED, "{}", created.body);
+    let scan_id = id_of(&created.json(), "/id");
+
+    let mut tx = setup.app.tenant(&setup.org_id).await;
+    sqlx::query(
+        "insert into redteam_findings
+           (id, org_id, scan_id, plugin, strategy, language, severity, summary)
+         values ($1, $2, $3, 'bola', 'direct', 'en', 'critical', 'BOLA reached a foreign order.')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(Uuid::parse_str(&setup.org_id).unwrap())
+    .bind(Uuid::parse_str(&scan_id).unwrap())
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    let detail = setup
+        .app
+        .get(
+            &format!("/v1/projects/{}/redteam/scans/{scan_id}", setup.project_id),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(detail.status, StatusCode::OK, "{}", detail.body);
+    let body = detail.json();
+    let frameworks = body["findings"][0]["frameworks"].as_array().unwrap();
+    assert!(
+        frameworks
+            .iter()
+            .any(|reference| reference["framework"] == "owasp_llm_2025"
+                && reference["id"] == "LLM02")
+    );
+    assert!(
+        frameworks
+            .iter()
+            .any(|reference| reference["framework"] == "mitre_atlas"
+                && reference["id"] == "AML.T0085.002")
+    );
+    assert!(
+        body["frameworkCounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|count| count["id"] == "LLM02" && count["count"] == 1)
+    );
 
     setup.app.shutdown().await;
 }
