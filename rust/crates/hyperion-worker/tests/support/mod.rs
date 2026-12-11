@@ -379,13 +379,16 @@ impl Fixture {
             "insert into traces
                (id, org_id, project_id, trace_id, name, status, input, output, started_at,
                 created_at)
-             values ($1, $2, $3, $4, 'trace', 'ok', repeat('x', $5), 'answer', $6, $6)",
+             values ($1, $2, $3, $4, 'trace', 'ok', $5, 'answer', $6, $6)",
         )
         .bind(id)
         .bind(self.org)
         .bind(self.project)
         .bind(trace_id)
-        .bind(input_bytes)
+        .bind(noise(
+            usize::try_from(input_bytes).unwrap(),
+            id.as_u128() as u64,
+        ))
         .bind(created_at)
         .execute(&mut *tx)
         .await
@@ -763,4 +766,19 @@ pub fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
     outer.update(block.map(|byte| byte ^ 0x5c));
     outer.update(inner);
     outer.finalize().into()
+}
+
+/// Text that gzip cannot shrink much: a xorshift stream over the 64 base64 letters, about six bits
+/// of entropy per byte. Export tests that count upload parts need input that stays large compressed.
+pub fn noise(len: usize, seed: u64) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut state = seed | 1;
+    (0..len)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            char::from(ALPHABET[(state & 63) as usize])
+        })
+        .collect()
 }

@@ -289,7 +289,7 @@ async fn a_window_larger_than_two_parts_uploads_at_least_three_and_reassembles()
             .trace_at_with_input(
                 id,
                 base + TimeDelta::try_minutes(10).unwrap(),
-                4 * 1024 * 1024,
+                6 * 1024 * 1024,
             )
             .await;
     }
@@ -329,7 +329,7 @@ async fn a_window_larger_than_two_parts_uploads_at_least_three_and_reassembles()
     assert!(
         parts.len() >= 3,
         "a {} MiB object must use at least three parts, got {}",
-        (3 * 4 * 1024 * 1024) / (1024 * 1024),
+        (3 * 6 * 1024 * 1024) / (1024 * 1024),
         parts.len()
     );
     parts.sort_by_key(|(number, _)| *number);

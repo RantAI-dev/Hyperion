@@ -184,7 +184,7 @@ async fn stream_traces(
         let count = page.len();
         let next = page.last().map(|row| (row.created_at, row.id));
         for row in page {
-            let line = match serde_json::to_vec(&TraceRecord::from(row)) {
+            let mut line = match serde_json::to_vec(&TraceRecord::from(row)) {
                 Ok(line) => line,
                 Err(error) => {
                     uploader.abort().await;
@@ -193,8 +193,13 @@ async fn stream_traces(
                     )));
                 }
             };
-            writer.write(&line);
-            writer.write(b"\n");
+            line.push(b'\n');
+            if let Err(error) = writer.write(&line) {
+                uploader.abort().await;
+                return Err(JobError::broken(format!(
+                    "an export line could not be compressed: {error}"
+                )));
+            }
             while let Some(part) = writer.take_part(MIN_PART_SIZE) {
                 if let Err(error) = uploader.push(&part).await {
                     return Err(upload_error(error));
@@ -206,10 +211,16 @@ async fn stream_traces(
             break;
         }
     }
-    uploader
-        .push(&writer.finish())
-        .await
-        .map_err(upload_error)?;
+    let tail = match writer.finish() {
+        Ok(tail) => tail,
+        Err(error) => {
+            uploader.abort().await;
+            return Err(JobError::broken(format!(
+                "an export object could not be finished: {error}"
+            )));
+        }
+    };
+    uploader.push(&tail).await.map_err(upload_error)?;
     uploader.finish().await.map_err(upload_error)
 }
 
@@ -240,7 +251,7 @@ async fn stream_spans(
         let count = page.len();
         let next = page.last().map(|row| (row.created_at, row.id));
         for row in page {
-            let line = match serde_json::to_vec(&SpanRecord::from(row)) {
+            let mut line = match serde_json::to_vec(&SpanRecord::from(row)) {
                 Ok(line) => line,
                 Err(error) => {
                     uploader.abort().await;
@@ -249,8 +260,13 @@ async fn stream_spans(
                     )));
                 }
             };
-            writer.write(&line);
-            writer.write(b"\n");
+            line.push(b'\n');
+            if let Err(error) = writer.write(&line) {
+                uploader.abort().await;
+                return Err(JobError::broken(format!(
+                    "an export line could not be compressed: {error}"
+                )));
+            }
             while let Some(part) = writer.take_part(MIN_PART_SIZE) {
                 if let Err(error) = uploader.push(&part).await {
                     return Err(upload_error(error));
@@ -262,10 +278,16 @@ async fn stream_spans(
             break;
         }
     }
-    uploader
-        .push(&writer.finish())
-        .await
-        .map_err(upload_error)?;
+    let tail = match writer.finish() {
+        Ok(tail) => tail,
+        Err(error) => {
+            uploader.abort().await;
+            return Err(JobError::broken(format!(
+                "an export object could not be finished: {error}"
+            )));
+        }
+    };
+    uploader.push(&tail).await.map_err(upload_error)?;
     uploader.finish().await.map_err(upload_error)
 }
 

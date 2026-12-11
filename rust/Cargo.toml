@@ -53,6 +53,9 @@ opentelemetry-proto = { version = "0.33", default-features = false, features = [
 clap = { version = "4", features = ["derive", "env"] }
 wiremock = "0.6"
 tempfile = "3"
+# Real gzip for trace export objects; approved by the owner 2026-12-11. Already in the lock
+# through tower-http's compression, so it adds no new crate to the build.
+flate2 = "1"
 rmcp = { version = "3.13", default-features = false, features = ["server", "transport-io", "transport-streamable-http-server"] }
 
 [workspace.lints.rust]
