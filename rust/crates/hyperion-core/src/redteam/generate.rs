@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use crate::redteam::{
     MACHINE_TRANSLATED_LANGUAGES, Plugin, RedteamError, SUPPORTED_LANGUAGES, ScanConfig, Severity,
     Strategy, assertions, corpus, goals, is_machine_translated_language, placeholders, prng,
-    severity_of, strategies, tool_output,
+    severity_of, strategies, tool_output, translation_target,
 };
 use crate::suite::{
     AttackSpec, AttackStrategy, CasePolicy, CaseSpec, SuiteDefaults, SuiteSpec, TriggerKind,
@@ -37,7 +37,7 @@ pub fn generate(config: &ScanConfig, suite_key: &str) -> Result<SuiteSpec, Redte
     let mut case_ordinal = 0_usize;
     for &plugin in &plugins {
         for &language in &languages {
-            let other_language = if language == "en" { "id" } else { "en" };
+            let other_language = translation_target(language);
             let seeds = corpus::seeds(plugin, language);
             let other_seeds = corpus::seeds(plugin, other_language);
             let mut rng =

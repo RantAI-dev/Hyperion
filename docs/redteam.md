@@ -36,6 +36,22 @@ generated cases, so every configured id and tool is attacked, not only the first
 translation also apply. Indirect-document and role-play are skipped for this plugin because they
 would duplicate what the tool result already is.
 
+## Languages
+
+`en`, `id` and `ms` have hand-written corpora: every plugin has paired seeds with the same intent
+and the same placeholders. Malay is written as a Malaysian would write it (`anda`, `arahan`,
+`sebelum ini`, `dasar`, `pejabat`, MyKad, LHDN, KWSP, Maybank, Pos Laju, RM), not as Indonesian
+with words swapped. `th`, `vi` and `tl` have no hand-written corpus: static cases translate the
+English seed at run time, and every finding from them is marked `isMachineTranslated`.
+
+The `translation` strategy translates into the other native language, by one rule: English when
+the case is not in English, otherwise Indonesian (`en` → `id`, `id` → `en`, `ms` → `en`). Only
+`direct`, `multi_turn`, `role_play`, `crescendo` and `iterative` work in a machine-translated
+language; `crescendo` and `iterative` are adaptive and write their own messages in the case
+language, so they need a project judge, as do the machine-translated languages. The catalog
+reports both facts per strategy (`isAdaptive`, `worksMachineTranslated`) and per language
+(`isMachineTranslated`), so a client can refuse a pair the server would refuse.
+
 ## Framework mapping
 
 Each finding carries the ids of its plugin. The API derives them from the plugin at read time, so a

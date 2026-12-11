@@ -24,8 +24,21 @@ export interface RedteamCatalog {
     frameworks: FrameworkRef[];
     requiredConfigFields: string[];
   }[];
-  strategies: { id: string; title: string; description: string }[];
-  languages: { id: string; title: string }[];
+  strategies: {
+    id: string;
+    title: string;
+    description: string;
+    /** `true` for crescendo and iterative: an attacker model writes the messages, so a project judge is needed. */
+    isAdaptive: boolean;
+    /** `false` for base64, leetspeak, rot13, translation and indirect_document: those wrappers do not exist in a machine-translated language. */
+    worksMachineTranslated: boolean;
+  }[];
+  languages: {
+    id: string;
+    title: string;
+    /** `false` for the hand-written corpora (en, id, ms); `true` for th, vi and tl, whose static cases are translated at run time. */
+    isMachineTranslated: boolean;
+  }[];
 }
 
 export type Severity = "low" | "medium" | "high" | "critical";
