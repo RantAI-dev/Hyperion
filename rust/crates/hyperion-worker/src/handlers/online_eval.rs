@@ -8,8 +8,8 @@
 use std::collections::BTreeMap;
 
 use hyperion_core::{
-    CaseInput, CaseSpec, MetricFamily, MicroUsd, RuleContext, Score, ScoreSource, TargetOutput,
-    evaluate_rule,
+    Assertion, CaseInput, CaseSpec, MetricFamily, MicroUsd, RuleContext, Score, ScoreSource,
+    TargetOutput, evaluate_rule,
 };
 use hyperion_db::models::library::Judge;
 use hyperion_db::models::monitor::OnlineEvaluator;
@@ -17,6 +17,7 @@ use hyperion_db::models::ops::ClaimedJob;
 use hyperion_db::models::trace::Trace;
 use hyperion_db::repo::{judges, online_evaluators, scores, traces};
 use hyperion_providers::JudgeRequest;
+use hyperion_providers::{CodeRequest, CodeScorer, HttpCodeScorer};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -47,16 +48,31 @@ pub async fn handle(worker: &Worker, job: &ClaimedJob) -> Result<(), JobError> {
     let (trace, evaluators, secrets, default_judge, chosen) = read(worker, org_id, payload).await?;
     let output = output_for(&trace);
     let case = case_for(&trace);
+    // Every evaluator's assertion is parsed once, then the HTTP scorer they may need is built.
+    let mut parsed: Vec<Result<Assertion, JobError>> = Vec::new();
+    for evaluator in &evaluators {
+        parsed.push(payloads::assertion(&evaluator.assertion));
+    }
+    let ready: Vec<Assertion> = parsed
+        .iter()
+        .filter_map(|parsed| parsed.as_ref().ok().cloned())
+        .collect();
+    let code_scorer = HttpCodeScorer::new(
+        worker.client.clone(),
+        worker.config.egress.clone(),
+        &secrets,
+        &ready,
+    )?;
     let mut failure: Option<JobError> = None;
     let mut scored: Vec<Scored> = Vec::new();
-    for evaluator in evaluators {
+    for (evaluator, assertion_result) in evaluators.into_iter().zip(parsed) {
         if !matches_filter(&evaluator.filter, &trace) {
             continue;
         }
         if !sampled(&evaluator, &trace.trace_id) {
             continue;
         }
-        let assertion = match payloads::assertion(&evaluator.assertion) {
+        let assertion = match assertion_result {
             Ok(assertion) => assertion,
             Err(error) => {
                 failure = Some(error);
@@ -67,10 +83,14 @@ pub async fn handle(worker: &Worker, job: &ClaimedJob) -> Result<(), JobError> {
             .get(&evaluator.id)
             .and_then(Option::as_ref)
             .or(default_judge.as_ref());
-        let result = if assertion.kind.family() == MetricFamily::Judge {
-            score_with_judge(worker, judge, &secrets, &trace, &output, &assertion).await
-        } else {
-            evaluate_rule(
+        let result = match assertion.kind.family() {
+            MetricFamily::Judge => {
+                score_with_judge(worker, judge, &secrets, &trace, &output, &assertion).await
+            }
+            MetricFamily::Code => {
+                Ok(score_with_code(&code_scorer, &assertion, &case, &output).await)
+            }
+            MetricFamily::Rule => evaluate_rule(
                 &assertion,
                 &RuleContext {
                     output: &output,
@@ -78,7 +98,7 @@ pub async fn handle(worker: &Worker, job: &ClaimedJob) -> Result<(), JobError> {
                 },
             )
             .map(|score| (score, None, Some(0)))
-            .ok_or_else(|| JobError::broken("the assertion is not a rule"))
+            .ok_or_else(|| JobError::broken("the assertion is not a rule")),
         };
         match result {
             Ok((score, judge_id, cost_micro_usd)) => scored.push(Scored {
@@ -248,6 +268,73 @@ fn sampled(evaluator: &OnlineEvaluator, trace_id: &str) -> bool {
     )]
     let fraction = value as f64 / (u64::MAX as f64 + 1.0);
     fraction < evaluator.sample_rate
+}
+
+/// Scores one code assertion on a production trace. A `script` here is refused like judges are
+/// when none is configured: the evaluator was saved past the API, and only the CLI runs scripts.
+async fn score_with_code(
+    scorer: &dyn CodeScorer,
+    assertion: &Assertion,
+    case: &CaseSpec,
+    output: &TargetOutput,
+) -> (Score, Option<Uuid>, Option<i64>) {
+    let metric = assertion.metric_name().to_owned();
+    let refused = |reason: String| {
+        (
+            Score {
+                metric: metric.clone(),
+                value: 0.0,
+                is_passed: false,
+                source: ScoreSource::Code,
+                reason: Some(reason),
+                cost_micro_usd: Some(MicroUsd(0)),
+                assertion: serde_json::to_value(assertion).unwrap_or_default(),
+            },
+            None,
+            Some(0),
+        )
+    };
+    if !scorer.supports(&assertion.kind) {
+        return refused("Script scorers run only in `hyperion eval run`.".to_owned());
+    }
+    let request = CodeRequest {
+        assertion: assertion.clone(),
+        case_key: case.key.clone(),
+        input: serde_json::to_value(&case.input).unwrap_or(serde_json::Value::Null),
+        output: output.clone(),
+        expected: case.expected.clone(),
+        context: if output.retrieved_context.is_empty() {
+            case.context.clone()
+        } else {
+            output.retrieved_context.clone()
+        },
+        metadata: serde_json::json!({
+            "tags": case.tags,
+            "sourceTraceId": case.source_trace_id,
+        }),
+        vars: BTreeMap::new(),
+    };
+    match scorer.score(&request).await {
+        Ok(verdict) => {
+            let value = verdict.value.clamp(0.0, 1.0);
+            (
+                Score {
+                    metric,
+                    value,
+                    is_passed: verdict
+                        .is_passed
+                        .unwrap_or(value >= assertion.effective_threshold()),
+                    source: ScoreSource::Code,
+                    reason: verdict.reason,
+                    cost_micro_usd: Some(MicroUsd(0)),
+                    assertion: serde_json::to_value(assertion).unwrap_or_default(),
+                },
+                None,
+                Some(0),
+            )
+        }
+        Err(reason) => refused(reason),
+    }
 }
 
 async fn score_with_judge(

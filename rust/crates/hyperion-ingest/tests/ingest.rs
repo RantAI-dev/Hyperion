@@ -110,7 +110,7 @@ fn an_openai_chat_span_with_a_tool_call_becomes_rows_and_a_delta() {
 
     let tool = &batch.spans[1];
     assert_eq!(tool.operation.as_deref(), Some("execute_tool"));
-    assert_eq!(tool.name, "execute_tool get_weather");
+    assert_eq!(tool.name, "get_weather");
     assert_eq!(tool.parent_span_id.as_deref(), Some(chat.span_id.as_str()));
     assert_eq!(tool.input.as_deref(), Some(r#"{"city":"Jakarta"}"#));
     assert_eq!(tool.output.as_deref(), Some(r#"{"tempC":31}"#));

@@ -14,6 +14,9 @@ pub enum ScoreSource {
     Human,
     /// End-user feedback from a host application (thumbs up or down).
     Feedback,
+    /// User-written code: an `http` or `script` assertion, or a production score posted through
+    /// the API.
+    Code,
 }
 
 /// One metric's verdict on one output. `value` is always within `0.0..=1.0`.

@@ -15,7 +15,7 @@ use hyperion_db::models::run::ScoreRecord;
 use hyperion_db::repo::{model_prices, runs, trials};
 use hyperion_worker::JobError;
 use hyperion_worker::config::WorkerConfig;
-use support::{Fixture, case, contains, http_target, rubric, suite};
+use support::{Fixture, case, contains, http_scorer, http_target, rubric, script_scorer, suite};
 use uuid::Uuid;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -818,5 +818,114 @@ async fn a_worker_whose_lease_was_taken_writes_no_run_and_no_event() {
         run.error
     );
     assert_eq!(fixture.jobs_of_kind("webhook").await.len(), 1);
+    fixture.drop().await;
+}
+
+#[tokio::test]
+async fn a_script_assertion_smuggled_past_the_api_is_a_trial_error() {
+    // Defence in depth: the API refuses script scorers, but a suite written straight into the
+    // database must meet the same refusal at run time, not a silent pass.
+    let fixture = Fixture::new().await;
+    let server = target_server("a refund is on the way").await;
+    let (target_id, version_id) = fixture
+        .target("http", http_target(&format!("{}/t", server.uri())), None)
+        .await;
+    let spec = suite(
+        "smuggled",
+        vec![case(
+            "refund",
+            "where is my refund?",
+            vec![script_scorer(&["python3", "score.py"])],
+        )],
+    );
+    let suite_id = fixture.suite("smuggled", serde_json::json!({})).await;
+    let run_id = fixture
+        .run(suite_id, target_id, version_id, &spec, "queued", None, None)
+        .await;
+    fixture
+        .enqueue("eval_run", serde_json::json!({"runId": run_id}), None)
+        .await;
+    let job = fixture.claim().await;
+    fixture.process(&job).await.unwrap();
+
+    let mut tx = fixture.db().tenant(fixture.org).await.unwrap();
+    let run = runs::get(&mut tx, fixture.org, run_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let rows = trials::list(&mut tx, fixture.org, run_id).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(run.status, "failed");
+    assert_eq!(rows.len(), 1);
+    let error = rows[0].error.as_deref().unwrap();
+    assert!(error.contains("Script scorers run only"), "{error}");
+    assert_eq!(
+        fixture
+            .count(
+                "select count(*) from scores where trial_id = $1",
+                rows[0].id
+            )
+            .await,
+        0,
+        "a refused trial stores no score"
+    );
+    fixture.drop().await;
+}
+
+#[tokio::test]
+async fn an_http_scorer_scores_the_trial_with_source_code() {
+    let fixture = Fixture::new().await;
+    let server = target_server("a refund is on the way").await;
+    Mock::given(method("POST"))
+        .and(path("/score"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"score": 0.7, "reason": "clear enough"})),
+        )
+        .mount(&server)
+        .await;
+    let (target_id, version_id) = fixture
+        .target("http", http_target(&format!("{}/t", server.uri())), None)
+        .await;
+    let spec = suite(
+        "scored",
+        vec![case(
+            "refund",
+            "where is my refund?",
+            vec![http_scorer(&format!("{}/score", server.uri()))],
+        )],
+    );
+    let suite_id = fixture
+        .suite("scored", serde_json::json!({"minPassRate": 1.0}))
+        .await;
+    let run_id = fixture
+        .run(suite_id, target_id, version_id, &spec, "queued", None, None)
+        .await;
+    fixture
+        .enqueue("eval_run", serde_json::json!({"runId": run_id}), None)
+        .await;
+    let job = fixture.claim().await;
+    fixture.process(&job).await.unwrap();
+
+    let mut tx = fixture.db().tenant(fixture.org).await.unwrap();
+    let run = runs::get(&mut tx, fixture.org, run_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let rows = trials::list(&mut tx, fixture.org, run_id).await.unwrap();
+    let scores: Vec<ScoreRecord> =
+        sqlx::query_as("select * from scores where trial_id = $1 order by created_at, id")
+            .bind(rows[0].id)
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(run.status, "succeeded");
+    assert_eq!(scores.len(), 1);
+    assert_eq!(scores[0].metric, "http");
+    assert_eq!(scores[0].source, "code");
+    assert!((scores[0].value - 0.7).abs() < 1e-9);
+    assert!(scores[0].is_passed);
+    assert_eq!(scores[0].reason.as_deref(), Some("clear enough"));
     fixture.drop().await;
 }

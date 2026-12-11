@@ -233,6 +233,14 @@ async fn create_suite(
         }
     }
     let defaults = request.defaults.unwrap_or_default();
+    let mut check = Validation::new();
+    common::check_assertions_for_server(
+        &mut check,
+        "/defaults/assert",
+        &defaults.assert,
+        state.config().allow_private_networks,
+    );
+    check.finish()?;
     let triggers = trigger_names(
         request
             .triggers
@@ -316,6 +324,14 @@ async fn patch_suite(
     let mut check = Validation::new();
     if let Some(name) = name.as_deref() {
         check.name("/name", name, 200);
+    }
+    if let Some(defaults) = &request.defaults {
+        common::check_assertions_for_server(
+            &mut check,
+            "/defaults/assert",
+            &defaults.assert,
+            state.config().allow_private_networks,
+        );
     }
     check.finish()?;
 
@@ -503,6 +519,22 @@ async fn push_source(
             "The suite's key does not match the key in the path.",
         ));
     }
+    let mut check = Validation::new();
+    common::check_assertions_for_server(
+        &mut check,
+        "/defaults/assert",
+        &spec.defaults.assert,
+        state.config().allow_private_networks,
+    );
+    for (index, case) in spec.cases.iter().enumerate() {
+        common::check_assertions_for_server(
+            &mut check,
+            &format!("/cases/{index}/assert"),
+            &case.assert,
+            state.config().allow_private_networks,
+        );
+    }
+    check.finish()?;
 
     let level = query.level.clone().unwrap_or_else(|| {
         if query.target_key.is_some() {

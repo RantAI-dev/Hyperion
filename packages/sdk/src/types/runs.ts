@@ -119,7 +119,7 @@ export interface Score {
   metric: string;
   value: number;
   isPassed: boolean;
-  source: "rule" | "judge" | "human" | "feedback";
+  source: "rule" | "judge" | "human" | "feedback" | "code";
   reason: string | null;
   judgeId: Id | null;
   /** `null` when the judge's model has no price row; `0` for a rule or a human verdict. */

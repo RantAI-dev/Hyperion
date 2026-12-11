@@ -37,12 +37,14 @@ pub enum Need {
     Read,
     Write,
     Admin,
+    /// A machine posting production scores: an `ingest` or `write` API key, or a member session.
+    Ingest,
 }
 
 fn role_allows(role: &str, need: Need) -> bool {
     match need {
         Need::Read => true,
-        Need::Write => matches!(role, "owner" | "admin" | "member"),
+        Need::Write | Need::Ingest => matches!(role, "owner" | "admin" | "member"),
         Need::Admin => matches!(role, "owner" | "admin"),
     }
 }
@@ -52,6 +54,7 @@ fn scope_allows(scopes: &[String], need: Need) -> bool {
         Need::Read => matches!(scope.as_str(), "read" | "admin"),
         Need::Write => matches!(scope.as_str(), "write" | "admin"),
         Need::Admin => scope == "admin",
+        Need::Ingest => matches!(scope.as_str(), "ingest" | "write" | "admin"),
     })
 }
 

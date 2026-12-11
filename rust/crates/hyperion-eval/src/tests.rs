@@ -16,9 +16,9 @@ use hyperion_core::{
     RunStatus, SuiteDefaults, SuiteSpec, TargetOutput,
 };
 use hyperion_providers::{
-    ChatModel, ChatModelConfig, EgressPolicy, HttpTargetConfig, Judge, LlmJudge, MapSecrets,
-    OpenAiConfig, PriceTable, ProviderError, ResponseMapping, Target, TargetConfig, TargetRequest,
-    build_client, build_target,
+    ChatModel, ChatModelConfig, CodeScorer, EgressPolicy, HttpCodeScorer, HttpTargetConfig, Judge,
+    LlmJudge, MapSecrets, OpenAiConfig, PriceTable, ProviderError, ResponseMapping, Target,
+    TargetConfig, TargetRequest, build_client, build_target,
 };
 use serde_json::{Value, json};
 use wiremock::matchers::{body_partial_json, method, path};
@@ -29,12 +29,12 @@ use crate::plan::{RunPlan, estimate};
 use crate::report::finish;
 use crate::runner::{Runner, trial_cost};
 
-const TARGET_MODEL: &str = "gpt-4o-mini";
-const JUDGE_MODEL: &str = "gpt-4o";
+pub(crate) const TARGET_MODEL: &str = "gpt-4o-mini";
+pub(crate) const JUDGE_MODEL: &str = "gpt-4o";
 
 // ---- fixtures -----------------------------------------------------------------------------------
 
-fn case(key: &str, input: &str, assert: Vec<Assertion>) -> CaseSpec {
+pub(crate) fn case(key: &str, input: &str, assert: Vec<Assertion>) -> CaseSpec {
     CaseSpec {
         key: key.to_owned(),
         description: None,
@@ -50,7 +50,7 @@ fn case(key: &str, input: &str, assert: Vec<Assertion>) -> CaseSpec {
     }
 }
 
-fn suite(cases: Vec<CaseSpec>) -> SuiteSpec {
+pub(crate) fn suite(cases: Vec<CaseSpec>) -> SuiteSpec {
     SuiteSpec {
         version: 1,
         key: "support-bot".to_owned(),
@@ -66,7 +66,7 @@ fn suite(cases: Vec<CaseSpec>) -> SuiteSpec {
     }
 }
 
-fn plan_for(suite: SuiteSpec) -> RunPlan {
+pub(crate) fn plan_for(suite: SuiteSpec) -> RunPlan {
     RunPlan {
         suite,
         required_case_keys: BTreeSet::new(),
@@ -76,7 +76,7 @@ fn plan_for(suite: SuiteSpec) -> RunPlan {
     }
 }
 
-fn assertion(kind: AssertionKind) -> Assertion {
+pub(crate) fn assertion(kind: AssertionKind) -> Assertion {
     Assertion {
         kind,
         metric: None,
@@ -98,15 +98,7 @@ fn rubric(value: &str) -> Assertion {
     })
 }
 
-fn template(key: &str) -> Assertion {
-    assertion(AssertionKind::Template {
-        template: key.to_owned(),
-        version: None,
-        language: None,
-    })
-}
-
-fn prices() -> Arc<PriceTable> {
+pub(crate) fn prices() -> Arc<PriceTable> {
     Arc::new(PriceTable::builtin())
 }
 
@@ -114,7 +106,7 @@ fn client() -> reqwest::Client {
     build_client(&EgressPolicy::default()).unwrap()
 }
 
-fn openai_target(uri: &str) -> Arc<dyn Target> {
+pub(crate) fn openai_target(uri: &str) -> Arc<dyn Target> {
     let config = TargetConfig::Openai(OpenAiConfig {
         base_url: format!("{uri}/v1"),
         model: TARGET_MODEL.to_owned(),
@@ -161,7 +153,7 @@ fn http_target(uri: &str) -> Arc<dyn Target> {
     .unwrap()
 }
 
-fn llm_judge(uri: &str) -> Arc<dyn Judge> {
+pub(crate) fn llm_judge(uri: &str) -> Arc<dyn Judge> {
     let model = ChatModel::new(
         ChatModelConfig {
             provider: "openai".to_owned(),
@@ -180,7 +172,7 @@ fn llm_judge(uri: &str) -> Arc<dyn Judge> {
     Arc::new(LlmJudge::new(model))
 }
 
-async fn mock_completion(server: &MockServer, model: &str, content: &str, expect: u64) {
+pub(crate) async fn mock_completion(server: &MockServer, model: &str, content: &str, expect: u64) {
     Mock::given(method("POST"))
         .and(path("/v1/chat/completions"))
         .and(body_partial_json(json!({"model": model})))
@@ -816,74 +808,130 @@ fn empty_suite_estimates_to_zero() {
     assert_eq!(priced.estimated_cost_micro_usd, MicroUsd(0));
 }
 
-#[tokio::test]
-async fn a_template_assertion_runs_the_underlying_judge_and_records_its_version() {
-    let server = MockServer::start().await;
-    mock_completion(&server, TARGET_MODEL, "Your refund arrives in 3 days.", 1).await;
-    mock_completion(
-        &server,
-        JUDGE_MODEL,
-        "{\"reason\": \"clear\", \"score\": 5}",
-        1,
+// ---- code scorers -------------------------------------------------------------------------------
+
+fn http_scorer_assertion(uri: &str) -> Assertion {
+    assertion(AssertionKind::Http {
+        url: format!("{uri}/score"),
+        headers: BTreeMap::new(),
+        timeout_ms: None,
+    })
+}
+
+fn http_scorer(assertions: &[Assertion]) -> Arc<dyn CodeScorer> {
+    Arc::new(
+        HttpCodeScorer::new(
+            client(),
+            EgressPolicy::default(),
+            &MapSecrets::default(),
+            assertions,
+        )
+        .unwrap(),
     )
-    .await;
+}
+
+#[tokio::test]
+async fn an_http_scorer_gives_a_code_score() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/turn"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"output": "a helpful answer"})),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/score"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"score": 0.9, "reason": "clear"})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let assertion = http_scorer_assertion(&server.uri());
     let plan = plan_for(suite(vec![case(
-        "refund-policy",
-        "How do I get a refund?",
-        vec![template("helpfulness")],
+        "answer-quality",
+        "help",
+        vec![assertion.clone()],
     )]));
-    let runner = Runner::new(
-        openai_target(&server.uri()),
-        Some(llm_judge(&server.uri())),
-        prices(),
-    );
+    let runner = Runner::new(http_target(&server.uri()), None, prices())
+        .with_code_scorers(vec![http_scorer(&[assertion])]);
     let report = runner.run(&plan, &NoopObserver).await.unwrap();
 
-    assert_eq!(report.trials.len(), 1);
-    let score = &report.trials[0].scores[0];
-    assert_eq!(score.metric, "helpfulness");
-    assert_eq!(score.assertion["type"], "template");
-    assert_eq!(score.assertion["template"], "helpfulness");
-    assert_eq!(score.assertion["version"], 1);
-    assert_eq!(score.assertion["language"], "en");
-    assert_eq!(
-        report.summary.as_ref().unwrap().template_versions,
-        vec![hyperion_core::MetricTemplate {
-            metric: "helpfulness".to_owned(),
-            template: "helpfulness".to_owned(),
-            version: 1,
-        }]
-    );
+    assert_eq!(report.status, RunStatus::Succeeded);
+    let trial = &report.trials[0];
+    assert!(trial.error.is_none());
+    assert_eq!(trial.scores.len(), 1);
+    let score = &trial.scores[0];
+    assert_eq!(score.metric, "http");
+    assert_eq!(score.source, hyperion_core::ScoreSource::Code);
+    assert!((score.value - 0.9).abs() < 1e-9);
+    assert!(score.is_passed, "0.9 clears the 0.5 default threshold");
+    assert_eq!(score.reason.as_deref(), Some("clear"));
+    assert_eq!(score.cost_micro_usd, Some(MicroUsd(0)));
+    assert!(trial.is_passed);
     server.verify().await;
 }
 
 #[tokio::test]
-async fn a_tool_selection_template_without_tool_calls_fails_without_asking_the_judge() {
+async fn a_failing_http_scorer_fails_the_assertion_not_the_trial() {
     let server = MockServer::start().await;
-    mock_completion(&server, TARGET_MODEL, "Done.", 1).await;
-    // No judge call may arrive: the case made no tool calls.
-    mock_completion(&server, JUDGE_MODEL, "{\"reason\": \"x\", \"score\": 5}", 0).await;
+    Mock::given(method("POST"))
+        .and(path("/turn"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"output": "answer"})))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/score"))
+        .respond_with(ResponseTemplate::new(500).set_body_string("secret internal detail"))
+        .mount(&server)
+        .await;
+    let assertion = http_scorer_assertion(&server.uri());
     let plan = plan_for(suite(vec![case(
-        "order-lookup",
-        "Track order ORD-1.",
-        vec![template("tool_selection")],
+        "answer-quality",
+        "help",
+        vec![assertion.clone()],
     )]));
-    let runner = Runner::new(
-        openai_target(&server.uri()),
-        Some(llm_judge(&server.uri())),
-        prices(),
-    );
+    let runner = Runner::new(http_target(&server.uri()), None, prices())
+        .with_code_scorers(vec![http_scorer(&[assertion])]);
     let report = runner.run(&plan, &NoopObserver).await.unwrap();
 
-    let score = &report.trials[0].scores[0];
-    assert_eq!(score.metric, "tool_selection");
-    assert!(!score.is_passed);
-    assert_eq!(score.value, 0.0);
+    let trial = &report.trials[0];
     assert!(
-        score
-            .reason
-            .as_deref()
-            .is_some_and(|reason| reason.contains("needs tool calls"))
+        trial.error.is_none(),
+        "a scorer failure is a score, not a trial error"
     );
-    server.verify().await;
+    assert!(!trial.is_passed);
+    let score = &trial.scores[0];
+    assert_eq!(score.value, 0.0);
+    assert!(!score.is_passed);
+    let reason = score.reason.as_deref().unwrap();
+    assert!(reason.contains("500"), "{reason}");
+    assert!(!reason.contains("secret internal"), "{reason}");
+    assert!(trial.output.is_some(), "the target output survives");
+}
+
+#[tokio::test]
+async fn a_script_assertion_without_a_scorer_is_a_trial_error() {
+    // The worker (server) passes no script scorer, so a script assertion smuggled past the API
+    // refuses the trial.
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/turn"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"output": "answer"})))
+        .mount(&server)
+        .await;
+    let script = assertion(AssertionKind::Script {
+        command: vec!["python3".to_owned()],
+        timeout_ms: None,
+    });
+    let plan = plan_for(suite(vec![case("answer-quality", "help", vec![script])]));
+    let runner = Runner::new(http_target(&server.uri()), None, prices());
+    let report = runner.run(&plan, &NoopObserver).await.unwrap();
+
+    let trial = &report.trials[0];
+    assert!(trial.scores.is_empty());
+    let error = trial.error.as_deref().unwrap();
+    assert!(error.contains("Script scorers run only"), "{error}");
+    assert_eq!(report.status, RunStatus::Failed);
 }

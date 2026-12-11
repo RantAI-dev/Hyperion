@@ -69,6 +69,51 @@ async fn online_evaluation_scores_once_per_matching_evaluator_and_is_determinist
 }
 
 #[tokio::test]
+async fn an_http_code_scorer_scores_online_with_source_code() {
+    let fixture = Fixture::new().await;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/score"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"score": 0.6})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let trace = fixture
+        .trace("c0ffee00c0ffee00c0ffee00c0ffee00", "refund approved", None)
+        .await;
+    fixture
+        .online_evaluator(
+            serde_json::json!({"type": "http", "url": format!("{}/score", server.uri())}),
+            1.0,
+            serde_json::json!({}),
+        )
+        .await;
+    fixture
+        .enqueue(
+            "online_eval",
+            serde_json::json!({"traceRowId": trace}),
+            None,
+        )
+        .await;
+    let job = fixture.claim().await;
+    fixture.process(&job).await.unwrap();
+
+    let mut tx = fixture.db().tenant(fixture.org).await.unwrap();
+    let scores = sqlx::query_as::<_, ScoreRecord>("select * from scores order by id")
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(scores.len(), 1);
+    assert_eq!(scores[0].source, "code");
+    assert_eq!(scores[0].metric, "http");
+    assert!((scores[0].value - 0.6).abs() < 1e-9);
+    assert!(scores[0].is_passed);
+    server.verify().await;
+    fixture.drop().await;
+}
+
+#[tokio::test]
 async fn a_half_sample_makes_the_same_decision_every_time() {
     let fixture = Fixture::new().await;
     let trace = fixture

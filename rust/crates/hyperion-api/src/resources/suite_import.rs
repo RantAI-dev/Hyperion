@@ -101,6 +101,24 @@ async fn import_suite(
         };
         AppError::field("/source", message)
     })?;
+    // The conversion never stores; a script assertion has nowhere to run anyway, so name it now
+    // instead of at the save through `PUT …/source`.
+    let mut check = Validation::new();
+    crate::resources::common::check_assertions_for_server(
+        &mut check,
+        "/defaults/assert",
+        &suite.defaults.assert,
+        state.config().allow_private_networks,
+    );
+    for (index, case) in suite.cases.iter().enumerate() {
+        crate::resources::common::check_assertions_for_server(
+            &mut check,
+            &format!("/cases/{index}/assert"),
+            &case.assert,
+            state.config().allow_private_networks,
+        );
+    }
+    check.finish()?;
     let mut tx = state.db().tenant(access.org_id).await?;
     let existing = match suites::by_key(
         &mut tx,

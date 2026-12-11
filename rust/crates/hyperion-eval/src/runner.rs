@@ -6,7 +6,9 @@ use hyperion_core::{
     Assertion, CaseInput, CaseSpec, Message, MicroUsd, Role, RuleContext, Score, ScoreSource,
     SuiteDefaults, TargetOutput, TrialResult, evaluate_rule, render_case, summarize, trial_passed,
 };
-use hyperion_providers::{Judge, JudgeRequest, PriceTable, ProviderError, Target, TargetRequest};
+use hyperion_providers::{
+    CodeRequest, CodeScorer, Judge, JudgeRequest, PriceTable, ProviderError, Target, TargetRequest,
+};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
@@ -20,6 +22,8 @@ pub struct Runner {
     target: Arc<dyn Target>,
     judge: Option<Arc<dyn Judge>>,
     prices: Arc<PriceTable>,
+    /// Code scorers tried in order for each code assertion; the first that supports the kind runs.
+    code_scorers: Vec<Arc<dyn CodeScorer>>,
 }
 
 impl Runner {
@@ -33,7 +37,16 @@ impl Runner {
             target,
             judge,
             prices,
+            code_scorers: Vec::new(),
         }
+    }
+
+    /// Adds the code scorers a run may use. The worker passes an HTTP scorer; the CLI also passes
+    /// its local script scorer. A code assertion without a supporting scorer fails the trial.
+    #[must_use]
+    pub fn with_code_scorers(mut self, scorers: Vec<Arc<dyn CodeScorer>>) -> Self {
+        self.code_scorers = scorers;
+        self
     }
 
     /// What this runner's price table says the plan would cost.
@@ -141,11 +154,20 @@ impl Runner {
                 reserved = reserved.saturating_add(reservation);
                 let target = Arc::clone(&self.target);
                 let judge = self.judge.clone();
+                let code_scorers = self.code_scorers.clone();
                 let defaults = Arc::clone(&defaults);
                 join.spawn(async move {
                     let _permit = permit;
                     (
-                        run_trial(target.as_ref(), judge.as_deref(), &case, index, &defaults).await,
+                        run_trial(
+                            target.as_ref(),
+                            judge.as_deref(),
+                            &code_scorers,
+                            &case,
+                            index,
+                            &defaults,
+                        )
+                        .await,
                         reservation,
                     )
                 });
@@ -207,10 +229,11 @@ impl Runner {
     }
 }
 
-/// One trial: target, then rules, then judges.
+/// One trial: target, then rules, then code scorers, then judges.
 async fn run_trial(
     target: &dyn Target,
     judge: Option<&dyn Judge>,
+    code_scorers: &[Arc<dyn CodeScorer>],
     case: &CaseSpec,
     index: u32,
     defaults: &SuiteDefaults,
@@ -229,6 +252,7 @@ async fn run_trial(
 
     let mut scores: Vec<Score> = Vec::new();
     let mut judge_assertions: Vec<&Assertion> = Vec::new();
+    let mut code_assertions: Vec<&Assertion> = Vec::new();
     for assertion in defaults.assert.iter().chain(case.assert.iter()) {
         match evaluate_rule(
             assertion,
@@ -238,12 +262,46 @@ async fn run_trial(
             },
         ) {
             Some(score) => scores.push(score),
-            None => judge_assertions.push(assertion),
+            None => {
+                if assertion.kind.family() == hyperion_core::MetricFamily::Code {
+                    code_assertions.push(assertion);
+                } else {
+                    judge_assertions.push(assertion);
+                }
+            }
         }
+    }
+    let mut error: Option<String> = None;
+    for assertion in code_assertions {
+        let Some(scorer) = code_scorers
+            .iter()
+            .find(|scorer| scorer.supports(&assertion.kind))
+        else {
+            // The server's runs never see a script scorer: refuse the trial instead of scoring it.
+            error = Some("Script scorers run only in `hyperion eval run`.".to_owned());
+            break;
+        };
+        let request = CodeRequest {
+            assertion: assertion.clone(),
+            case_key: case.key.clone(),
+            input: serde_json::to_value(&case.input).unwrap_or(serde_json::Value::Null),
+            output: output.clone(),
+            expected: case.expected.clone(),
+            context: if output.retrieved_context.is_empty() {
+                case.context.clone()
+            } else {
+                output.retrieved_context.clone()
+            },
+            metadata: serde_json::json!({
+                "tags": case.tags,
+                "sourceTraceId": case.source_trace_id,
+            }),
+            vars: vars_for(defaults, case),
+        };
+        scores.push(score_with_code(scorer.as_ref(), assertion, &request).await);
     }
     let rules_failed = scores.iter().any(|score| !score.is_passed);
     let mut judge_cost = Some(MicroUsd(0));
-    let mut error: Option<String> = None;
     // A skipped judge records no score at all, so it cannot tilt a metric mean.
     if !(rules_failed && defaults.skip_judges_on_rule_failure) {
         for assertion in judge_assertions {
@@ -274,6 +332,41 @@ async fn run_trial(
         scores,
         error,
         judge_cost_micro_usd: judge_cost,
+    }
+}
+
+/// Scores one code assertion. A scorer that cannot answer fails the assertion with its reason at
+/// value 0; the trial still counts every other score.
+async fn score_with_code(
+    scorer: &dyn CodeScorer,
+    assertion: &Assertion,
+    request: &CodeRequest,
+) -> Score {
+    let metric = assertion.metric_name().to_owned();
+    match scorer.score(request).await {
+        Ok(verdict) => {
+            let value = verdict.value.clamp(0.0, 1.0);
+            Score {
+                metric,
+                value,
+                is_passed: verdict
+                    .is_passed
+                    .unwrap_or(value >= assertion.effective_threshold()),
+                source: ScoreSource::Code,
+                reason: verdict.reason,
+                cost_micro_usd: Some(MicroUsd(0)),
+                assertion: serde_json::to_value(assertion).unwrap_or_default(),
+            }
+        }
+        Err(reason) => Score {
+            metric,
+            value: 0.0,
+            is_passed: false,
+            source: ScoreSource::Code,
+            reason: Some(reason),
+            cost_micro_usd: Some(MicroUsd(0)),
+            assertion: serde_json::to_value(assertion).unwrap_or_default(),
+        },
     }
 }
 

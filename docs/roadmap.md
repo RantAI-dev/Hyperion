@@ -47,9 +47,9 @@ reviewed, merged into `main` by the lead and pushed.
 | M7-a | Python SDK: sync and async client, embed tokens, OpenTelemetry setup | `packages/python/` | done |
 | M7-b | API consistency: JSON Pointer field paths, unknown judge cost, gate with no gate, redaction kinds | api, worker, sdk | done |
 | M7-c | OIDC sign-in per organisation: discovery, PKCE, JIT members, require-SSO, sign-in screens | api, db, `web/` | done |
-| M8-a | Integrations: read OpenInference message and tool attributes and the Vercel AI SDK's usage and tool calls; ingest tests from recorded exports of OpenAI Agents SDK, LangChain/LangGraph, LlamaIndex, Vercel AI SDK, Pydantic AI and CrewAI; one setup page each | `rust/crates/hyperion-ingest/`, `docs/integrations/`, `examples/integrations/` | planned |
+| M8-a | Integrations: read OpenInference message and tool attributes and the Vercel AI SDK's usage and tool calls; ingest tests from recorded exports of OpenAI Agents SDK, LangChain/LangGraph, LlamaIndex, Vercel AI SDK, Pydantic AI and CrewAI; one setup page each | `rust/crates/hyperion-ingest/`, `docs/integrations/`, `examples/integrations/` | done |
 | M8-b | Prompt delivery: SDK fetch by label with cache and fallback (TS, Python), label history and rollback, prompt key and version on traces | `packages/sdk/`, `packages/python/`, db, api, ingest | done |
-| M8-c | Code scorers: an `http` assertion calling the user's own scorer (egress rules apply), a `script` assertion run only by the CLI, a scores endpoint for scores computed in the user's code | core, providers, eval, cli, api | planned |
+| M8-c | Code scorers: an `http` assertion calling the user's own scorer (egress rules apply), a `script` assertion run only by the CLI, a scores endpoint for scores computed in the user's code | core, providers, eval, cli, api | done |
 | M8-d | Conversations: simulated-user cases (persona, goal, turn limit), conversation metrics, online evaluators over a whole session, users API | core, eval, worker, api, db | planned |
 | M8-e | Judge library: templates in English and Indonesian with calibration sets, added to a project in one step | core, providers, api | planned |
 | M8-f | MCP server: traces, runs, suites and prompts for coding agents, on project API keys (`rmcp`, approved by the owner 2026-12-11) | new crate, cli | done |
