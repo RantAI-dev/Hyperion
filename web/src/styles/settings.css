@@ -154,3 +154,15 @@
 .member-role .field-hint {
   margin: 0;
 }
+
+/* Trace export: the bucket over its provider; a failure over its reason. */
+.export-name,
+.export-state {
+  display: grid;
+  gap: 2px;
+  justify-items: start;
+}
+
+.export-name .faint {
+  font-size: var(--text-sm);
+}
