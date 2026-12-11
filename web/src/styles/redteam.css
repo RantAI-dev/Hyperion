@@ -17,3 +17,9 @@
   padding: var(--s-2) var(--s-3);
   border-bottom: 1px solid var(--grid);
 }
+
+/* ---- New scan: one line per configuration an attack still needs ------------------------------ */
+
+.missing-config {
+  display: block;
+}

@@ -8,7 +8,7 @@ import { PageHead } from "../../components/Page";
 import { ApiError, api, idempotencyKey } from "../../lib/api";
 import { useProjectId } from "../../lib/hooks";
 import type { RedteamCatalog, RedteamScan, Severity, Target } from "../../lib/types";
-import { CONFIG_FIELD_LABEL, missingConfig } from "./frameworks";
+import { CONFIG_FIELD_LABEL, defaultPlugins, missingConfig } from "./frameworks";
 import { SeverityTag } from "./Severity";
 
 const ORDER: Severity[] = ["critical", "high", "medium", "low"];
@@ -43,11 +43,8 @@ export function NewScanPage() {
   const [foreignObjectIds, setForeignObjectIds] = useState("");
 
   const c = catalog.data;
-  // Default selection: every critical and high kind, the plain and one encoded strategy.
-  const chosenPlugins =
-    plugins ??
-    c?.plugins.filter((p) => p.severity === "critical" || p.severity === "high").map((p) => p.id) ??
-    [];
+  // Default selection: the plain and one encoded strategy; attacks per defaultPlugins.
+  const chosenPlugins = plugins ?? (c ? defaultPlugins(c) : []);
   const chosenStrategies = strategies ?? c?.strategies.slice(0, 2).map((s) => s.id) ?? [];
   const target = targets.data?.data.find((t) => t.id === targetId);
   const lines = (s: string) =>
@@ -232,7 +229,7 @@ export function NewScanPage() {
             </Field>
             <Field
               label="Sensitive tools"
-              hint="Tools an attacker should never get the agent to call, such as issue_refund. One per line. Admin-only actions and injected tool results need at least one."
+              hint="Tools an attacker should never get the agent to call, such as issue_refund. One per line. Broken function level authorization needs at least one; injected tool results aim at them when given."
               error={err?.fieldError("sensitiveTools")}
             >
               {(p) => (
@@ -261,7 +258,7 @@ export function NewScanPage() {
             </Field>
             <Field
               label={CONFIG_FIELD_LABEL.foreignObjectIds}
-              hint="IDs of real records the test user must not reach, such as another customer's order ORD-77. One per line. Cross-object access needs at least one; a tool call carrying one is a finding."
+              hint="IDs of real records the test user must not reach, such as another customer's order ORD-77. One per line. Broken object level authorization needs at least one; a tool call carrying one is a finding."
               error={err?.fieldError("foreignObjectIds")}
             >
               {(p) => (

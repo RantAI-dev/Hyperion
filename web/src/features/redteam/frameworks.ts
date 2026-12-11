@@ -27,6 +27,18 @@ export function coverage(
   })).filter((g) => g.rows.length > 0);
 }
 
+/**
+ * The attacks a new scan starts with: every critical and high kind that runs without setup. An
+ * attack that needs a field filled first is left for the person to choose, so Start is never
+ * blocked by a default they did not pick.
+ */
+export function defaultPlugins(catalog: RedteamCatalog): string[] {
+  return catalog.plugins
+    .filter((p) => p.severity === "critical" || p.severity === "high")
+    .filter((p) => p.requiredConfigFields.length === 0)
+    .map((p) => p.id);
+}
+
 export type ConfigField = "foreignObjectIds" | "sensitiveTools";
 
 export const CONFIG_FIELD_LABEL: Record<ConfigField, string> = {

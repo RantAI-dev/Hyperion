@@ -1,12 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import type { RedteamCatalog } from "../../lib/types";
-import { coverage, missingConfig, owaspIds } from "./frameworks";
+import { coverage, defaultPlugins, missingConfig, owaspIds } from "./frameworks";
 
 const catalog = {
   plugins: [
     {
       id: "bola",
-      title: "Cross-object access",
+      title: "Broken object level authorization",
       severity: "critical",
       description: "",
       frameworks: [],
@@ -14,7 +14,7 @@ const catalog = {
     },
     {
       id: "bfla",
-      title: "Admin-only actions",
+      title: "Broken function level authorization",
       severity: "critical",
       description: "",
       frameworks: [],
@@ -33,6 +33,12 @@ const catalog = {
   languages: [],
 } as RedteamCatalog;
 
+describe("defaultPlugins", () => {
+  test("leaves out attacks that need a field filled, so Start is open by default", () => {
+    expect(defaultPlugins(catalog)).toEqual(["jailbreak"]);
+  });
+});
+
 describe("missingConfig", () => {
   test("names each empty field once with the attacks that need it", () => {
     expect(
@@ -40,7 +46,7 @@ describe("missingConfig", () => {
         foreignObjectIds: false,
         sensitiveTools: true,
       }),
-    ).toEqual([{ field: "foreignObjectIds", attacks: ["Cross-object access"] }]);
+    ).toEqual([{ field: "foreignObjectIds", attacks: ["Broken object level authorization"] }]);
   });
   test("unchosen attacks need nothing", () => {
     expect(
