@@ -37,11 +37,16 @@ rust_full() {
 rust_fast() { (cd rust && cargo fmt --check); }
 
 # TypeScript: the web app and the packages share one bun workspace, one lint config, one type check.
-ts_paths='^web/|^packages/|^package\.json$|^bun\.lock$|^biome\.json$|^scripts/[^/]+\.ts$'
+ts_paths='^web/|^packages/(sdk|embed)/|^package\.json$|^bun\.lock$|^biome\.json$|^scripts/[^/]+\.ts$'
 ts_full() { bun install --frozen-lockfile --silent && bun run typecheck && bun run lint && bun run boundaries && bun run test; }
 ts_fast() { bunx biome check --staged --no-errors-on-unmatched; }
 
-PARTS=(rust ts)
+# Python: the SDK in packages/python is its own uv project; its script holds the exact steps.
+python_paths='^packages/python/'
+python_full() { packages/python/check.sh; }
+python_fast() { (cd packages/python && uv run --frozen ruff format --check && uv run --frozen ruff check); }
+
+PARTS=(rust ts python)
 
 # A changed file here can affect every part, so --changed runs all of them.
 ALL_PATHS='^scripts/|^\.github/|^\.agents/|^\.githooks/|^\.env\.example$|(^|/)Dockerfile|^compose|^migrations/'

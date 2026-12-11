@@ -114,7 +114,12 @@ prove `email_verified: true`. The callback sets the same session cookie as passw
   `CaseOrigin {caseId, caseKey, suiteId, suiteKey, suiteName, level, policy, isOptedOut, optOutReason}`, one per case
   of the chain (opted-out cases included, marked), root suite first.
 - `GET …/suites/{id}/source` → `text/yaml` SuiteSpec · `PUT …/suites/by-key/{key}/source` (body: YAML or JSON SuiteSpec,
-  `?level=&targetKey=&parentKey=`) → `200 {suite, isChanged}` — the eval-as-code sync, idempotent by content hash.
+  `?level=&targetKey=&parentKey=&source=code|ui`) → `200 {suite, isChanged}` — the eval-as-code sync, idempotent by
+  content hash. `source` (default `code`) says which side owns the suite afterwards; the web app's import sends `ui`.
+- `POST …/suites/import` `{format: "promptfoo"|"deepeval", source, key}` → `200 {source, caseCount, warnings: [{path,
+  message}], existingSuite: {id, level}|null}`: converts a promptfoo YAML or DeepEval JSON file into suite YAML and stores nothing; save it with the
+  `PUT …/by-key/{key}/source` above, which replaces `existingSuite` when the key is taken. Needs write access. A file that is not the named format is `400` at `/source`
+  (the parser's text is logged, never returned); a bad key is `400` at `/key`.
 - `GET …/suites/{id}/cases` · `POST …/suites/{id}/cases` `{spec: CaseSpec, policy?}` · `PATCH …/cases/{caseId}` `{spec?, policy?}` ·
   `POST …/cases/{caseId}/archive` · `POST …/suites/{id}/opt-outs` `{caseId, reason}` (`409 conflict` for a required case)
 - Suite: `{id, orgId, projectId, targetId, parentSuiteId, level, key, name, description, defaults, triggers, gate,
@@ -347,3 +352,8 @@ Server rules for embed-token requests:
 body `{id, type, occurredAt, tenantId, data}` with `X-Hyperion-Signature: t=<unix>,v1=<hex HMAC-SHA256 of "t.body">`.
 `run.completed` is sent for every terminal run — `succeeded`, `failed` or `cancelled` — with `data.status`.
 One delivery attempt per retry carries the event's original `occurredAt`; it is fixed when the event is emitted.
+
+## SDKs
+
+- TypeScript: `packages/sdk` (`@hyperion/sdk`, `bun test src`).
+- Python: `packages/python` (`hyperion-sdk`, import `hyperion`, `packages/python/check.sh`). Same surface in Python idiom: `Hyperion`/`AsyncHyperion`, `sign_embed_token`, `hyperion.otel`, `hyperion.testing`. See `packages/python/README.md`.

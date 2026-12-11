@@ -39,6 +39,16 @@ export interface GateSpec {
 
 export type SuiteLevel = "platform" | "org" | "agent";
 
+/** `POST …/suites/import`: a promptfoo or DeepEval file converted to suite YAML, not yet saved. */
+export interface SuiteImport {
+  source: string;
+  caseCount: number;
+  /** What the converter could not carry over, with where it was in the file. */
+  warnings: { path: string; message: string }[];
+  /** A suite already using the key; saving the import replaces its cases. */
+  existingSuite: { id: Id; level: string } | null;
+}
+
 export interface Suite {
   id: Id;
   orgId: Id | null;

@@ -69,3 +69,21 @@ describe("signEmbedToken", () => {
     await expect(signEmbedToken({ ...base, views: [] })).rejects.toThrow(TypeError);
   });
 });
+
+// The Python SDK pins the same token in packages/python/tests/test_embed.py: both SDKs sign alike.
+test("signs the token the Python SDK signs for the same inputs", async () => {
+  const token = await signEmbedToken({
+    secret: "s3cret-value",
+    keyId: "ek_1",
+    org: "o1",
+    project: "p1",
+    views: ["agent_quality"],
+    subject: "user-42",
+    target: "t1",
+    ttlSeconds: 600,
+    now: new Date(Date.UTC(2026, 11, 10, 8, 0)),
+  });
+  expect(token).toBe(
+    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6ImVrXzEifQ.eyJpc3MiOiJla18xIiwic3ViIjoidXNlci00MiIsIm9yZyI6Im8xIiwicHJvamVjdCI6InAxIiwidGFyZ2V0IjoidDEiLCJ2aWV3cyI6WyJhZ2VudF9xdWFsaXR5Il0sInBlcm1pc3Npb25zIjpbInJlYWQiXSwiaWF0IjoxNzk2ODg5NjAwLCJleHAiOjE3OTY4OTAyMDB9._62xdiGKRsda9SingxbHRpc9sBimtz3I_05OtJKlnS0",
+  );
+});

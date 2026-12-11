@@ -250,3 +250,39 @@
 pre.code.code-full {
   max-height: none;
 }
+
+/* Importing tests: the file row, the conversion result and the replace confirmation. */
+
+.import-file {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-3);
+}
+
+.import-preview {
+  display: grid;
+  gap: var(--s-2);
+}
+
+.import-preview[aria-busy="true"] {
+  opacity: 0.6;
+  transition: opacity 150ms ease-out;
+}
+
+.import-warnings {
+  margin: 0;
+  padding-left: var(--s-4);
+  font-size: var(--text-sm);
+  color: var(--ink-2);
+}
+
+.import-preview pre.code {
+  max-height: 24rem;
+  overflow: auto;
+}
+
+.import-replace {
+  align-items: center;
+  cursor: pointer;
+}
