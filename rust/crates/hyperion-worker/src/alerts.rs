@@ -293,8 +293,15 @@ fn fallback_line(event_type: &str, data: &Value) -> String {
         .join(", ")
 }
 
-/// The key facts of one event, as label/value pairs.
+/// The key facts of one event, as label/value pairs. A fact the event does not carry (feedback on
+/// a trace with no target) is left out rather than shown as an empty field.
 fn facts(event_type: &str, data: &Value) -> Vec<(&'static str, String)> {
+    let mut facts = event_facts(event_type, data);
+    facts.retain(|(_, value)| !value.trim().is_empty());
+    facts
+}
+
+fn event_facts(event_type: &str, data: &Value) -> Vec<(&'static str, String)> {
     match event_type {
         "slo.breached" | "slo.recovered" => vec![
             (
@@ -519,6 +526,25 @@ mod tests {
         let fallback = body["text"].as_str().unwrap();
         assert!(fallback.chars().count() <= SLACK_TEXT_MAX);
         assert!(fallback.ends_with('…'));
+    }
+
+    #[test]
+    fn a_fact_the_event_does_not_carry_is_left_out() {
+        let data =
+            json!({"traceId": "4bf92f3577b34da6a3ce929d0e0e4736", "value": -1, "comment": "slow"});
+        let body = slack_body("feedback.received", &data, None);
+        let labels: Vec<&str> = body["blocks"][1]["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|field| field["text"].as_str().unwrap())
+            .collect();
+        assert!(
+            labels.iter().all(|field| !field.starts_with("*Target*")),
+            "{labels:?}"
+        );
+        let text = body["text"].as_str().unwrap();
+        assert!(!text.contains("Target"), "{text}");
     }
 
     #[test]
