@@ -71,6 +71,29 @@ pub async fn by_id(conn: &mut PgConnection, id: Uuid) -> Result<Option<User>, Db
     Ok(user)
 }
 
+/// Changes the email and name an identity provider provisioned. The email stays unique
+/// case-insensitively across the instance.
+///
+/// # Errors
+/// `DbError::Conflict` when the email is taken; `NotFound` when the user is gone.
+pub async fn update_identity(
+    conn: &mut PgConnection,
+    id: Uuid,
+    email: &str,
+    name: &str,
+) -> Result<User, DbError> {
+    let user = sqlx::query_as::<_, User>(
+        "update users set email = $2, name = $3 where id = $1 returning *",
+    )
+    .bind(id)
+    .bind(email)
+    .bind(name)
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or(DbError::NotFound)?;
+    Ok(user)
+}
+
 /// How many users exist; zero means the instance is unclaimed and the next sign-up is its owner.
 ///
 /// # Errors

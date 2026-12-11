@@ -84,6 +84,23 @@ prove `email_verified: true`. The callback sets the same session cookie as passw
 - Org: `{id, slug, name, externalId, createdAt, updatedAt}`. Project: `{id, orgId, slug, name, externalId, settings, createdAt, updatedAt}`.
   `settings`: `{retentionDays: number|null, redaction: {kinds: string[]}, budgetMicroUsdPerMonth: number|null}`.
 
+## SCIM 2.0 provisioning
+
+`/scim/v2` implements RFC 7643 and RFC 7644 for `Users` and `Groups`, so Okta and Microsoft Entra ID
+can create, update and remove the people who already sign in through OIDC. A request carries
+`Authorization: Bearer hyp_scim_…`, a per-org token shown once. `/scim/v2` follows the SCIM media
+type, list shape and error body; the admin routes below follow the normal `{data, nextCursor}` and
+`{error:{…}}` shapes. Details, the role mapping and both vendors' request examples are in
+[`docs/scim.md`](scim.md).
+
+- `POST /v1/orgs/{orgId}/scim/tokens` `{name}` → `201 {scimToken, token}` (the token is shown once) ·
+  `GET /v1/orgs/{orgId}/scim/tokens` → `{data: [ScimToken]}` · `DELETE …/scim/tokens/{id}` → `204`
+- `GET /v1/orgs/{orgId}/scim/groups` → `{data: [ScimGroupMapping]}` ·
+  `PUT /v1/orgs/{orgId}/scim/groups/{id}` `{role: "admin"|"member"|"viewer"|null}` → `ScimGroupMapping`.
+  Owners and admins only; `role: null` removes the mapping, so the SSO default role applies.
+- `ScimToken`: `{id, orgId, name, prefix, lastUsedAt, revokedAt, createdAt, updatedAt}`.
+- `ScimGroupMapping`: `{id, externalId, displayName, role, memberCount, createdAt, updatedAt}`.
+
 ## Keys and secrets
 
 - `GET /v1/projects/{p}/api-keys` · `POST …/api-keys` `{name, scopes}` → `201 {apiKey, secret}` (secret shown once) · `DELETE …/api-keys/{id}` (revoke)

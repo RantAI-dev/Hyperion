@@ -4,6 +4,7 @@ export type * from "./identity";
 export type * from "./operations";
 export type * from "./redteam";
 export type * from "./runs";
+export type * from "./scim";
 export type * from "./suites";
 export type * from "./targets";
 export type * from "./traces";

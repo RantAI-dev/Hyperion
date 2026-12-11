@@ -8,10 +8,40 @@ use crate::models::identity::{Member, Membership};
 /// Roles, most powerful first.
 pub const OWNER: &str = "owner";
 
-/// Adds a user to an org.
+/// The membership row an access check needs, including the SCIM suspension flag.
+#[derive(Debug, Clone)]
+pub struct MembershipAccess {
+    pub role: String,
+    pub is_suspended: bool,
+}
+
+/// One org a person belongs to, including a suspended one, for a route that must say why it
+/// refused. `/v1/me` uses [`crate::repo::orgs::list_for_user`], which leaves suspended orgs out.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct UserMembership {
+    pub org_id: Uuid,
+    pub role: String,
+    pub is_suspended: bool,
+}
+
+/// Every org the person belongs to, including suspended memberships.
 ///
 /// # Errors
-/// `DbError::Conflict` when the user is already a member.
+/// A driver error.
+pub async fn for_user(
+    conn: &mut PgConnection,
+    user_id: Uuid,
+) -> Result<Vec<UserMembership>, DbError> {
+    let rows = sqlx::query_as::<_, UserMembership>(
+        "select org_id, role, is_suspended from memberships
+         where user_id = $1 order by created_at desc, org_id desc",
+    )
+    .bind(user_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(rows)
+}
+
 /// The oldest organisation this person belongs to, for a global setting that must be audited
 /// somewhere; `None` when they belong to none.
 ///
@@ -49,7 +79,8 @@ pub async fn add(
     Ok(membership)
 }
 
-/// The user's role in the org, if they are a member.
+/// The user's role in the org, if they are an active member. A membership suspended by SCIM grants
+/// nothing, so every access check goes through this function.
 ///
 /// # Errors
 /// A driver error.
@@ -59,13 +90,57 @@ pub async fn role_of(
     user_id: Uuid,
 ) -> Result<Option<String>, DbError> {
     let role = sqlx::query_scalar::<_, String>(
-        "select role from memberships where org_id = $1 and user_id = $2",
+        "select role from memberships
+         where org_id = $1 and user_id = $2 and not is_suspended",
     )
     .bind(org_id)
     .bind(user_id)
     .fetch_optional(&mut *conn)
     .await?;
     Ok(role)
+}
+
+/// The membership row and whether SCIM suspended it; `None` when the person is not a member.
+///
+/// # Errors
+/// A driver error.
+pub async fn access_of(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    user_id: Uuid,
+) -> Result<Option<MembershipAccess>, DbError> {
+    let access = sqlx::query_as::<_, (String, bool)>(
+        "select role, is_suspended from memberships where org_id = $1 and user_id = $2",
+    )
+    .bind(org_id)
+    .bind(user_id)
+    .fetch_optional(&mut *conn)
+    .await?
+    .map(|(role, is_suspended)| MembershipAccess { role, is_suspended });
+    Ok(access)
+}
+
+/// Suspends or restores a membership. The row is kept so reactivation restores the same role.
+///
+/// # Errors
+/// `DbError::NotFound` when the person is not a member.
+pub async fn set_suspended(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    user_id: Uuid,
+    is_suspended: bool,
+) -> Result<Membership, DbError> {
+    let membership = sqlx::query_as::<_, Membership>(
+        "update memberships set is_suspended = $3
+         where org_id = $1 and user_id = $2 returning *",
+    )
+    .bind(org_id)
+    .bind(user_id)
+    .bind(is_suspended)
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or(DbError::NotFound)?;
+    Ok(membership)
 }
 
 /// Members of an org with the email and name the team screen shows.
@@ -113,9 +188,14 @@ pub async fn update_role(
 /// `DbError::Conflict("last_owner")` when the org would be left without an owner; `NotFound` when
 /// the membership does not exist.
 pub async fn remove(conn: &mut PgConnection, org_id: Uuid, user_id: Uuid) -> Result<(), DbError> {
-    let role = role_of(&mut *conn, org_id, user_id)
-        .await?
-        .ok_or(DbError::NotFound)?;
+    let role = sqlx::query_scalar::<_, String>(
+        "select role from memberships where org_id = $1 and user_id = $2",
+    )
+    .bind(org_id)
+    .bind(user_id)
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or(DbError::NotFound)?;
     if role == OWNER {
         let owners = sqlx::query_scalar::<_, i64>(
             "select count(*) from memberships where org_id = $1 and role = 'owner'",
