@@ -41,6 +41,7 @@ pub mod suite_import;
 pub mod suites;
 pub mod target_versions;
 pub mod targets;
+pub mod trace_exports;
 pub mod traces;
 pub mod users;
 pub mod webhooks;
@@ -82,6 +83,7 @@ pub fn router() -> Router<AppState> {
         .merge(guard::routes())
         .merge(reports::routes())
         .merge(otlp::routes())
+        .merge(trace_exports::routes())
         .merge(traces::routes())
         .merge(users::routes())
         .merge(scores::routes())

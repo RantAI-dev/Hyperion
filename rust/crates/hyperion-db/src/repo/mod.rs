@@ -33,6 +33,7 @@ pub mod sso;
 pub mod suites;
 pub mod target_versions;
 pub mod targets;
+pub mod trace_exports;
 pub mod traces;
 pub mod trials;
 pub mod users;

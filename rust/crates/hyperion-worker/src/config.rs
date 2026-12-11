@@ -12,12 +12,13 @@ use hyperion_providers::EgressPolicy;
 pub use hyperion_core::config::ConfigError;
 
 /// The job kinds the worker knows. `kinds` in the config narrows this list.
-pub const ALL_KINDS: [&str; 5] = [
+pub const ALL_KINDS: [&str; 6] = [
     "eval_run",
     "redteam_scan",
     "online_eval",
     "webhook",
     "judge_calibrate",
+    "trace_export",
 ];
 
 /// Everything one worker needs.

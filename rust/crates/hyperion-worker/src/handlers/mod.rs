@@ -4,6 +4,7 @@ pub mod judge_calibrate;
 pub mod online_eval;
 pub mod redteam_scan;
 pub mod session_eval;
+pub mod trace_export;
 pub mod webhook;
 
 use hyperion_db::models::ops::ClaimedJob;
@@ -22,6 +23,7 @@ pub async fn handle(worker: &Worker, job: &ClaimedJob) -> Result<(), JobError> {
         "online_eval" => online_eval::handle(worker, job).await,
         "webhook" => webhook::handle(worker, job).await,
         "judge_calibrate" => judge_calibrate::handle(worker, job).await,
+        "trace_export" => trace_export::handle(worker, job).await,
         _ => Err(JobError::unknown_kind()),
     }
 }

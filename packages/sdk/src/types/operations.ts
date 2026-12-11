@@ -93,6 +93,60 @@ export interface Webhook {
   createdAt: Instant;
 }
 
+export type TraceExportSchedule = "hourly" | "daily";
+
+/** One S3-compatible bucket a project exports its stored traces and spans to. */
+export interface TraceExportDestination {
+  id: Id;
+  projectId: Id;
+  endpoint: string;
+  region: string;
+  bucket: string;
+  prefix: string;
+  pathStyle: boolean;
+  schedule: TraceExportSchedule;
+  isEnabled: boolean;
+  /** Start of the next window the worker will export. */
+  watermark: Instant;
+  lastExportedAt: Instant | null;
+  /** A short fixed sentence set when the queue gave up; `null` after a success. */
+  lastError: string | null;
+  createdAt: Instant;
+  updatedAt: Instant;
+}
+
+/** The credentials are write-only: the API never returns them. */
+export interface NewTraceExportDestination {
+  endpoint: string;
+  region: string;
+  bucket: string;
+  prefix?: string;
+  accessKeyId: string;
+  secretAccessKey: string;
+  pathStyle?: boolean;
+  schedule: TraceExportSchedule;
+  isEnabled?: boolean;
+}
+
+/** A partial change. Send both credentials together, or neither to keep the stored pair. */
+export interface TraceExportDestinationPatch {
+  endpoint?: string;
+  region?: string;
+  bucket?: string;
+  prefix?: string;
+  accessKeyId?: string;
+  secretAccessKey?: string;
+  pathStyle?: boolean;
+  schedule?: TraceExportSchedule;
+  isEnabled?: boolean;
+}
+
+/** The result of the test write; `status` is the storage provider's HTTP status. */
+export interface TraceExportTestResult {
+  isOk: boolean;
+  status: number;
+}
+
 /** A judge's settings: a secret is named, never carried. */
 export interface JudgeConfig {
   baseUrl?: string;

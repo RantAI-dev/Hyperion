@@ -8,9 +8,11 @@ pub mod cache;
 pub mod chat;
 pub mod code_scorer;
 pub mod error;
+pub mod hmac;
 pub mod http_client;
 pub mod judge;
 pub mod price;
+pub mod s3;
 pub mod target;
 pub mod template;
 
@@ -23,6 +25,7 @@ pub use code_scorer::{
     parse_scorer_answer, scorer_payload,
 };
 pub use error::ProviderError;
+pub use hmac::hmac_sha256;
 pub use http_client::{EgressPolicy, build_client};
 pub use judge::{
     Judge, JudgeRequest, JudgeVerdict, LlmJudge, LlmSimulator, Simulator, SimulatorReply,

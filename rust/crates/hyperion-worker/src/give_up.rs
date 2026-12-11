@@ -6,7 +6,7 @@
 //! says here what "closed" means; a kind with no row of its own has nothing to do.
 use hyperion_core::RunStatus;
 use hyperion_db::models::ops::ClaimedJob;
-use hyperion_db::repo::{redteam, runs};
+use hyperion_db::repo::{redteam, runs, trace_exports};
 use serde_json::json;
 use sqlx::PgConnection;
 
@@ -32,6 +32,7 @@ pub async fn on_give_up(
     match job.kind.as_str() {
         "eval_run" => run_gave_up(&mut *conn, job, code).await,
         "redteam_scan" => scan_gave_up(&mut *conn, job).await,
+        "trace_export" => export_gave_up(&mut *conn, job, code).await,
         _ => Ok(()),
     }
 }
@@ -94,6 +95,36 @@ async fn run_gave_up(
     )
     .await?;
     Ok(())
+}
+
+/// The destination keeps its watermark, so the window is tried again; the UI gets a fixed sentence
+/// saying what kind of failure it was, never an upstream body, SQL or credential.
+async fn export_gave_up(
+    conn: &mut PgConnection,
+    job: &ClaimedJob,
+    code: &str,
+) -> Result<(), JobError> {
+    let payload = payloads::trace_export(&job.payload)?;
+    trace_exports::record_error(
+        conn,
+        job.org_id,
+        payload.destination_id,
+        export_error_text(code),
+    )
+    .await
+    .map_err(JobError::from)?;
+    Ok(())
+}
+
+fn export_error_text(code: &str) -> &'static str {
+    match code {
+        "timeout" => "The export timed out. The window will be tried again.",
+        "permission_denied" => "The storage address is blocked by the egress rules.",
+        "upstream_failed" => {
+            "The storage provider returned an error. Check its status and credentials."
+        }
+        _ => "The export failed. The window will be tried again.",
+    }
 }
 
 async fn scan_gave_up(conn: &mut PgConnection, job: &ClaimedJob) -> Result<(), JobError> {
