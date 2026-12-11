@@ -410,19 +410,22 @@ policy here, then call it; a product team changes the checks without a deploy.
   `HYPERION_SLACK_WEBHOOK_BASE_URLS`; a `pagerduty` channel takes `routingKey` (32 characters) and `region: "us"|"eu"`
   (default `us`). The URL and the routing key are secrets: encrypted at rest, never returned, and a read shows only
   `hint` (the host and last four characters of a Slack URL, or the last four of a key). A read returns
-  `{id, projectId, kind, name, hint, region, eventTypes, isEnabled, lastDeliveryAt, lastDeliveryStatus, lastError,
-  createdAt, updatedAt}`. `PATCH` keeps the stored destination when `url`/`routingKey` is absent and rotates it when the
+  `{id, projectId, kind, name, hint, region, eventTypes, isEnabled, lastDeliveryAt, lastDeliveryStatus,
+  lastDeliveryError, createdAt, updatedAt}`. `PATCH` keeps the stored destination when `url`/`routingKey` is absent and rotates it when the
   field is sent; the kind never changes. An admin creates, changes, deletes or tests; a member reads. Every change is
   audited. PagerDuty is offered `slo.breached`, `slo.recovered`, `run.regressed` and `redteam.finding_found` only, so any
   other event is `400 invalid_request` at `/eventTypes/<n>`; Slack takes all six webhook events. A response is `201` with
   the channel, never with the destination. `POST …/{id}/test` sends one message synchronously → `200 {isAccepted,
-  statusCode}`; a provider that refuses is `isAccepted: false` with its status, and only a transport failure is
-  `502 upstream_failed`. Delivery picks the event up in the same transaction that emits it: one `alert_delivery` job per
+  statusCode}`; a provider that refuses is `isAccepted: false` with its status. A call that does not complete is
+  `504 timeout`, or `403 permission_denied` when the egress rule refuses the address. A PagerDuty test that is accepted
+  is followed by a `resolve` with the same `hyperion-test-{channelId}` key, so a test leaves no open incident. Delivery
+  picks the event up in the same transaction that emits it: one `alert_delivery` job per
   enabled subscribed channel, retried with back-off — a 429's `Retry-After` becomes the next attempt's delay, a 5xx is
   retried, any other 4xx stops — and the outcome is on the channel (`lastDeliveryStatus` `succeeded`/`failed`,
-  `lastError` fixed text, never the provider's body). A breached SLO triggers a PagerDuty incident keyed
+  `lastDeliveryError` fixed text, never the provider's body). A breached SLO triggers a PagerDuty incident keyed
   `hyperion-slo-alert-{alertId}` and its recovery resolves the same key; `run.regressed` keys on the run and
-  `redteam.finding_found` on the scan, at severity `high` or `critical` only.
+  `redteam.finding_found` on the scan, at severity `high` or `critical` only. The Slack button opens the run, scan or
+  trace the event names; feedback without a trace opens the review queue.
 - Shapes: DatasetItem `{id, input, expected, context, metadata, sourceTraceId, createdAt}`; `GET …/datasets/{id}` returns
   Dataset with `items` (first 500) and `nextCursor` (`?cursor=` for the next 500). PromptVersion `{id, version, template, variables, model, params, note, createdAt}`;
   `GET …/prompts/{key}` returns Prompt with `versions` newest first and `labels: {name: version}`. AnnotationItem

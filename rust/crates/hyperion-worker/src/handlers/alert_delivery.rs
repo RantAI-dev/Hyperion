@@ -5,6 +5,7 @@
 //! gets the same answer. Every outcome is written on the channel, including the last failure, so
 //! the UI shows a broken channel without reading the queue. The provider's response body is never
 //! read, stored or logged.
+use chrono::{DateTime, Utc};
 use hyperion_db::models::monitor::AlertChannel;
 use hyperion_db::repo::alert_channels;
 use hyperion_providers::ProviderError;
@@ -115,7 +116,8 @@ fn destination(worker: &Worker, channel: &AlertChannel) -> Result<String, JobErr
         .map_err(|_| JobError::broken("the alert channel destination is not text"))
 }
 
-/// One POST, then the outcome on the channel and the decision the queue acts on.
+/// One POST, then the outcome on the channel and the decision the queue acts on. `attempted_at` is
+/// taken before the send, so a late failure cannot overwrite a newer success on the channel.
 async fn deliver(
     worker: &Worker,
     org_id: uuid::Uuid,
@@ -123,16 +125,36 @@ async fn deliver(
     url: &str,
     body: &serde_json::Value,
 ) -> Result<(), JobError> {
+    let attempted_at = Utc::now();
     let client = &worker.alerts;
     let outcome = client.post(url, body).await;
     match outcome {
         Ok(answer) if answer.is_accepted() => {
-            record(worker, org_id, channel.id, "succeeded", None).await?;
+            // A provider that accepted the message delivered it. Bookkeeping must never make the
+            // job retry: a retry would send the same message a second time.
+            if let Err(error) =
+                record(worker, org_id, channel.id, attempted_at, "succeeded", None).await
+            {
+                tracing::error!(
+                    channel_id = %channel.id,
+                    code = error.code,
+                    detail = ?error.detail,
+                    "could not record an accepted alert delivery"
+                );
+            }
             Ok(())
         }
         Ok(answer) if answer.status == 429 => {
             let message = format!("{TEMPORARY} (status 429).");
-            record(worker, org_id, channel.id, "failed", Some(&message)).await?;
+            record(
+                worker,
+                org_id,
+                channel.id,
+                attempted_at,
+                "failed",
+                Some(&message),
+            )
+            .await?;
             let mut error = JobError::transient("rate_limited").with_detail(message);
             if let Some(delay) = answer.retry_after {
                 error = error.with_retry_after(delay);
@@ -141,24 +163,64 @@ async fn deliver(
         }
         Ok(answer) if answer.is_retryable() => {
             let message = format!("{TEMPORARY} (status {}).", answer.status);
-            record(worker, org_id, channel.id, "failed", Some(&message)).await?;
+            record(
+                worker,
+                org_id,
+                channel.id,
+                attempted_at,
+                "failed",
+                Some(&message),
+            )
+            .await?;
             Err(JobError::upstream(message))
         }
         Ok(answer) => {
             let message = format!("{REJECTED} (status {}).", answer.status);
-            record(worker, org_id, channel.id, "failed", Some(&message)).await?;
+            record(
+                worker,
+                org_id,
+                channel.id,
+                attempted_at,
+                "failed",
+                Some(&message),
+            )
+            .await?;
             Err(JobError::permanent("upstream_failed").with_detail(message))
         }
         Err(ProviderError::Config(detail)) => {
-            record(worker, org_id, channel.id, "failed", Some(BLOCKED)).await?;
+            record(
+                worker,
+                org_id,
+                channel.id,
+                attempted_at,
+                "failed",
+                Some(BLOCKED),
+            )
+            .await?;
             Err(JobError::permanent("permission_denied").with_detail(detail))
         }
         Err(ProviderError::Timeout) => {
-            record(worker, org_id, channel.id, "failed", Some(UNREACHABLE)).await?;
+            record(
+                worker,
+                org_id,
+                channel.id,
+                attempted_at,
+                "failed",
+                Some(UNREACHABLE),
+            )
+            .await?;
             Err(JobError::timeout())
         }
         Err(_) => {
-            record(worker, org_id, channel.id, "failed", Some(UNREACHABLE)).await?;
+            record(
+                worker,
+                org_id,
+                channel.id,
+                attempted_at,
+                "failed",
+                Some(UNREACHABLE),
+            )
+            .await?;
             Err(JobError::transient("upstream_failed").with_detail(UNREACHABLE))
         }
     }
@@ -168,11 +230,12 @@ async fn record(
     worker: &Worker,
     org_id: uuid::Uuid,
     channel_id: uuid::Uuid,
+    attempted_at: DateTime<Utc>,
     status: &str,
     error: Option<&str>,
 ) -> Result<(), JobError> {
     let mut tx = worker.db.tenant(org_id).await.map_err(JobError::from)?;
-    alert_channels::record_delivery(&mut tx, org_id, channel_id, status, error)
+    alert_channels::record_delivery(&mut tx, org_id, channel_id, attempted_at, status, error)
         .await
         .map_err(JobError::from)?;
     tx.commit().await.map_err(JobError::from)?;

@@ -15,7 +15,7 @@ use hyperion_core::config::{self, ConfigError, Lookup};
 use serde_json::Value;
 
 use crate::error::ProviderError;
-use crate::http_client::{EgressPolicy, build_client, parse_retry_after};
+use crate::http_client::{EgressPolicy, build_client, is_egress_refusal, parse_retry_after};
 
 /// The Slack incoming-webhook origins a channel URL may use.
 pub const DEFAULT_SLACK_BASE_URLS: [&str; 2] =
@@ -131,6 +131,73 @@ fn single_url(variable: &'static str, value: &str) -> Result<String, ConfigError
     }
 }
 
+/// The events a PagerDuty channel may carry: a page for a breach, a regression or a serious
+/// finding, and the resolve that closes the breach's incident. A completed run or one piece of
+/// feedback is not an incident. The server offers this list and the worker checks it, from one
+/// copy.
+pub const PAGERDUTY_EVENTS: [&str; 4] = [
+    "slo.breached",
+    "slo.recovered",
+    "run.regressed",
+    "redteam.finding_found",
+];
+
+/// True when a PagerDuty channel is offered this event.
+#[must_use]
+pub fn pagerduty_offered(event_type: &str) -> bool {
+    PAGERDUTY_EVENTS.contains(&event_type)
+}
+
+/// Slack Block Kit limits: a header's `plain_text` and a section field's `mrkdwn` text. A longer
+/// value is `400 invalid_blocks` from Slack and the alert is lost, so the renderer truncates.
+pub const SLACK_HEADER_MAX: usize = 150;
+pub const SLACK_FIELD_MAX: usize = 2_000;
+/// `text`, the notification fallback at the top of a message.
+pub const SLACK_TEXT_MAX: usize = 3_000;
+
+/// Escapes the three characters Slack's mrkdwn parses. The order matters: `&` first, or the
+/// entities just made would be escaped again. Without it, end-user text could ping a whole channel
+/// (`<!channel>`) or turn into a link (`<https://example|label>`).
+#[must_use]
+pub fn escape_slack(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// Truncates already-escaped text to `max` characters, ending with `…`. It never cuts inside an
+/// `&amp;`, `&lt;` or `&gt;` entity: a half entity renders literally and makes Slack refuse the
+/// block.
+#[must_use]
+pub fn truncate_slack(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut cut = max.saturating_sub(1).min(chars.len());
+    if let Some(start) = entity_crossing(&chars, cut) {
+        cut = start;
+    }
+    let mut truncated: String = chars.into_iter().take(cut).collect();
+    truncated.push('…');
+    truncated
+}
+
+/// The start of the mrkdwn entity a cut at `cut` would split, if there is one.
+fn entity_crossing(chars: &[char], cut: usize) -> Option<usize> {
+    const ENTITIES: [&str; 3] = ["&amp;", "&lt;", "&gt;"];
+    let start = cut.saturating_sub(5);
+    (start..cut).rev().find(|&index| {
+        chars.get(index) == Some(&'&')
+            && ENTITIES.iter().any(|entity| {
+                let entity: Vec<char> = entity.chars().collect();
+                chars.len() >= index + entity.len()
+                    && chars.get(index..index + entity.len()) == Some(entity.as_slice())
+                    && index + entity.len() > cut
+            })
+    })
+}
+
 /// What the provider answered. `retry_after` is the provider's own delay, already parsed and
 /// capped like every other outbound call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -190,6 +257,10 @@ impl AlertClient {
             .map_err(|error| {
                 if error.is_timeout() {
                     ProviderError::Timeout
+                } else if is_egress_refusal(&error) {
+                    // The DNS resolver refused the name. Another attempt resolves the same name to
+                    // the same blocked address, so the caller treats this as permanent.
+                    ProviderError::Config("egress blocked by the address rule".to_owned())
                 } else {
                     ProviderError::Network(error.without_url())
                 }
@@ -291,5 +362,34 @@ mod tests {
         assert!(answer(503).is_retryable());
         assert!(!answer(404).is_retryable());
         assert!(!answer(200).is_retryable());
+    }
+
+    #[test]
+    fn slack_text_is_escaped_before_it_is_sent() {
+        // A comment an end user wrote must not ping the channel or become a link.
+        assert_eq!(escape_slack("<!channel> look"), "&lt;!channel&gt; look");
+        assert_eq!(
+            escape_slack("<https://evil.example|Open in Hyperion>"),
+            "&lt;https://evil.example|Open in Hyperion&gt;"
+        );
+        // Ampersands are escaped first, so the entities just made are not escaped again.
+        assert_eq!(escape_slack("a & b < c"), "a &amp; b &lt; c");
+    }
+
+    #[test]
+    fn truncation_ends_with_an_ellipsis_and_never_splits_an_entity() {
+        assert_eq!(truncate_slack("short", SLACK_HEADER_MAX), "short");
+        let long = "x".repeat(SLACK_HEADER_MAX + 50);
+        let cut = truncate_slack(&long, SLACK_HEADER_MAX);
+        assert_eq!(cut.chars().count(), SLACK_HEADER_MAX);
+        assert!(cut.ends_with('…'));
+        // "aaaa&amp;bbbb" cut at 8 would land inside the entity; it is dropped whole instead.
+        assert_eq!(truncate_slack("aaaa&amp;bbbb", 8), "aaaa…");
+        // A field of end-user angle brackets, escaped and cut, keeps whole entities.
+        let escaped = escape_slack(&"<".repeat(SLACK_FIELD_MAX));
+        let cut = truncate_slack(&escaped, SLACK_FIELD_MAX);
+        assert!(cut.chars().count() <= SLACK_FIELD_MAX);
+        assert!(cut.ends_with('…'));
+        assert!(!cut.ends_with("&lt"), "a split entity renders literally");
     }
 }

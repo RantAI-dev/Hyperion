@@ -25,7 +25,7 @@ pub use code_scorer::{
     parse_scorer_answer, scorer_payload,
 };
 pub use error::ProviderError;
-pub use http_client::{EgressPolicy, build_client};
+pub use http_client::{EgressPolicy, build_client, is_egress_refusal};
 pub use judge::{
     Judge, JudgeRequest, JudgeVerdict, LlmJudge, LlmSimulator, Simulator, SimulatorReply,
     SimulatorStep, parse_simulator_reply, simulator_messages,

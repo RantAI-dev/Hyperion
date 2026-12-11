@@ -103,15 +103,7 @@ impl ApiConfig {
                 ConfigError::new("HYPERION_LISTEN", "is not a `host:port` socket address")
             })?,
         };
-        let public_url = config::optional(lookup, "HYPERION_PUBLIC_URL")?;
-        if let Some(url) = &public_url
-            && !(url.starts_with("https://") || url.starts_with("http://"))
-        {
-            return Err(ConfigError::new(
-                "HYPERION_PUBLIC_URL",
-                "must start with http:// or https://",
-            ));
-        }
+        let public_url = config::public_url(lookup)?;
         let encryption_key = load_key(
             config::optional(lookup, "HYPERION_ENCRYPTION_KEY")?.as_deref(),
             &config::data_directory(lookup)?,

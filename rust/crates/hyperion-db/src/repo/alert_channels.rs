@@ -1,6 +1,7 @@
 //! Alert channels: a project's Slack incoming webhook or PagerDuty routing key, the events it
 //! receives, and the outcome of its last delivery. The destination is stored encrypted and no read
 //! path returns it.
+use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -184,22 +185,29 @@ pub async fn subscribed(
 
 /// Records the outcome of one delivery attempt, so a broken channel is visible without the queue.
 ///
+/// `attempted_at` is taken before the send. An attempt that started earlier but commits later loses
+/// to the newer one: the row is only written when it is older than what is stored, so a slow attempt
+/// cannot overwrite a success that already happened.
+///
 /// # Errors
 /// A driver error.
 pub async fn record_delivery(
     conn: &mut PgConnection,
     org_id: Uuid,
     id: Uuid,
+    attempted_at: DateTime<Utc>,
     status: &str,
     error: Option<&str>,
 ) -> Result<(), DbError> {
     sqlx::query(
         "update alert_channels
-         set last_delivery_at = now(), last_delivery_status = $3, last_error = $4
-         where org_id = $1 and id = $2",
+         set last_delivery_at = $3, last_delivery_status = $4, last_error = $5
+         where org_id = $1 and id = $2
+           and (last_delivery_at is null or last_delivery_at < $3)",
     )
     .bind(org_id)
     .bind(id)
+    .bind(attempted_at)
     .bind(status)
     .bind(error)
     .execute(&mut *conn)
