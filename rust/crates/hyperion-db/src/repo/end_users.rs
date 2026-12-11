@@ -3,7 +3,8 @@
 //! A user is the set of production traces that carry the same external id inside a time window.
 //! A trace without that id is not a user. The aggregate answers what the users screen asks: how
 //! much a user talked, what it cost, how they judged it, and how their scores came out.
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
+use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
@@ -58,6 +59,10 @@ impl UserSort {
 pub struct UserFilters<'a> {
     pub from: DateTime<Utc>,
     pub to: DateTime<Utc>,
+    /// The window values as the request named them, for the cursor fingerprint. `None` means the
+    /// caller omitted it and the default was used.
+    pub from_param: Option<DateTime<Utc>>,
+    pub to_param: Option<DateTime<Utc>>,
     /// A prefix of the external id, matched exactly from the start (no wildcards).
     pub prefix: Option<&'a str>,
     /// The target an embed token pins every list to.
@@ -87,34 +92,39 @@ pub struct UserAggregate {
     pub sort_value: String,
 }
 
-/// Where the last page ended: the sort value and the external id of its last row.
+/// Where the last page ended: the sort value and external id of its last row, plus the query the
+/// cursor was issued for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserCursor {
     pub sort: UserSort,
     pub value: String,
     pub external_user_id: String,
+    /// A short hash of the window, prefix, sort and pinned target.
+    pub fingerprint: String,
 }
 
 impl UserCursor {
-    /// Opaque to clients: hex of the JSON `[sort, value, externalUserId]`.
+    /// Opaque to clients: hex of the JSON `[sort, value, externalUserId, fingerprint]`.
     #[must_use]
     pub fn encode(&self) -> String {
         let parts = [
             self.sort.as_str().to_owned(),
             self.value.clone(),
             self.external_user_id.clone(),
+            self.fingerprint.clone(),
         ];
-        // Serializing three strings cannot fail.
+        // Serializing four strings cannot fail.
         let json = serde_json::to_vec(&parts).unwrap_or_default();
         hex::encode(json)
     }
 
-    /// Decodes a cursor, or `InvalidCursor` for anything this module did not produce.
+    /// Decodes a cursor, or `InvalidCursor` for anything this module did not produce, a value that
+    /// is not numeric, or another query's fingerprint.
     ///
     /// # Errors
-    /// `DbError::InvalidCursor` when the value is not hex, is not the expected JSON, or names
-    /// another sort than the request asked for.
-    pub fn decode(raw: &str, sort: UserSort) -> Result<Self, DbError> {
+    /// `DbError::InvalidCursor` when the value is not hex, is not the expected JSON, names another
+    /// sort or query, or carries a sort value that is not a number.
+    pub fn decode(raw: &str, sort: UserSort, fingerprint: &str) -> Result<Self, DbError> {
         let bytes = hex::decode(raw).map_err(|_| DbError::InvalidCursor)?;
         let parts: Vec<String> =
             serde_json::from_slice(&bytes).map_err(|_| DbError::InvalidCursor)?;
@@ -122,15 +132,56 @@ impl UserCursor {
         let stored_sort = parts.next().ok_or(DbError::InvalidCursor)?;
         let value = parts.next().ok_or(DbError::InvalidCursor)?;
         let external_user_id = parts.next().ok_or(DbError::InvalidCursor)?;
-        if parts.next().is_some() || UserSort::parse(&stored_sort) != Some(sort) {
+        let stored_fingerprint = parts.next().ok_or(DbError::InvalidCursor)?;
+        if parts.next().is_some()
+            || UserSort::parse(&stored_sort) != Some(sort)
+            || stored_fingerprint != fingerprint
+            || !is_numeric(&value)
+        {
             return Err(DbError::InvalidCursor);
         }
         Ok(Self {
             sort,
             value,
             external_user_id,
+            fingerprint: stored_fingerprint,
         })
     }
+}
+
+/// A sort value this module wrote: a short decimal number, never `NaN`, `inf` or another
+/// expression.
+fn is_numeric(value: &str) -> bool {
+    if value.is_empty() || value.len() > 64 {
+        return false;
+    }
+    value
+        .bytes()
+        .all(|byte| byte.is_ascii_digit() || byte == b'.' || byte == b'-')
+        && value.parse::<f64>().is_ok_and(f64::is_finite)
+}
+
+/// Binds a cursor to the whole query so a page from another window or prefix is refused.
+#[must_use]
+pub fn query_fingerprint(filters: &UserFilters<'_>) -> String {
+    let mut hasher = Sha256::new();
+    // The request's own window values: two calls that both omit them use the same default query,
+    // even though `from`/`to` resolve a few milliseconds apart.
+    for at in [filters.from_param, filters.to_param] {
+        match at {
+            Some(at) => hasher.update(at.to_rfc3339_opts(SecondsFormat::Micros, true).as_bytes()),
+            None => hasher.update(b"-"),
+        }
+        hasher.update(b"\0");
+    }
+    hasher.update(filters.prefix.unwrap_or("").as_bytes());
+    hasher.update(b"\0");
+    hasher.update(filters.target_key.unwrap_or("").as_bytes());
+    hasher.update(b"\0");
+    hasher.update(filters.sort.as_str().as_bytes());
+    // Eight bytes are plenty to tell two queries apart and keep the cursor short.
+    let digest = hasher.finalize();
+    hex::encode(digest.get(..8).unwrap_or(&digest))
 }
 
 /// The aggregate over a window, sorting and paging by the chosen order. `limit` is the page size
@@ -146,8 +197,9 @@ pub async fn list(
     limit: i64,
     cursor: Option<&str>,
 ) -> Result<(Vec<UserAggregate>, Option<String>), DbError> {
+    let fingerprint = query_fingerprint(filters);
     let after = cursor
-        .map(|raw| UserCursor::decode(raw, filters.sort))
+        .map(|raw| UserCursor::decode(raw, filters.sort, &fingerprint))
         .transpose()?;
     let (after_value, after_id) = match &after {
         Some(cursor) => (
@@ -180,6 +232,7 @@ pub async fn list(
                 sort: filters.sort,
                 value: row.sort_value.clone(),
                 external_user_id: row.external_user_id.clone(),
+                fingerprint: fingerprint.clone(),
             }
             .encode()
         })

@@ -375,8 +375,9 @@ impl Fixture {
         sqlx::query(
             "insert into traces
                (id, org_id, project_id, trace_id, session_id, external_user_id, name, target_key,
-                status, input, output, duration_ms, started_at)
+                status, input, output, duration_ms, started_at, created_at)
              values ($1, $2, $3, $4, $5, 'user-1', 'turn', $6, 'ok', $7, $8, 120,
+                     now() - make_interval(mins => $9::int),
                      now() - make_interval(mins => $9::int))",
         )
         .bind(id)

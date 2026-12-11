@@ -9,9 +9,18 @@
 
 mod support;
 
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
 use hyperion_db::models::run::ScoreRecord;
+use hyperion_db::repo::online_session_evals;
+use hyperion_db::testing::seed_org;
 use hyperion_worker::schedule;
+use serde_json::json;
 use support::Fixture;
+use uuid::Uuid;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 async fn scores(fixture: &Fixture) -> Vec<ScoreRecord> {
     let mut tx = fixture.db().tenant(fixture.org).await.unwrap();
@@ -21,6 +30,59 @@ async fn scores(fixture: &Fixture) -> Vec<ScoreRecord> {
         .unwrap();
     tx.commit().await.unwrap();
     rows
+}
+
+/// Moves a trace's server arrival time, which is what makes a session due.
+async fn set_arrival(fixture: &Fixture, trace_id: &str, minutes_ago: i64) {
+    fixture
+        .sql(&format!(
+            "update traces set created_at = now() - interval '{minutes_ago} minutes' where trace_id = '{trace_id}'"
+        ))
+        .await;
+}
+
+async fn arrival(fixture: &Fixture, trace_id: &str) -> DateTime<Utc> {
+    let mut tx = fixture.db().tenant(fixture.org).await.unwrap();
+    let at = sqlx::query_scalar("select created_at from traces where trace_id = $1")
+        .bind(trace_id)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    at
+}
+
+async fn state(fixture: &Fixture, evaluator_id: Uuid, session_id: &str) -> (String, DateTime<Utc>) {
+    let mut tx = fixture.db().tenant(fixture.org).await.unwrap();
+    let row = sqlx::query_as(
+        "select outcome, through_created_at from online_session_evals
+         where online_evaluator_id = $1 and session_id = $2",
+    )
+    .bind(evaluator_id)
+    .bind(session_id)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    row
+}
+
+async fn judge_response(server: &MockServer, status: u16) {
+    let template = ResponseTemplate::new(status).set_delay(Duration::from_millis(200));
+    let template = if status == 200 {
+        template.set_body_json(json!({
+            "model": "gpt-4o-mini",
+            "choices": [{"message": {"content": "{\"reason\": \"fine\", \"score\": 4}"}}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5}
+        }))
+    } else {
+        template
+    };
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(template)
+        .mount(server)
+        .await;
 }
 
 #[tokio::test]
@@ -215,8 +277,12 @@ async fn the_scheduler_queues_one_deduplicated_job_per_due_session() {
         )
         .await;
 
-    schedule::enqueue_due_sessions(fixture.db()).await.unwrap();
-    schedule::enqueue_due_sessions(fixture.db()).await.unwrap();
+    schedule::enqueue_due_sessions(fixture.db(), 100)
+        .await
+        .unwrap();
+    schedule::enqueue_due_sessions(fixture.db(), 100)
+        .await
+        .unwrap();
     let jobs = fixture.jobs_of_kind("online_eval").await;
     assert_eq!(jobs.len(), 1, "the due session has one queued job");
     assert_eq!(jobs[0].payload["sessionId"], "s-due");
@@ -224,5 +290,300 @@ async fn the_scheduler_queues_one_deduplicated_job_per_due_session() {
         jobs[0].dedupe_key.as_deref(),
         Some(format!("online_eval:session:{}:s-due", fixture.project).as_str())
     );
+    fixture.drop().await;
+}
+
+#[tokio::test]
+async fn a_trace_arriving_mid_scoring_is_due_again_and_rescored() {
+    let fixture = Fixture::new().await;
+    let server = MockServer::start().await;
+    judge_response(&server, 200).await;
+    fixture.put_secret("JUDGE_KEY", "sk-test").await;
+    fixture
+        .judge(&format!("{}/v1", server.uri()), "gpt-4o-mini", "JUDGE_KEY")
+        .await;
+    fixture
+        .session_trace("m1", "s-mid", "hello", "first answer", 20, None)
+        .await;
+    set_arrival(&fixture, "m1", 20).await;
+    let evaluator_id = fixture
+        .scoped_evaluator(
+            serde_json::json!({"type": "llm_rubric", "value": "helpful"}),
+            1.0,
+            serde_json::json!({}),
+            "session",
+            5,
+        )
+        .await;
+    fixture
+        .enqueue(
+            "online_eval",
+            serde_json::json!({"sessionId": "s-mid"}),
+            Some("online_eval:session:s-mid"),
+        )
+        .await;
+    let job = fixture.claim().await;
+
+    let process = fixture.process(&job);
+    let insert = async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        fixture
+            .session_trace("m2", "s-mid", "more", "second answer", 10, None)
+            .await;
+        set_arrival(&fixture, "m2", 10).await;
+    };
+    let (result, ()) = tokio::join!(process, insert);
+    result.unwrap();
+
+    let (outcome, through) = state(&fixture, evaluator_id, "s-mid").await;
+    assert_eq!(outcome, "scored");
+    assert_eq!(
+        through,
+        arrival(&fixture, "m1").await,
+        "the first attempt recorded only what it read"
+    );
+    let mut tx = fixture.db().tenant(fixture.org).await.unwrap();
+    let due = online_session_evals::due_sessions(&mut tx, fixture.org, fixture.project, 100)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(
+        due,
+        vec!["s-mid".to_owned()],
+        "the trace that arrived during the judge call is due next tick"
+    );
+
+    fixture
+        .enqueue(
+            "online_eval",
+            serde_json::json!({"sessionId": "s-mid"}),
+            Some("online_eval:session:s-mid:2"),
+        )
+        .await;
+    let job = fixture.claim().await;
+    fixture.process(&job).await.unwrap();
+    let (outcome, through) = state(&fixture, evaluator_id, "s-mid").await;
+    assert_eq!(outcome, "scored");
+    assert_eq!(through, arrival(&fixture, "m2").await);
+    assert_eq!(scores(&fixture).await.len(), 1, "one score, replaced");
+    fixture.drop().await;
+}
+
+#[tokio::test]
+async fn a_terminal_judge_failure_is_recorded_and_wait_for_a_new_trace() {
+    let fixture = Fixture::new().await;
+    let server = MockServer::start().await;
+    judge_response(&server, 400).await;
+    fixture.put_secret("JUDGE_KEY", "sk-test").await;
+    fixture
+        .judge(&format!("{}/v1", server.uri()), "gpt-4o-mini", "JUDGE_KEY")
+        .await;
+    fixture
+        .session_trace("f1", "s-fail", "hello", "answer", 20, None)
+        .await;
+    set_arrival(&fixture, "f1", 20).await;
+    let evaluator_id = fixture
+        .scoped_evaluator(
+            serde_json::json!({"type": "llm_rubric", "value": "helpful"}),
+            1.0,
+            serde_json::json!({}),
+            "session",
+            5,
+        )
+        .await;
+    fixture
+        .enqueue(
+            "online_eval",
+            serde_json::json!({"sessionId": "s-fail"}),
+            Some("online_eval:session:s-fail"),
+        )
+        .await;
+    let job = fixture.claim().await;
+    fixture.process(&job).await.unwrap();
+
+    let (outcome, through) = state(&fixture, evaluator_id, "s-fail").await;
+    assert_eq!(outcome, "failed");
+    assert_eq!(through, arrival(&fixture, "f1").await);
+    assert!(scores(&fixture).await.is_empty());
+    let mut tx = fixture.db().tenant(fixture.org).await.unwrap();
+    assert!(
+        online_session_evals::due_sessions(&mut tx, fixture.org, fixture.project, 100)
+            .await
+            .unwrap()
+            .is_empty(),
+        "a terminal failure is not retried every tick"
+    );
+    tx.commit().await.unwrap();
+
+    fixture
+        .session_trace("f2", "s-fail", "again", "answer", 10, None)
+        .await;
+    set_arrival(&fixture, "f2", 10).await;
+    let mut tx = fixture.db().tenant(fixture.org).await.unwrap();
+    assert_eq!(
+        online_session_evals::due_sessions(&mut tx, fixture.org, fixture.project, 100)
+            .await
+            .unwrap(),
+        vec!["s-fail".to_owned()],
+        "a newer arrival makes it eligible again"
+    );
+    tx.commit().await.unwrap();
+    fixture.drop().await;
+}
+
+#[tokio::test]
+async fn the_scheduler_skips_filtered_and_sampled_out_sessions_and_caps_a_tick() {
+    let fixture = Fixture::new().await;
+    for (trace_id, session, minutes) in [("c1", "s-1", 30), ("c2", "s-2", 20), ("c3", "s-3", 10)] {
+        fixture
+            .session_trace(trace_id, session, "hello", "answer", minutes, Some("agent"))
+            .await;
+        set_arrival(&fixture, trace_id, minutes).await;
+    }
+    fixture
+        .session_trace("c4", "s-other", "hello", "answer", 20, Some("other"))
+        .await;
+    set_arrival(&fixture, "c4", 20).await;
+    fixture
+        .session_trace("c5", "s-sampled", "hello", "answer", 20, Some("sampled"))
+        .await;
+    set_arrival(&fixture, "c5", 20).await;
+    let evaluator = fixture
+        .scoped_evaluator(
+            serde_json::json!({"type": "contains", "value": "answer"}),
+            1.0,
+            serde_json::json!({"targetKey": "agent"}),
+            "session",
+            5,
+        )
+        .await;
+    fixture
+        .scoped_evaluator(
+            serde_json::json!({"type": "contains", "value": "answer"}),
+            0.0,
+            serde_json::json!({"targetKey": "sampled"}),
+            "session",
+            5,
+        )
+        .await;
+
+    assert_eq!(
+        schedule::enqueue_due_sessions(fixture.db(), 2)
+            .await
+            .unwrap(),
+        2
+    );
+    let jobs = fixture.jobs_of_kind("online_eval").await;
+    let queued: Vec<&str> = jobs
+        .iter()
+        .filter_map(|job| job.payload["sessionId"].as_str())
+        .collect();
+    assert_eq!(
+        queued,
+        vec!["s-1", "s-2"],
+        "oldest due first, capped at two"
+    );
+    assert!(
+        !queued.contains(&"s-other") && !queued.contains(&"s-sampled"),
+        "the filter and the sample are applied before queueing"
+    );
+
+    // Handled sessions leave the backlog; the next tick drains the third.
+    for (session, trace_id) in [("s-1", "c1"), ("s-2", "c2")] {
+        let mut tx = fixture.db().tenant(fixture.org).await.unwrap();
+        online_session_evals::record(
+            &mut tx,
+            &online_session_evals::NewSessionEval {
+                org_id: fixture.org,
+                project_id: fixture.project,
+                online_evaluator_id: evaluator,
+                session_id: session,
+                through_created_at: arrival(&fixture, trace_id).await,
+                outcome: "scored",
+            },
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+    assert_eq!(
+        schedule::enqueue_due_sessions(fixture.db(), 2)
+            .await
+            .unwrap(),
+        1
+    );
+    let jobs = fixture.jobs_of_kind("online_eval").await;
+    assert!(
+        jobs.iter().any(|job| job.payload["sessionId"] == "s-3"),
+        "the backlog drains oldest first across ticks"
+    );
+    fixture.drop().await;
+}
+
+#[tokio::test]
+async fn one_broken_project_does_not_block_another_projects_sessions() {
+    let fixture = Fixture::new().await;
+    fixture
+        .session_trace("ok1", "s-ok", "hello", "answer", 20, None)
+        .await;
+    set_arrival(&fixture, "ok1", 20).await;
+    fixture
+        .scoped_evaluator(
+            serde_json::json!({"type": "contains", "value": "answer"}),
+            1.0,
+            serde_json::json!({}),
+            "session",
+            5,
+        )
+        .await;
+
+    let (broken_org, broken_project) = seed_org(fixture.db(), "broken").await;
+    let mut tx = fixture.db().tenant(broken_org).await.unwrap();
+    sqlx::query(
+        "insert into traces
+           (id, org_id, project_id, trace_id, session_id, external_user_id, name, input, output,
+            started_at, created_at)
+         values ($1, $2, $3, 'bad', 's-bad', 'user', 'trace', 'hi', 'answer',
+                 now() - interval '20 minutes', now() - interval '20 minutes')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(broken_org)
+    .bind(broken_project)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "insert into online_evaluators
+           (id, org_id, project_id, name, assertion, sample_rate, filter, scope, session_idle_minutes)
+         values ($1, $2, $3, 'bad', $4, 1.0, '{\"tags\":\"not-an-array\"}', 'session', 5)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(broken_org)
+    .bind(broken_project)
+    .bind(json!({"type": "contains", "value": "answer"}))
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    let queued = schedule::enqueue_due_sessions(fixture.db(), 100)
+        .await
+        .unwrap();
+    assert!(queued >= 1);
+    let jobs = fixture.jobs_of_kind("online_eval").await;
+    assert!(
+        jobs.iter().any(|job| job.payload["sessionId"] == "s-ok"),
+        "the healthy project still queues"
+    );
+    let mut tx = fixture.db().tenant(broken_org).await.unwrap();
+    let broken_jobs: i64 = sqlx::query_scalar(
+        "select count(*)::bigint from jobs where org_id = $1 and kind = 'online_eval'",
+    )
+    .bind(broken_org)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(broken_jobs, 0);
     fixture.drop().await;
 }

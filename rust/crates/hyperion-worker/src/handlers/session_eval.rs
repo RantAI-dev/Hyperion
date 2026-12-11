@@ -1,6 +1,6 @@
 //! `online_eval` for a whole conversation: build the session's messages in start order, wait until
 //! the conversation has been idle, and score it once with every session-scoped evaluator that is
-//! due. A later trace makes the session due again and the score is replaced, not duplicated.
+//! due. The state table's arrival watermark is what makes a later or mid-scoring trace due again.
 use std::collections::{BTreeMap, HashMap};
 
 use chrono::{DateTime, TimeDelta, Utc};
@@ -12,7 +12,7 @@ use hyperion_db::models::library::Judge;
 use hyperion_db::models::monitor::OnlineEvaluator;
 use hyperion_db::models::ops::ClaimedJob;
 use hyperion_db::models::trace::Trace;
-use hyperion_db::repo::{judges, online_evaluators, scores, traces};
+use hyperion_db::repo::{judges, online_evaluators, online_session_evals, scores, traces};
 use hyperion_providers::HttpCodeScorer;
 use uuid::Uuid;
 
@@ -22,25 +22,28 @@ use crate::secrets::Resolver;
 use crate::worker::Worker;
 
 use super::eval_run::{check_lease, secrets_for};
-use super::online_eval::{Scored, matches_filter, sampled, score_with_code, score_with_judge};
+use super::online_eval::{Scored, matches_filter, score_with_code, score_with_judge};
 
 /// How many of the newest traces one session score reads. Longer conversations are scored on their
 /// most recent part and the reason says so.
 const MAX_SESSION_TRACES: usize = 200;
 
+/// What one evaluator's attempt concluded, before the watermark-guarded write.
+struct Mark {
+    evaluator_id: Uuid,
+    outcome: &'static str,
+    score: Option<Scored>,
+}
+
 /// Scores one session with every matching session-scoped evaluator.
 ///
 /// # Errors
 /// `not_found` when the session is not this tenant's; a transient error when a judge call failed
-/// after the scores before it were written; a lease-lost outcome when another worker owns the job.
+/// after the marks before it were written; a lease-lost outcome when another worker owns the job.
 pub async fn handle(worker: &Worker, job: &ClaimedJob, session_id: &str) -> Result<(), JobError> {
     let org_id = job.org_id;
     let loaded = read(worker, job, session_id).await?;
-    let newest = loaded
-        .traces
-        .last()
-        .ok_or_else(JobError::not_found)?
-        .clone();
+    let newest = newest_arrival(&loaded.traces).ok_or_else(JobError::not_found)?;
     let conversation = conversation(&loaded.traces);
     let output = TargetOutput {
         text: conversation.last_assistant.clone(),
@@ -60,29 +63,41 @@ pub async fn handle(worker: &Worker, job: &ClaimedJob, session_id: &str) -> Resu
         source_trace_id: Some(newest.trace_id.clone()),
     };
     let now = Utc::now();
-    let mut failure: Option<JobError> = None;
-    let mut scored: Vec<Scored> = Vec::new();
-    for evaluator in loaded.evaluators {
+    let mut transient: Option<JobError> = None;
+    let mut marks: Vec<Mark> = Vec::new();
+    for evaluator in &loaded.evaluators {
         if evaluator.scope != "session" || !evaluator.is_enabled {
             continue;
         }
-        if !matches_filter(&evaluator.filter, &newest) {
-            continue;
-        }
-        if !is_idle(&evaluator, newest.started_at, now) {
-            continue;
-        }
         if loaded
-            .last_score_at
+            .through
             .get(&evaluator.id)
-            .is_some_and(|at| *at >= newest.started_at)
+            .is_some_and(|at| *at >= loaded.watermark)
         {
             continue;
         }
-        if !sampled(&evaluator, session_id) {
+        // Not idle yet is not terminal: leave no mark, so the session stays due once it is.
+        if !is_idle(evaluator, newest.created_at, now) {
+            continue;
+        }
+        if !loaded.sampled.get(&evaluator.id).copied().unwrap_or(false)
+            || !matches_filter(&evaluator.filter, newest)
+        {
+            marks.push(Mark {
+                evaluator_id: evaluator.id,
+                outcome: "skipped",
+                score: None,
+            });
             continue;
         }
         let Some(assertion) = loaded.assertions.get(&evaluator.id) else {
+            // Stored past the API with an assertion the parser refuses: terminal, so record it
+            // rather than retrying the same invalid row every minute.
+            marks.push(Mark {
+                evaluator_id: evaluator.id,
+                outcome: "failed",
+                score: None,
+            });
             continue;
         };
         let judge = loaded
@@ -91,12 +106,14 @@ pub async fn handle(worker: &Worker, job: &ClaimedJob, session_id: &str) -> Resu
             .and_then(Option::as_ref)
             .or(loaded.default_judge.as_ref());
         let result = match assertion.kind.family() {
+            // The eval runner gives a message case the last user message here until the judge
+            // request carries the conversation; the structured turns are in `case.input`.
             MetricFamily::Judge => {
                 score_with_judge(
                     worker,
                     judge,
                     &loaded.secrets,
-                    &conversation.transcript,
+                    &conversation.last_user,
                     &output,
                     assertion,
                 )
@@ -127,23 +144,54 @@ pub async fn handle(worker: &Worker, job: &ClaimedJob, session_id: &str) -> Resu
                         ),
                     });
                 }
-                scored.push(Scored {
+                marks.push(Mark {
                     evaluator_id: evaluator.id,
-                    score,
-                    judge_id,
-                    cost_micro_usd,
+                    outcome: "scored",
+                    score: Some(Scored {
+                        evaluator_id: evaluator.id,
+                        score,
+                        judge_id,
+                        cost_micro_usd,
+                    }),
                 });
             }
-            Err(error) => {
-                failure = Some(error);
-                break;
+            Err(error) if error.retryable => {
+                // Transient failures retry through the job queue; no mark, so the session stays
+                // due for this evaluator until an attempt succeeds or fails terminally.
+                transient = Some(error);
             }
+            Err(_) => marks.push(Mark {
+                evaluator_id: evaluator.id,
+                outcome: "failed",
+                score: None,
+            }),
         }
     }
 
     let mut tx = worker.db.tenant(org_id).await.map_err(JobError::from)?;
     check_lease(&mut tx, job, worker).await?;
-    for done in &scored {
+    for mark in &marks {
+        // A newer attempt may have recorded a larger watermark while the judge was called. Only the
+        // attempt whose watermark is still the newest writes its score.
+        let applied = online_session_evals::record(
+            &mut tx,
+            &online_session_evals::NewSessionEval {
+                org_id,
+                project_id: loaded.project_id,
+                online_evaluator_id: mark.evaluator_id,
+                session_id,
+                through_created_at: loaded.watermark,
+                outcome: mark.outcome,
+            },
+        )
+        .await
+        .map_err(JobError::from)?;
+        if !applied {
+            continue;
+        }
+        let Some(done) = &mark.score else {
+            continue;
+        };
         let new = scores::NewScore {
             org_id,
             project_id: loaded.project_id,
@@ -167,7 +215,7 @@ pub async fn handle(worker: &Worker, job: &ClaimedJob, session_id: &str) -> Resu
             .map_err(JobError::from)?;
     }
     tx.commit().await.map_err(JobError::from)?;
-    match failure {
+    match transient {
         Some(error) => Err(error),
         None => Ok(()),
     }
@@ -179,12 +227,15 @@ struct Loaded {
     traces: Vec<Trace>,
     evaluators: Vec<OnlineEvaluator>,
     assertions: HashMap<Uuid, Assertion>,
+    sampled: HashMap<Uuid, bool>,
     code_scorer: HttpCodeScorer,
     secrets: Resolver,
     default_judge: Option<Judge>,
     chosen: BTreeMap<Uuid, Option<Judge>>,
-    /// When each evaluator last wrote a score on this session.
-    last_score_at: HashMap<Uuid, DateTime<Utc>>,
+    /// Newest `traces.created_at` read; a later arrival is greater than this.
+    watermark: DateTime<Utc>,
+    /// The newest arrival each evaluator already handled.
+    through: HashMap<Uuid, DateTime<Utc>>,
 }
 
 async fn read(worker: &Worker, job: &ClaimedJob, session_id: &str) -> Result<Loaded, JobError> {
@@ -194,29 +245,23 @@ async fn read(worker: &Worker, job: &ClaimedJob, session_id: &str) -> Result<Loa
     let traces = traces::list_for_session(&mut tx, org_id, project_id, session_id)
         .await
         .map_err(JobError::from)?;
-    if traces.is_empty() {
-        return Err(JobError::not_found());
-    }
+    let watermark = traces
+        .iter()
+        .map(|trace| trace.created_at)
+        .max()
+        .ok_or_else(JobError::not_found)?;
+    let through = online_session_evals::through_for_session(&mut tx, org_id, session_id)
+        .await
+        .map_err(JobError::from)?;
     let evaluators = online_evaluators::list_enabled(&mut tx, org_id, project_id)
         .await
         .map_err(JobError::from)?;
-    let mut last_score_at = HashMap::new();
-    for score in scores::list_for_session(&mut tx, org_id, project_id, session_id)
-        .await
-        .map_err(JobError::from)?
-    {
-        if let Some(evaluator_id) = score.online_evaluator_id {
-            last_score_at
-                .entry(evaluator_id)
-                .and_modify(|at: &mut DateTime<Utc>| *at = (*at).max(score.updated_at))
-                .or_insert(score.updated_at);
-        }
-    }
     let secrets = secrets_for(worker, &mut tx, org_id, project_id).await?;
     let mut assertions = HashMap::new();
     for evaluator in &evaluators {
-        if evaluator.scope == "session" {
-            let assertion = payloads::assertion(&evaluator.assertion)?;
+        if evaluator.scope == "session"
+            && let Ok(assertion) = payloads::assertion(&evaluator.assertion)
+        {
             assertions.insert(evaluator.id, assertion);
         }
     }
@@ -227,6 +272,20 @@ async fn read(worker: &Worker, job: &ClaimedJob, session_id: &str) -> Result<Loa
         &secrets,
         &ready,
     )?;
+    let mut sampled = HashMap::new();
+    for evaluator in &evaluators {
+        if evaluator.scope == "session" {
+            let decision = online_session_evals::sampled(
+                &mut tx,
+                evaluator.id,
+                session_id,
+                evaluator.sample_rate,
+            )
+            .await
+            .map_err(JobError::from)?;
+            sampled.insert(evaluator.id, decision);
+        }
+    }
     let default_judge = judges::default_for_project(&mut tx, org_id, project_id)
         .await
         .map_err(JobError::from)?;
@@ -247,11 +306,22 @@ async fn read(worker: &Worker, job: &ClaimedJob, session_id: &str) -> Result<Loa
         traces,
         evaluators,
         assertions,
+        sampled,
         code_scorer,
         secrets,
         default_judge,
         chosen,
-        last_score_at,
+        watermark,
+        through,
+    })
+}
+
+/// The trace that arrived last, which is what the filter and the idle window look at.
+fn newest_arrival(traces: &[Trace]) -> Option<&Trace> {
+    traces.iter().max_by(|left, right| {
+        left.created_at
+            .cmp(&right.created_at)
+            .then(left.id.cmp(&right.id))
     })
 }
 
@@ -260,7 +330,7 @@ async fn read(worker: &Worker, job: &ClaimedJob, session_id: &str) -> Result<Loa
 struct Conversation {
     messages: Vec<Message>,
     last_assistant: String,
-    transcript: String,
+    last_user: String,
     is_truncated: bool,
 }
 
@@ -287,29 +357,20 @@ fn conversation(traces: &[Trace]) -> Conversation {
         .rev()
         .find(|message| message.role == Role::Assistant)
         .map_or_else(String::new, |message| message.content.clone());
-    let transcript = messages
+    let last_user = messages
         .iter()
-        .map(|message| format!("{}: {}", role_name(message.role), message.content))
-        .collect::<Vec<_>>()
-        .join("\n");
+        .rev()
+        .find(|message| message.role == Role::User)
+        .map_or_else(String::new, |message| message.content.clone());
     Conversation {
         messages,
         last_assistant,
-        transcript,
+        last_user,
         is_truncated,
     }
 }
 
-const fn role_name(role: Role) -> &'static str {
-    match role {
-        Role::System => "system",
-        Role::User => "user",
-        Role::Assistant => "assistant",
-        Role::Tool => "tool",
-    }
-}
-
-/// A session is due for this evaluator once its newest trace is older than the idle window.
+/// A session is due for this evaluator once its newest arrival is older than the idle window.
 fn is_idle(evaluator: &OnlineEvaluator, newest_at: DateTime<Utc>, now: DateTime<Utc>) -> bool {
     let idle = TimeDelta::try_minutes(i64::from(evaluator.session_idle_minutes))
         .unwrap_or_else(|| TimeDelta::try_hours(1).unwrap_or_default());

@@ -8,10 +8,10 @@
     reason = "tests"
 )]
 
-use chrono::{TimeDelta, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use hyperion_core::ScoreSource;
 use hyperion_db::Tx;
-use hyperion_db::repo::{end_users, online_evaluators, scores, traces};
+use hyperion_db::repo::{end_users, online_session_evals, scores, traces};
 use hyperion_db::testing::{TestDb, seed_org};
 use serde_json::json;
 use uuid::Uuid;
@@ -56,6 +56,52 @@ async fn insert_trace(tx: &mut Tx, org: Uuid, project: Uuid, row: &TraceRow<'_>)
     .await
     .unwrap();
     id
+}
+
+/// Moves a trace's server arrival time, which is what session scheduling measures.
+async fn set_arrival(tx: &mut Tx, trace_id: &str, minutes_ago: i64) {
+    sqlx::query(
+        "update traces set created_at = now() - make_interval(mins => $2::int)
+         where trace_id = $1",
+    )
+    .bind(trace_id)
+    .bind(minutes_ago)
+    .execute(&mut **tx)
+    .await
+    .unwrap();
+}
+
+async fn arrival(tx: &mut Tx, trace_id: &str) -> DateTime<Utc> {
+    sqlx::query_scalar("select created_at from traces where trace_id = $1")
+        .bind(trace_id)
+        .fetch_one(&mut **tx)
+        .await
+        .unwrap()
+}
+
+/// Writes the state row the worker would write after handling `through`.
+async fn mark(
+    tx: &mut Tx,
+    org: Uuid,
+    project: Uuid,
+    evaluator_id: Uuid,
+    session_id: &str,
+    through: DateTime<Utc>,
+    outcome: &str,
+) {
+    online_session_evals::record(
+        tx,
+        &online_session_evals::NewSessionEval {
+            org_id: org,
+            project_id: project,
+            online_evaluator_id: evaluator_id,
+            session_id,
+            through_created_at: through,
+            outcome,
+        },
+    )
+    .await
+    .unwrap();
 }
 
 async fn evaluator(tx: &mut Tx, org: Uuid, project: Uuid, scope: &str, idle: i32) -> Uuid {
@@ -134,6 +180,19 @@ async fn a_session_score_is_replaced_and_counts_for_an_slo() {
     }
     let evaluator_id = evaluator(&mut tx, org, project, "session", 5).await;
     session_score(&mut tx, org, project, evaluator_id, "s-1", 1.0, true).await;
+    // The first verdict is older than a one-hour SLO window; a rescore must become a new verdict
+    // in the window, not keep the old `created_at`.
+    sqlx::query(
+        "update scores set created_at = now() - interval '2 hours' where session_id = 's-1'",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let before = traces::indicator(&mut tx, org, project, None, 60, "online_pass_rate")
+        .await
+        .unwrap();
+    assert_eq!(before.value, None, "the old verdict is outside the window");
+
     session_score(&mut tx, org, project, evaluator_id, "s-1", 0.0, false).await;
     // One row, replaced in place: the unique index makes the second insert an update.
     let count: i64 =
@@ -148,6 +207,15 @@ async fn a_session_score_is_replaced_and_counts_for_an_slo() {
             .await
             .unwrap();
     assert_eq!(stored, (0.0, false));
+    let created: DateTime<Utc> =
+        sqlx::query_scalar("select created_at from scores where session_id = 's-1'")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    assert!(
+        Utc::now() - created < TimeDelta::try_minutes(1).unwrap(),
+        "a rescore is a new verdict at the time it was made"
+    );
 
     let indicator = traces::indicator(&mut tx, org, project, None, 60, "online_pass_rate")
         .await
@@ -155,14 +223,14 @@ async fn a_session_score_is_replaced_and_counts_for_an_slo() {
     assert_eq!(
         indicator.value,
         Some(0.0),
-        "the replaced session score is the one counted"
+        "the rescored session score is counted in the SLO window"
     );
     tx.commit().await.unwrap();
     test.drop_db().await;
 }
 
 #[tokio::test]
-async fn a_session_is_due_after_its_idle_window_and_again_after_a_newer_trace() {
+async fn a_session_is_due_by_arrival_time_and_again_after_a_newer_arrival() {
     let test = TestDb::new().await;
     let (org, project) = seed_org(&test.db, "org").await;
     let mut tx = tx(&test, org).await;
@@ -182,47 +250,45 @@ async fn a_session_is_due_after_its_idle_window_and_again_after_a_newer_trace() 
         },
     )
     .await;
+    set_arrival(&mut tx, "old", 10).await;
     let evaluator_id = evaluator(&mut tx, org, project, "session", 5).await;
     assert_eq!(
-        online_evaluators::due_sessions(&mut tx, org, project)
+        online_session_evals::due_sessions(&mut tx, org, project, 100)
             .await
             .unwrap(),
         vec!["s-1".to_owned()]
     );
 
-    // The score was written eight minutes ago, after a trace from ten minutes ago but before the
-    // conversation's next turn: inserting `updated_at` directly stands in for time passing.
-    sqlx::query(
-        "insert into scores
-           (id, org_id, project_id, session_id, metric, value, is_passed, source,
-            online_evaluator_id, created_at, updated_at)
-         values ($1, $2, $3, 's-1', 'contains', 1.0, true, 'rule', $4,
-                 now() - interval '8 minutes', now() - interval '8 minutes')",
+    let old_arrival = arrival(&mut tx, "old").await;
+    mark(
+        &mut tx,
+        org,
+        project,
+        evaluator_id,
+        "s-1",
+        old_arrival,
+        "scored",
     )
-    .bind(Uuid::now_v7())
-    .bind(org)
-    .bind(project)
-    .bind(evaluator_id)
-    .execute(&mut *tx)
-    .await
-    .unwrap();
+    .await;
     assert!(
-        online_evaluators::due_sessions(&mut tx, org, project)
+        online_session_evals::due_sessions(&mut tx, org, project, 100)
             .await
             .unwrap()
             .is_empty(),
-        "a scored session is not due again without new traffic"
+        "a handled session is not due again without a newer arrival"
     );
 
+    // A late trace: its client start time is older than the conversation already scored, but it
+    // arrived after the watermark, so it must still trigger a rescore.
     insert_trace(
         &mut tx,
         org,
         project,
         &TraceRow {
-            trace_id: "new",
+            trace_id: "late",
             user: Some("user-a"),
             session: Some("s-1"),
-            minutes_ago: 6,
+            minutes_ago: 30,
             status: "ok",
             cost: None,
             tokens_in: 0,
@@ -230,15 +296,173 @@ async fn a_session_is_due_after_its_idle_window_and_again_after_a_newer_trace() 
         },
     )
     .await;
+    set_arrival(&mut tx, "late", 6).await;
     assert_eq!(
-        online_evaluators::due_sessions(&mut tx, org, project)
+        online_session_evals::due_sessions(&mut tx, org, project, 100)
             .await
             .unwrap(),
         vec!["s-1".to_owned()],
-        "a newer trace makes the session due again"
+        "an old started_at does not hide a newer arrival"
     );
     tx.commit().await.unwrap();
     test.drop_db().await;
+}
+
+#[tokio::test]
+async fn session_scheduling_honours_filter_sample_watermark_and_the_cap() {
+    let test = TestDb::new().await;
+    let (org, project) = seed_org(&test.db, "org").await;
+    let mut tx = tx(&test, org).await;
+    for (trace_id, session, minutes, target) in [
+        ("old", "s-old", 30, Some("agent")),
+        ("mid", "s-mid", 20, Some("agent")),
+        ("new", "s-new", 10, Some("agent")),
+        ("other", "s-other", 10, Some("another-agent")),
+    ] {
+        insert_trace(
+            &mut tx,
+            org,
+            project,
+            &TraceRow {
+                trace_id,
+                user: Some("user-a"),
+                session: Some(session),
+                minutes_ago: minutes,
+                status: "ok",
+                cost: None,
+                tokens_in: 0,
+                tokens_out: 0,
+            },
+        )
+        .await;
+        set_arrival(&mut tx, trace_id, minutes).await;
+        if let Some(target) = target {
+            sqlx::query("update traces set target_key = $2 where trace_id = $1")
+                .bind(trace_id)
+                .bind(target)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+        }
+    }
+    let evaluator_id = evaluator(&mut tx, org, project, "session", 5).await;
+    sqlx::query("update online_evaluators set filter = $2 where id = $1")
+        .bind(evaluator_id)
+        .bind(json!({"targetKey": "agent"}))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+
+    // Oldest due first, and the cap is the limit, so a backlog drains in order.
+    assert_eq!(
+        online_session_evals::due_sessions(&mut tx, org, project, 2)
+            .await
+            .unwrap(),
+        vec!["s-old".to_owned(), "s-mid".to_owned()]
+    );
+    assert_eq!(
+        online_session_evals::due_sessions(&mut tx, org, project, 100)
+            .await
+            .unwrap(),
+        vec!["s-old".to_owned(), "s-mid".to_owned(), "s-new".to_owned()]
+    );
+
+    // The filter is applied in the scheduler, so another target is never queued.
+    let old_arrival = arrival(&mut tx, "old").await;
+    let mid_arrival = arrival(&mut tx, "mid").await;
+    mark(
+        &mut tx,
+        org,
+        project,
+        evaluator_id,
+        "s-old",
+        old_arrival,
+        "skipped",
+    )
+    .await;
+    mark(
+        &mut tx,
+        org,
+        project,
+        evaluator_id,
+        "s-mid",
+        mid_arrival,
+        "failed",
+    )
+    .await;
+    assert_eq!(
+        online_session_evals::due_sessions(&mut tx, org, project, 100)
+            .await
+            .unwrap(),
+        vec!["s-new".to_owned()],
+        "skipped and failed sessions stay handled until a newer arrival"
+    );
+
+    // Sampling is per session and stable: zero never queues a scoreable session.
+    sqlx::query("update online_evaluators set sample_rate = 0 where id = $1")
+        .bind(evaluator_id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    assert!(
+        online_session_evals::due_sessions(&mut tx, org, project, 100)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    tx.commit().await.unwrap();
+    test.drop_db().await;
+}
+
+#[tokio::test]
+async fn a_users_cursor_must_be_numeric_and_belong_to_the_same_query() {
+    let filters = end_users::UserFilters {
+        from: "2026-11-11T08:30:00.000Z".parse().unwrap(),
+        to: "2026-12-11T08:30:00.000Z".parse().unwrap(),
+        from_param: Some("2026-11-11T08:30:00.000Z".parse().unwrap()),
+        to_param: Some("2026-12-11T08:30:00.000Z".parse().unwrap()),
+        prefix: Some("user-a"),
+        target_key: None,
+        sort: end_users::UserSort::LastSeen,
+    };
+    let code = |value: &str, sort: end_users::UserSort, external: &str| end_users::UserCursor {
+        sort,
+        value: value.to_owned(),
+        external_user_id: external.to_owned(),
+        fingerprint: end_users::query_fingerprint(&filters),
+    };
+    let valid = code("1765000000.000000", end_users::UserSort::LastSeen, "user-a");
+    assert!(
+        end_users::UserCursor::decode(
+            &valid.encode(),
+            end_users::UserSort::LastSeen,
+            &end_users::query_fingerprint(&filters)
+        )
+        .is_ok()
+    );
+
+    let forged = code("not-a-number", end_users::UserSort::LastSeen, "user-a");
+    assert!(matches!(
+        end_users::UserCursor::decode(
+            &forged.encode(),
+            end_users::UserSort::LastSeen,
+            &end_users::query_fingerprint(&filters)
+        ),
+        Err(hyperion_db::DbError::InvalidCursor)
+    ));
+
+    let other_query = end_users::UserFilters {
+        prefix: Some("user-b"),
+        ..filters
+    };
+    assert!(matches!(
+        end_users::UserCursor::decode(
+            &valid.encode(),
+            end_users::UserSort::LastSeen,
+            &end_users::query_fingerprint(&other_query)
+        ),
+        Err(hyperion_db::DbError::InvalidCursor)
+    ));
 }
 
 #[tokio::test]
@@ -350,6 +574,8 @@ async fn end_users_aggregate_their_window_and_page_by_the_chosen_sort() {
     let filters = end_users::UserFilters {
         from: now - TimeDelta::try_hours(1).unwrap(),
         to: now + TimeDelta::try_minutes(1).unwrap(),
+        from_param: Some(now - TimeDelta::try_hours(1).unwrap()),
+        to_param: Some(now + TimeDelta::try_minutes(1).unwrap()),
         prefix: None,
         target_key: None,
         sort: end_users::UserSort::LastSeen,
@@ -445,6 +671,64 @@ async fn end_users_aggregate_their_window_and_page_by_the_chosen_sort() {
             .unwrap()
     );
     let _ = first;
+    tx.commit().await.unwrap();
+    test.drop_db().await;
+}
+
+#[tokio::test]
+async fn a_stale_session_attempt_cannot_lower_the_watermark() {
+    let test = TestDb::new().await;
+    let (org, project) = seed_org(&test.db, "org").await;
+    let mut tx = tx(&test, org).await;
+    let evaluator_id = evaluator(&mut tx, org, project, "session", 5).await;
+    let now = Utc::now();
+    let attempt =
+        |through: DateTime<Utc>, outcome: &'static str| online_session_evals::NewSessionEval {
+            org_id: org,
+            project_id: project,
+            online_evaluator_id: evaluator_id,
+            session_id: "s-1",
+            through_created_at: through,
+            outcome,
+        };
+    assert!(
+        online_session_evals::record(
+            &mut tx,
+            &attempt(now - TimeDelta::try_minutes(10).unwrap(), "scored")
+        )
+        .await
+        .unwrap()
+    );
+    assert!(
+        !online_session_evals::record(
+            &mut tx,
+            &attempt(now - TimeDelta::try_minutes(20).unwrap(), "skipped")
+        )
+        .await
+        .unwrap(),
+        "an older attempt is stale and writes nothing"
+    );
+    assert!(
+        online_session_evals::record(
+            &mut tx,
+            &attempt(now - TimeDelta::try_minutes(5).unwrap(), "failed")
+        )
+        .await
+        .unwrap()
+    );
+    let (outcome, through): (String, DateTime<Utc>) = sqlx::query_as(
+        "select outcome, through_created_at from online_session_evals
+         where online_evaluator_id = $1 and session_id = 's-1'",
+    )
+    .bind(evaluator_id)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(outcome, "failed");
+    assert_eq!(
+        through.timestamp_micros(),
+        (now - TimeDelta::try_minutes(5).unwrap()).timestamp_micros()
+    );
     tx.commit().await.unwrap();
     test.drop_db().await;
 }

@@ -128,6 +128,8 @@ pub async fn upsert_session(
            reason = excluded.reason,
            judge_id = excluded.judge_id,
            cost_micro_usd = excluded.cost_micro_usd,
+           -- A rescore is a new verdict: the SLO windows must see it at the time it was made.
+           created_at = now(),
            updated_at = now()
          returning *",
     )

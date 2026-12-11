@@ -217,13 +217,20 @@ prove `email_verified: true`. The callback sets the same session cookie as passw
   an unknown `scope` is `400` at `/scope`. `filter` accepts exactly `targetKey` (string), `environment` (string) and `tags`
   (array of strings, all must match); any other key or type is `400 invalid_request`.
   A trace evaluator is sampled once per trace. A session evaluator is sampled once per session, deterministically from the
-  session id, so a session is either always or never scored by it. The worker finds ready sessions on its schedule, builds
-  the conversation from the session's traces in start order (each trace's `input` as a user message, `output` as an
-  assistant message), and scores it with the assertion: rule assertions read the last assistant message and judge
-  assertions get the whole conversation. One score is kept per (evaluator, session); when new traces arrive and the session
-  is idle again the score is replaced. A session longer than the most recent 200 traces is scored on that part and the
-  score's `reason` says it was truncated. Session scores count for `online_pass_rate` and `online_metric:<metric>` in the
-  window of their `createdAt`.
+  session id, so a session is either always or never scored by it. Session scheduling measures the trace *arrival*
+  (`traces.createdAt`), not the client's `startedAt`: a late trace with an old start time still makes the session due, and
+  a future start time cannot retrigger it. The scheduler applies the filter and sample before queueing, at most 500
+  sessions per project per tick, oldest arrival first. The worker builds the conversation from the session's traces in
+  start order (each trace's `input` as a user message, `output` as an assistant message) and scores it: rule assertions
+  read the last assistant message; judge and code assertions receive the conversation as structured messages
+  (`CaseInput::Messages`), not a flattened transcript. `script` assertions are refused at scoring time exactly as on a
+  trace; only `http` code assertions run.
+  The worker records the newest trace arrival it read per (evaluator, session), with outcome `scored`, `skipped` or
+  `failed`. One score is kept per (evaluator, session); a newer arrival makes it due again and the score is replaced with a
+  new `createdAt` (a rescore is a new verdict in the SLO window). A trace that arrives while the judge is running is
+  newer than the watermark, so it is scored on the next tick. A session longer than the most recent 200 traces is scored
+  on that part and the score's `reason` says it was truncated. Session scores count for `online_pass_rate` and
+  `online_metric:<metric>` in the window of their `createdAt`.
 - Trace: `{id, traceId, sessionId, externalUserId, name, targetKey, targetVersion, environment, status, input, output,
   model, tokensInput, tokensOutput, costMicroUsd: integer|null, isCostPartial, spanCount, tags, metadata, runId, startedAt,
   endedAt, durationMs}`. `model` is the model of the span that carried the most tokens, so an agent root span with no
@@ -240,12 +247,14 @@ The people behind a project's traces, grouped by the `externalUserId` the app se
 - `GET /v1/projects/{p}/users` (`from`, `to`, `q`, `sort`, `limit`, `cursor`) paged. The window defaults to the last
   30 days and may span at most 90; a wider or backwards window is `400 invalid_request` at `from`. `q` is a prefix of
   the external id (not a pattern, at most 200 characters). `sort` is `last_seen` (default), `cost`, `traces` or
-  `negative_feedback`, each breaking ties on the external id; the cursor is opaque and only valid for the sort it was
-  issued for (`400` at `cursor` otherwise).
+  `negative_feedback`, each breaking ties on the external id. The cursor is opaque and bound to the whole query — window,
+  `q`, sort and pinned target — so reusing it for another query is `400` at `cursor`.
 - Each item is `{externalUserId, traceCount, sessionCount, errorCount, firstSeenAt, lastSeenAt, costMicroUsd,
   isCostPartial, tokensInput, tokensOutput, feedback: {positive, negative}, scores: {count, passed}}`, all over the
   window. Traces with no price make `costMicroUsd` a lower bound (`isCostPartial: true`); `costMicroUsd` is `null` when
-  none could be priced. `scores` counts the scores written on the user's traces and on their sessions, and `feedback` the thumbs up and down.
+  none could be priced. `scores` counts the scores written on the user's traces and on their sessions, and `feedback` the
+  thumbs up and down. A session shared by two users counts its session score for both; a session score has no trace and
+  therefore belongs to every user whose traces are in that session.
 - `GET /v1/projects/{p}/users/{externalUserId}` → the same aggregate over an optional `from`/`to`, plus
   `recentSessions`: the 20 newest sessions the user took part in, in the sessions-list shape at most the window. The id
   is URL-encoded in the path. A project that has never seen the id is `404 not_found`; a known user with no activity in
@@ -347,10 +356,11 @@ policy here, then call it; a product team changes the checks without a deploy.
   `POST …/webhooks/{id}/test`.
   SLO body `{name, targetId?, indicator, comparator: "gte"|"lte", objective, windowMinutes, isEnabled}`. Indicators, computed
   over production traces of the window: `error_rate`, `negative_feedback_rate`, `latency_p95_ms`, `cost_per_trace_micro_usd`,
-  `online_pass_rate` / `online_metric:<metric>`: production (on-trace) scores only — every
-  `online_evaluator_id` score plus every `source = 'code'` score with a `trace_id` (production code posts scores through
-  `POST …/scores`, source `code`). Offline eval-run trial scores are never counted, nor are human, rule or feedback
-  scores and unjudged/run-anchored `code` scores. `online_pass_rate` is the share of those scores that passed;
+  `online_pass_rate` / `online_metric:<metric>`: production scores only — every `online_evaluator_id` score, both
+  trace-level and session-level, plus every `source = 'code'` score with a `trace_id` (production code posts scores
+  through `POST …/scores`, source `code`). `online_pass_rate` therefore mixes trace and session rows. Offline eval-run
+  trial scores are never counted, nor are human, rule or feedback scores and unjudged/run-anchored `code` scores.
+  `online_pass_rate` is the share of those scores that passed;
   `online_metric:<metric>` is the mean of one production score named `<metric>` where `<metric>` matches
   `^[a-z0-9][a-z0-9_.:-]{0,63}$`. `PATCH …/slos/{id}` keeps the target when `targetId` is absent and
   clears it with `"targetId": null`. `cost_per_trace_micro_usd` is the mean over the priced traces only; when the window

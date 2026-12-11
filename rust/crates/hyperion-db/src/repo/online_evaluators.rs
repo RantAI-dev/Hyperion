@@ -195,39 +195,3 @@ pub async fn projects_with_session_evaluators(
     .await?;
     Ok(rows)
 }
-
-/// Sessions with a session evaluator that is due and has not scored the conversation as it now
-/// stands. A session becomes due when its newest trace is older than that evaluator's idle window;
-/// it becomes due again when a newer trace arrives after its last score.
-///
-/// # Errors
-/// A driver error.
-pub async fn due_sessions(
-    conn: &mut PgConnection,
-    org_id: Uuid,
-    project_id: Uuid,
-) -> Result<Vec<String>, DbError> {
-    let sessions = sqlx::query_scalar::<_, String>(
-        "with sessions as (
-           select session_id, max(started_at) as last_at
-           from traces
-           where org_id = $1 and project_id = $2 and session_id is not null
-           group by session_id
-         )
-         select distinct s.session_id
-         from sessions s
-         join online_evaluators e
-           on e.org_id = $1 and e.project_id = $2 and e.is_enabled and e.scope = 'session'
-          and s.last_at < now() - make_interval(mins => e.session_idle_minutes)
-         left join scores sc
-           on sc.org_id = $1 and sc.project_id = $2 and sc.session_id = s.session_id
-          and sc.online_evaluator_id = e.id
-         where sc.id is null or s.last_at > sc.updated_at
-         order by s.session_id",
-    )
-    .bind(org_id)
-    .bind(project_id)
-    .fetch_all(&mut *conn)
-    .await?;
-    Ok(sessions)
-}

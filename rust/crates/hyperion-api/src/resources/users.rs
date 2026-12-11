@@ -81,6 +81,8 @@ async fn list_users(
         &end_users::UserFilters {
             from,
             to,
+            from_param: query.from,
+            to_param: query.to,
             prefix: prefix.as_deref(),
             target_key: pinned.as_deref(),
             sort,

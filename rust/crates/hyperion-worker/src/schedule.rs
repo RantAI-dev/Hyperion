@@ -9,8 +9,11 @@ use std::time::Duration;
 use chrono::Utc;
 use hyperion_db::Db;
 use hyperion_db::models::monitor::Slo;
-use hyperion_db::repo::{jobs, monitors, online_evaluators, orgs, projects, traces};
+use hyperion_db::repo::{
+    jobs, monitors, online_evaluators, online_session_evals, orgs, projects, traces,
+};
 use serde_json::json;
+use uuid::Uuid;
 
 use crate::config::WorkerConfig;
 use crate::error::JobError;
@@ -21,6 +24,8 @@ use crate::give_up;
 const SLO_DUE_SECONDS: i32 = 30;
 /// Rows deleted per statement by the retention sweep.
 const RETENTION_BATCH: i64 = 5_000;
+/// Sessions one project may queue in one tick; a backlog drains over several ticks.
+pub const DUE_SESSION_BATCH: i64 = 500;
 
 /// The ticker, until `shutdown` resolves.
 pub async fn run_ticker(
@@ -63,47 +68,67 @@ pub async fn requeue_and_evaluate(db: &Db, config: &WorkerConfig) -> Result<usiz
             tracing::error!(job_id = %job.id, kind = %job.kind, error = %error, "could not close a job the requeue gave up on");
         }
     }
-    if let Err(error) = enqueue_due_sessions(db).await {
-        // A session that cannot be queued this minute is still due next minute; one broken project
-        // must not hold back the monitors below.
-        tracing::warn!(error = %error, "could not queue a due session");
+    if let Err(error) = enqueue_due_sessions(db, DUE_SESSION_BATCH).await {
+        // A session that cannot be queued this minute is still due next minute; the monitor tick
+        // below must not be held back by it.
+        tracing::warn!(error = %error, "could not queue due sessions");
     }
     evaluate_slos(db, config).await
 }
 
-/// Queues one `online_eval` job for every session that a session evaluator is due on. The dedupe
-/// key keeps a session that is still queued or running from being queued twice; once it has been
-/// scored it is not due again until a newer trace arrives.
+/// Queues one `online_eval` job for every session a session evaluator is due on, at most `cap` per
+/// project. The dedupe key keeps a session that is still queued or running from being queued twice.
+/// One project that cannot be read is logged and skipped, so it cannot starve the others.
 ///
 /// # Errors
-/// A driver error from the evaluator list or the job queue.
-pub async fn enqueue_due_sessions(db: &Db) -> Result<usize, JobError> {
+/// A driver error from the evaluator list or the job queue of the last project it tried.
+pub async fn enqueue_due_sessions(db: &Db, cap: i64) -> Result<usize, JobError> {
     let mut system = db.system().await?;
     let project_list = online_evaluators::projects_with_session_evaluators(&mut system).await?;
     system.commit().await?;
 
     let mut queued = 0;
     for (org_id, project_id) in project_list {
-        let mut tx = db.tenant(org_id).await?;
-        let sessions = online_evaluators::due_sessions(&mut tx, org_id, project_id).await?;
-        for session_id in &sessions {
-            let dedupe = format!("online_eval:session:{project_id}:{session_id}");
-            jobs::enqueue(
-                &mut tx,
-                &jobs::NewJob {
-                    org_id,
-                    project_id: Some(project_id),
-                    kind: "online_eval",
-                    payload: &json!({"sessionId": session_id}),
-                    dedupe_key: Some(&dedupe),
-                    run_after: None,
-                },
-            )
-            .await?;
-            queued += 1;
+        match enqueue_project(db, org_id, project_id, cap).await {
+            Ok(count) => queued += count,
+            Err(error) => {
+                tracing::warn!(
+                    project_id = %project_id,
+                    error = %error,
+                    "could not queue due sessions for project"
+                );
+            }
         }
-        tx.commit().await?;
     }
+    Ok(queued)
+}
+
+async fn enqueue_project(
+    db: &Db,
+    org_id: Uuid,
+    project_id: Uuid,
+    cap: i64,
+) -> Result<usize, JobError> {
+    let mut tx = db.tenant(org_id).await?;
+    let sessions = online_session_evals::due_sessions(&mut tx, org_id, project_id, cap).await?;
+    let mut queued = 0;
+    for session_id in &sessions {
+        let dedupe = format!("online_eval:session:{project_id}:{session_id}");
+        jobs::enqueue(
+            &mut tx,
+            &jobs::NewJob {
+                org_id,
+                project_id: Some(project_id),
+                kind: "online_eval",
+                payload: &json!({"sessionId": session_id}),
+                dedupe_key: Some(&dedupe),
+                run_after: None,
+            },
+        )
+        .await?;
+        queued += 1;
+    }
+    tx.commit().await?;
     Ok(queued)
 }
 

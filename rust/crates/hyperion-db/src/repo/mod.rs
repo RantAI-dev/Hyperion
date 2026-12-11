@@ -17,6 +17,7 @@ pub mod memberships;
 pub mod model_prices;
 pub mod monitors;
 pub mod online_evaluators;
+pub mod online_session_evals;
 pub mod orgs;
 pub mod overview;
 pub mod projects;

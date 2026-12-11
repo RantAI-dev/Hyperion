@@ -279,6 +279,19 @@ async fn the_users_window_defaults_to_thirty_days_and_caps_at_ninety() {
         )
         .await;
     backwards.assert_invalid_fields(&["from"]);
+
+    let known = app
+        .get(
+            &format!("/v1/projects/{project_id}/users/old-user"),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(known.status, StatusCode::OK, "{}", known.body);
+    let known = known.json();
+    assert_eq!(known["traceCount"], 0);
+    assert!(known["firstSeenAt"].is_null());
+    assert!(known["lastSeenAt"].is_null());
+    assert!(known["costMicroUsd"].is_null());
     app.shutdown().await;
 }
 
@@ -323,10 +336,94 @@ async fn users_search_by_prefix_sort_and_page_with_a_stable_cursor() {
     assert_eq!(wrong_sort.status, StatusCode::BAD_REQUEST);
     wrong_sort.assert_invalid_fields(&["cursor"]);
 
+    let other_prefix = app
+        .get(
+            &format!("{path}?sort=cost&limit=1&q=user-a&cursor={cursor}"),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    other_prefix.assert_invalid_fields(&["cursor"]);
+    let other_window = app
+        .get(
+            &format!(
+                "{path}?sort=cost&limit=1&from={}&cursor={cursor}",
+                (Utc::now() - TimeDelta::try_days(10).unwrap())
+                    .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+            ),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    other_window.assert_invalid_fields(&["cursor"]);
+
+    let forged = hex::encode(
+        serde_json::to_vec(&serde_json::json!([
+            "last_seen",
+            "not-a-number",
+            "user-a",
+            "deadbeef"
+        ]))
+        .unwrap(),
+    );
+    let forged = app
+        .get(
+            &format!("{path}?limit=1&cursor={forged}"),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    forged.assert_invalid_fields(&["cursor"]);
+
     let bad_sort = app
         .get(&format!("{path}?sort=vibes"), Auth::Cookie(&cookie))
         .await;
     bad_sort.assert_invalid_fields(&["sort"]);
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_user_id_with_a_slash_unicode_and_512_characters_round_trips() {
+    let app = TestApp::new().await;
+    let (cookie, signup) = app.signup("owner@example.com", "Acme").await;
+    let org_id = id_of(&signup, "/org/id");
+    let project_id = app.create_project(&cookie, &org_id, "Support").await;
+    let mut id = String::from("a/b ünïcode ");
+    id.push_str(&"x".repeat(512 - id.chars().count()));
+    assert_eq!(id.chars().count(), 512);
+    insert(
+        &app,
+        &org_id,
+        &project_id,
+        &Row {
+            trace_id: "long-user",
+            user: Some(&id),
+            session: Some("s-long"),
+            days_ago: 1,
+            status: "ok",
+            cost: Some(10),
+            target_key: None,
+        },
+    )
+    .await;
+
+    fn encode_path(value: &str) -> String {
+        value
+            .bytes()
+            .map(|byte| {
+                if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+                    (byte as char).to_string()
+                } else {
+                    format!("%{byte:02X}")
+                }
+            })
+            .collect()
+    }
+    let reply = app
+        .get(
+            &format!("/v1/projects/{project_id}/users/{}", encode_path(&id)),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(reply.json()["externalUserId"], id);
     app.shutdown().await;
 }
 

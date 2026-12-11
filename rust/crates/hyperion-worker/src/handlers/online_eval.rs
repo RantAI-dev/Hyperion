@@ -17,7 +17,7 @@ use hyperion_db::models::ops::ClaimedJob;
 use hyperion_db::models::trace::Trace;
 use hyperion_db::repo::{judges, online_evaluators, scores, traces};
 use hyperion_providers::JudgeRequest;
-use hyperion_providers::{CodeRequest, CodeScorer, HttpCodeScorer};
+use hyperion_providers::{CodeRequest, CodeScorer, HttpCodeScorer, ProviderError};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -400,7 +400,8 @@ pub(super) async fn score_with_judge(
             context: Vec::new(),
             system_prompt: None,
         })
-        .await?;
+        .await
+        .map_err(judge_failure)?;
     Ok((
         Score {
             metric: assertion.metric_name().to_owned(),
@@ -413,4 +414,16 @@ pub(super) async fn score_with_judge(
         Some(judge_row.id),
         verdict.cost_micro_usd.map(|cost| cost.0),
     ))
+}
+
+/// A judge that refused the request (a 4xx or an answer that cannot be read) will refuse it again,
+/// so it is terminal; timeouts, network failures and 5xx are worth another attempt.
+fn judge_failure(error: ProviderError) -> JobError {
+    match error {
+        ProviderError::Upstream { status } if (400..500).contains(&status) => {
+            JobError::permanent("upstream_failed")
+        }
+        ProviderError::Response(_) => JobError::broken("the judge response could not be read"),
+        other => JobError::from(other),
+    }
 }
