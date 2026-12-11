@@ -1,0 +1,179 @@
+# Hyperion Helm values.
+#
+# The chart runs two Deployments from the one Hyperion image: the API and the worker. Postgres is
+# external by default. The bundled single-instance Postgres is for evaluation only, never for
+# production.
+#
+# The encryption key is the one value you must keep: losing it makes every stored project secret,
+# embed key and webhook secret unreadable. Back it up with the database; see docs/deploy.md.
+
+image:
+  repository: hyperion
+  # Defaults to Chart.appVersion when empty.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+# One API Deployment. The worker is sized separately.
+replicaCount: 2
+workerReplicaCount: 1
+
+database:
+  # A Postgres URL, for example
+  # postgres://hyperion:secret@db.example.com:5432/hyperion
+  #
+  # The placeholder below lets `helm template` render the default values. Replace it before an
+  # install, or set existingSecret instead. It is stored in a Secret, never a ConfigMap.
+  url: "postgres://hyperion:replace-me@postgres.example.com:5432/hyperion"
+  # Name of a Secret that already carries the URL. Takes precedence over `url`.
+  existingSecret: ""
+  secretKey: database-url
+
+  # Evaluation only: one Postgres in the release. Off by default. Not for production: no replica,
+  # no backup, no failover. Use a managed or separately operated Postgres instead.
+  bundled:
+    enabled: false
+    image: postgres:17-alpine
+    pullPolicy: IfNotPresent
+    user: hyperion
+    password: hyperion
+    database: hyperion
+    storage: 8Gi
+    storageClassName: ""
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        cpu: "1"
+        memory: 1Gi
+
+encryption:
+  # Name of a Secret holding the encryption key. When empty the chart creates one and reuses it
+  # across upgrades through `lookup`. Losing the key makes stored secrets unreadable.
+  existingSecret: ""
+  secretKey: encryption-key
+  # Set a plain key (64 hex characters, or base64 of exactly 32 bytes) to create the Secret with it.
+  # Leave empty to generate one once.
+  value: ""
+
+serviceAccount:
+  create: true
+  annotations: {}
+  name: ""
+  automountServiceAccountToken: false
+
+service:
+  type: ClusterIP
+  port: 80
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: hyperion.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+
+config:
+  # The URL people use. Required for SSO callbacks and sign-in links.
+  publicUrl: ""
+  cookieSecure: true
+  openSignup: false
+  trustProxy: false
+  maxBodyBytes: 10485760
+  allowPrivateNetworks: false
+  allowInsecureWebhooks: false
+  guardMaxTextBytes: 65536
+  dataDir: /data
+  rustLog: info
+  worker:
+    concurrency: 4
+    # Empty means every kind, including trace_export.
+    kinds: ""
+    pollMs: 1000
+    staleSeconds: 300
+    heartbeatSeconds: 30
+    stopTimeoutSeconds: 30
+    retentionDays: 30
+
+# Extra environment for the API pods, and for the worker pods. Use `extraEnvFrom` for a Secret of
+# provider keys such as OPENAI_API_KEY; never put a secret in `extraEnv` in a values file you commit.
+api:
+  extraEnv: []
+  extraEnvFrom: []
+worker:
+  extraEnv: []
+  extraEnvFrom: []
+
+migrate:
+  # Runs `hyperion migrate` once per release. With an external database that is a pre-install and
+  # pre-upgrade hook; with the bundled database it runs after the database exists.
+  enabled: true
+  backoffLimit: 3
+  activeDeadlineSeconds: 300
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    cpu: "1"
+    memory: 1Gi
+
+workerResources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    cpu: "1"
+    memory: 1Gi
+
+podAnnotations: {}
+podLabels: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+# The image's user is uid 10001. The root filesystem is read-only; /data is an emptyDir because
+# the binary may keep a generated key or response cache there when no key is configured.
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
+# How long a worker may finish a running handler on shutdown, plus a little for Kubernetes.
+terminationGracePeriodSeconds: 45
+
+pdb:
+  api:
+    enabled: true
+    minAvailable: 1
+  worker:
+    enabled: true
+    maxUnavailable: 1
+
+# Off by default. When on, ingress is limited to the API port and egress stays open so targets,
+# judges, webhooks and S3 exports reach the addresses they need. Narrow `egress` for your network.
+networkPolicy:
+  enabled: false
+  ingress:
+    - from: []
+      ports:
+        - protocol: TCP
+          port: 8080
+  egress:
+    - {}

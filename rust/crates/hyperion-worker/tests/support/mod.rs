@@ -12,13 +12,15 @@
 
 use std::collections::BTreeMap;
 
+use chrono::{DateTime, Utc};
 use hyperion_core::redteam::{Plugin, ScanConfig, Strategy};
 use hyperion_core::{
     Assertion, AssertionKind, CaseInput, CasePolicy, CaseSpec, SuiteDefaults, SuiteSpec,
 };
 use hyperion_db::Db;
 use hyperion_db::crypto::Cipher;
-use hyperion_db::repo::jobs;
+use hyperion_db::models::export::TraceExportDestination;
+use hyperion_db::repo::{jobs, trace_exports};
 use hyperion_db::testing::{TestDb, seed_org};
 use hyperion_worker::{ALL_KINDS, Worker, WorkerConfig};
 use serde_json::{Value, json};
@@ -289,6 +291,95 @@ impl Fixture {
         .bind(url)
         .bind(&ciphertext)
         .bind(event_types)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        id
+    }
+
+    pub async fn export_destination(
+        &self,
+        endpoint: &str,
+        bucket: &str,
+        prefix: &str,
+        schedule: &str,
+        watermark: DateTime<Utc>,
+    ) -> Uuid {
+        let cipher = Cipher::new(&KEY).unwrap();
+        let access = cipher.encrypt(b"test-access-key").unwrap();
+        let secret = cipher.encrypt(b"test-secret-key").unwrap();
+        let mut tx = self.db().tenant(self.org).await.unwrap();
+        let row = trace_exports::create(
+            &mut tx,
+            &trace_exports::NewDestination {
+                org_id: self.org,
+                project_id: self.project,
+                endpoint,
+                region: "us-east-1",
+                bucket,
+                prefix,
+                access_key_id_ciphertext: &access,
+                secret_access_key_ciphertext: &secret,
+                path_style: true,
+                schedule,
+                is_enabled: true,
+                watermark,
+            },
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        row.id
+    }
+
+    pub async fn export_row(&self, id: Uuid) -> TraceExportDestination {
+        let mut tx = self.db().tenant(self.org).await.unwrap();
+        let row = trace_exports::get(&mut tx, self.org, id)
+            .await
+            .unwrap()
+            .unwrap();
+        tx.commit().await.unwrap();
+        row
+    }
+
+    /// A trace whose storage time is explicit, which is what an export window selects on.
+    pub async fn trace_at(&self, trace_id: &str, created_at: DateTime<Utc>) -> Uuid {
+        let id = Uuid::now_v7();
+        let mut tx = self.db().tenant(self.org).await.unwrap();
+        sqlx::query(
+            "insert into traces
+               (id, org_id, project_id, trace_id, name, status, input, output, started_at,
+                created_at)
+             values ($1, $2, $3, $4, 'trace', 'ok', 'question', 'answer', $5, $5)",
+        )
+        .bind(id)
+        .bind(self.org)
+        .bind(self.project)
+        .bind(trace_id)
+        .bind(created_at)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        id
+    }
+
+    /// A span whose storage time is explicit.
+    pub async fn span_at(&self, trace_id: &str, span_id: &str, created_at: DateTime<Utc>) -> Uuid {
+        let id = Uuid::now_v7();
+        let mut tx = self.db().tenant(self.org).await.unwrap();
+        sqlx::query(
+            "insert into spans
+               (id, org_id, project_id, trace_id, span_id, name, status, started_at, created_at)
+             values ($1, $2, $3, $4, $5, 'span', 'ok', $6, $6)",
+        )
+        .bind(id)
+        .bind(self.org)
+        .bind(self.project)
+        .bind(trace_id)
+        .bind(span_id)
+        .bind(created_at)
         .execute(&mut *tx)
         .await
         .unwrap();

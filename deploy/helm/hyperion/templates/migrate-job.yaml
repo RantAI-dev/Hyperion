@@ -1,0 +1,74 @@
+{{- if .Values.migrate.enabled }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "hyperion.fullname" . }}-migrate
+  labels:
+    {{- include "hyperion.labels" . | nindent 4 }}
+    app.kubernetes.io/component: migrate
+  annotations:
+    "helm.sh/hook": {{ include "hyperion.migrateHook" . | quote }}
+    "helm.sh/hook-weight": "-5"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: {{ .Values.migrate.backoffLimit }}
+  activeDeadlineSeconds: {{ .Values.migrate.activeDeadlineSeconds }}
+  template:
+    metadata:
+      labels:
+        {{- include "hyperion.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: migrate
+    spec:
+      restartPolicy: Never
+      serviceAccountName: {{ include "hyperion.serviceAccountName" . }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.securityContext | nindent 8 }}
+      {{- if .Values.database.bundled.enabled }}
+      initContainers:
+        - name: wait-for-postgres
+          image: {{ .Values.database.bundled.image }}
+          imagePullPolicy: {{ .Values.database.bundled.pullPolicy }}
+          command:
+            - sh
+            - -c
+            - until pg_isready -h {{ include "hyperion.postgresSecretName" . }} -U {{ .Values.database.bundled.user }} -d {{ .Values.database.bundled.database }}; do echo waiting for postgres; sleep 2; done
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            runAsUser: 999
+            runAsGroup: 999
+      {{- end }}
+      containers:
+        - name: migrate
+          image: {{ include "hyperion.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["hyperion"]
+          args: ["migrate"]
+          env:
+            - name: HYPERION_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "hyperion.databaseSecretName" . }}
+                  key: {{ .Values.database.secretKey }}
+            - name: HYPERION_ENCRYPTION_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "hyperion.encryptionSecretName" . }}
+                  key: {{ .Values.encryption.secretKey }}
+            - name: HYPERION_DATA_DIR
+              value: {{ .Values.config.dataDir | quote }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: {{ .Values.config.dataDir }}
+      volumes:
+        - name: data
+          emptyDir: {}
+{{- end }}

@@ -6,11 +6,12 @@
 use std::future::Future;
 use std::time::Duration;
 
-use chrono::Utc;
+use chrono::{SecondsFormat, TimeDelta, Utc};
 use hyperion_db::Db;
+use hyperion_db::models::export::TraceExportDestination;
 use hyperion_db::models::monitor::Slo;
 use hyperion_db::repo::{
-    jobs, monitors, online_evaluators, online_session_evals, orgs, projects, traces,
+    jobs, monitors, online_evaluators, online_session_evals, orgs, projects, trace_exports, traces,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -42,6 +43,9 @@ pub async fn run_ticker(
             _ = minute.tick() => {
                 if let Err(error) = requeue_and_evaluate(&db, &config).await {
                     tracing::warn!(error = %error, "scheduled monitor tick failed");
+                }
+                if let Err(error) = enqueue_due_trace_exports(&db).await {
+                    tracing::warn!(error = %error, "trace export scheduling failed");
                 }
             }
             _ = hour.tick() => {
@@ -283,6 +287,119 @@ fn slo_event(
         "isValuePartial": is_value_partial,
         "windowMinutes": slo.window_minutes,
     })
+}
+
+/// Queues one `trace_export` job for every destination whose next window has fully elapsed.
+///
+/// There is one fixed dedupe key per destination, so a slow window is not queued again and two
+/// workers ticking together do not enqueue two windows for the same destination. The next window is
+/// queued after the previous one commits its watermark, which is what makes a backlog catch up in
+/// order rather than race.
+///
+/// # Errors
+/// A driver error from the projects lookup; a per-project failure is logged and skipped.
+pub async fn enqueue_due_trace_exports(db: &Db) -> Result<usize, JobError> {
+    let mut system = db.system().await?;
+    let project_list = trace_exports::projects_with_destinations(&mut system).await?;
+    system.commit().await?;
+
+    let mut queued = 0;
+    for (org_id, project_id) in project_list {
+        match enqueue_exports_for_project(db, org_id, project_id).await {
+            Ok(count) => queued += count,
+            Err(error) => {
+                tracing::warn!(
+                    project_id = %project_id,
+                    error = %error,
+                    "could not queue due trace exports for project"
+                );
+            }
+        }
+    }
+    Ok(queued)
+}
+
+async fn enqueue_exports_for_project(
+    db: &Db,
+    org_id: Uuid,
+    project_id: Uuid,
+) -> Result<usize, JobError> {
+    let destinations = {
+        let mut tx = db.tenant(org_id).await?;
+        let destinations = trace_exports::enabled(&mut tx, org_id, project_id).await?;
+        tx.commit().await?;
+        destinations
+    };
+    let now = Utc::now();
+    let mut queued = 0;
+    for destination in destinations {
+        let Some((start, end)) = due_window(&destination, now) else {
+            continue;
+        };
+        match enqueue_window(db, org_id, project_id, &destination, start, end).await {
+            Ok(true) => queued += 1,
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(
+                    destination_id = %destination.id,
+                    error = %error,
+                    "could not queue a trace export window"
+                );
+            }
+        }
+    }
+    Ok(queued)
+}
+
+async fn enqueue_window(
+    db: &Db,
+    org_id: Uuid,
+    project_id: Uuid,
+    destination: &TraceExportDestination,
+    start: chrono::DateTime<Utc>,
+    end: chrono::DateTime<Utc>,
+) -> Result<bool, JobError> {
+    let dedupe = format!("trace_export:{}", destination.id);
+    // Microseconds: the stored precision of `timestamptz`. The worker compares the parsed start
+    // with `watermark` in SQL, so a rounded value would not match.
+    let payload = json!({
+        "destinationId": destination.id,
+        "windowStart": start.to_rfc3339_opts(SecondsFormat::Micros, true),
+        "windowEnd": end.to_rfc3339_opts(SecondsFormat::Micros, true),
+    });
+    let mut tx = db.tenant(org_id).await?;
+    let (_, inserted) = jobs::enqueue_counted(
+        &mut tx,
+        &jobs::NewJob {
+            org_id,
+            project_id: Some(project_id),
+            kind: "trace_export",
+            payload: &payload,
+            dedupe_key: Some(&dedupe),
+            run_after: None,
+        },
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(inserted)
+}
+
+/// The window that is due now: `[watermark, watermark + one interval)`, once that interval has
+/// fully elapsed. A destination whose schedule changed keeps its watermark, so the next window uses
+/// the new length without a gap.
+fn due_window(
+    destination: &TraceExportDestination,
+    now: chrono::DateTime<Utc>,
+) -> Option<(chrono::DateTime<Utc>, chrono::DateTime<Utc>)> {
+    let hours = if destination.schedule == "daily" {
+        24
+    } else {
+        1
+    };
+    let end = destination
+        .watermark
+        .checked_add_signed(TimeDelta::try_hours(hours)?)?;
+    (now >= end).then_some((destination.watermark, end))
 }
 
 /// Deletes traces and spans older than the retention of each project. A project may set its own

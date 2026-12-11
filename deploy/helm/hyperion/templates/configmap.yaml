@@ -1,0 +1,28 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "hyperion.fullname" . }}
+  labels:
+    {{- include "hyperion.labels" . | nindent 4 }}
+data:
+  {{- if .Values.config.publicUrl }}
+  HYPERION_PUBLIC_URL: {{ .Values.config.publicUrl | quote }}
+  {{- end }}
+  HYPERION_COOKIE_SECURE: {{ .Values.config.cookieSecure | quote }}
+  HYPERION_OPEN_SIGNUP: {{ .Values.config.openSignup | quote }}
+  HYPERION_TRUST_PROXY: {{ .Values.config.trustProxy | quote }}
+  HYPERION_MAX_BODY_BYTES: {{ .Values.config.maxBodyBytes | int64 | toString | quote }}
+  HYPERION_ALLOW_PRIVATE_NETWORKS: {{ .Values.config.allowPrivateNetworks | quote }}
+  HYPERION_ALLOW_INSECURE_WEBHOOKS: {{ .Values.config.allowInsecureWebhooks | quote }}
+  HYPERION_GUARD_MAX_TEXT_BYTES: {{ .Values.config.guardMaxTextBytes | int64 | toString | quote }}
+  HYPERION_DATA_DIR: {{ .Values.config.dataDir | quote }}
+  RUST_LOG: {{ .Values.config.rustLog | quote }}
+  HYPERION_WORKER_CONCURRENCY: {{ .Values.config.worker.concurrency | int64 | toString | quote }}
+  HYPERION_WORKER_POLL_MS: {{ .Values.config.worker.pollMs | int64 | toString | quote }}
+  HYPERION_WORKER_STALE_SECONDS: {{ .Values.config.worker.staleSeconds | int64 | toString | quote }}
+  HYPERION_WORKER_HEARTBEAT_SECONDS: {{ .Values.config.worker.heartbeatSeconds | int64 | toString | quote }}
+  HYPERION_WORKER_STOP_TIMEOUT_SECONDS: {{ .Values.config.worker.stopTimeoutSeconds | int64 | toString | quote }}
+  HYPERION_WORKER_RETENTION_DAYS: {{ .Values.config.worker.retentionDays | int64 | toString | quote }}
+  {{- if .Values.config.worker.kinds }}
+  HYPERION_WORKER_KINDS: {{ .Values.config.worker.kinds | quote }}
+  {{- end }}

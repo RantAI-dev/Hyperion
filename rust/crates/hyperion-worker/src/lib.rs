@@ -7,6 +7,7 @@ pub mod config;
 pub mod error;
 pub mod events;
 pub mod give_up;
+pub mod gzip;
 pub mod handlers;
 pub mod job_loop;
 pub mod judges;

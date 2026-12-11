@@ -1,4 +1,5 @@
 //! Typed views of the job payloads the API writes. The shapes are fixed by that writer.
+use chrono::{DateTime, Utc};
 use hyperion_core::redteam::ScanConfig;
 use hyperion_core::{Assertion, CaseSpec, SuiteSpec, TargetOutput};
 use serde::Deserialize;
@@ -61,6 +62,14 @@ pub struct JudgeCalibrate {
     pub judge_id: Uuid,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TraceExport {
+    pub destination_id: Uuid,
+    pub window_start: DateTime<Utc>,
+    pub window_end: DateTime<Utc>,
+}
+
 fn parse<T: for<'de> Deserialize<'de>>(payload: &Value, what: &str) -> Result<T, JobError> {
     serde_json::from_value(payload.clone())
         .map_err(|error| JobError::broken(format!("the {what} payload is not valid: {error}")))
@@ -88,6 +97,10 @@ pub fn alert_delivery(payload: &Value) -> Result<AlertDelivery, JobError> {
 
 pub fn judge_calibrate(payload: &Value) -> Result<JudgeCalibrate, JobError> {
     parse(payload, "judge_calibrate")
+}
+
+pub fn trace_export(payload: &Value) -> Result<TraceExport, JobError> {
+    parse(payload, "trace_export")
 }
 
 /// Parses the suite a run was queued with.

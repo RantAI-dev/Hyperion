@@ -274,6 +274,38 @@ type, list shape and error body; the admin routes below follow the normal `{data
   durationMs}`. `promptKey` and `promptVersion` come from the span's `hyperion.prompt.key` and
   `hyperion.prompt.version` attributes and are `null` when it sent none.
 
+## Scheduled trace export
+
+An org admin points a project at S3-compatible storage (S3, R2, MinIO, GCS interop) and the worker
+exports each completed window as gzip JSON Lines. The credentials are encrypted at rest with
+`HYPERION_ENCRYPTION_KEY` and are never returned.
+
+- `GET/POST /v1/projects/{p}/trace-exports` · `GET/PATCH/DELETE …/trace-exports/{id}`. Read is
+  project read; every write and the test are org admin. Body `{endpoint, region, bucket, prefix?,
+  accessKeyId, secretAccessKey, pathStyle?, schedule: "hourly"|"daily", isEnabled?}`. A PATCH may
+  change any field; sending only one of `accessKeyId`/`secretAccessKey` is `400 invalid_request` at
+  the missing one, and sending neither keeps the stored pair.
+- `endpoint` is scheme and host only: no path, query, fragment or credentials. `http://` is accepted
+  only when `HYPERION_ALLOW_PRIVATE_NETWORKS=true` (a local MinIO); otherwise use `https://`. The
+  address goes through the same egress rule as targets and webhooks. `bucket` follows the S3 rules
+  (3–63 lower-case letters, digits, dots or hyphens); `prefix` is a path of letters, digits, `.`,
+  `-`, `_` and single slashes, without `.` or `..` segments.
+- Destination: `{id, projectId, endpoint, region, bucket, prefix, pathStyle, schedule, isEnabled,
+  watermark, lastExportedAt, lastError, createdAt, updatedAt}`. `watermark` is the start of the next
+  window; `lastError` is a short fixed sentence set when the queue gave up, `null` after a success.
+  No response ever carries `accessKeyId`, `secretAccessKey` or their ciphertext.
+- `POST …/trace-exports/{id}/test` writes a tiny object under `{prefix}/_hyperion-test/` and deletes
+  it → `200 {isOk: true, status}` with the provider's write status. A refusal is
+  `502 upstream_failed` with `details.providerStatus`; a provider timeout is `504 timeout`.
+- A due window is `[watermark, watermark + 1h|24h)`, exported once it has fully elapsed. The objects
+  are `{prefix}/traces/dt=YYYY-MM-DD/hour=HH/{window}.jsonl.gz` and the same under `spans/`, where
+  `{window}` is `YYYYMMDDTHH`. Each line has exactly the Trace or Span JSON above. `createdAt`
+  selects the window for both kinds. The watermark moves only after both objects upload; a failed
+  window keeps it, and the fixed object keys make a retry overwrite rather than duplicate. Uploads
+  above 5 MiB use S3 multipart.
+- Redaction runs at ingest before the row is stored, so the export writes the same bytes the trace
+  API serves.
+
 ## End users
 
 The people behind a project's traces, grouped by the `externalUserId` the app sent. A trace without that id is not a user.

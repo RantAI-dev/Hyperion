@@ -1,0 +1,5 @@
+# Patterns not to package with the chart.
+*.swp
+*.tmp
+.DS_Store
+values-production.yaml

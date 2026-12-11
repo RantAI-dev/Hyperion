@@ -1,0 +1,29 @@
+{{- if .Values.pdb.api.enabled }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "hyperion.fullname" . }}-api
+  labels:
+    {{- include "hyperion.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+spec:
+  minAvailable: {{ .Values.pdb.api.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "hyperion.apiSelectorLabels" . | nindent 6 }}
+{{- end }}
+{{- if .Values.pdb.worker.enabled }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "hyperion.fullname" . }}-worker
+  labels:
+    {{- include "hyperion.labels" . | nindent 4 }}
+    app.kubernetes.io/component: worker
+spec:
+  maxUnavailable: {{ .Values.pdb.worker.maxUnavailable }}
+  selector:
+    matchLabels:
+      {{- include "hyperion.workerSelectorLabels" . | nindent 6 }}
+{{- end }}

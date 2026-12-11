@@ -1,0 +1,103 @@
+{{- if .Values.database.bundled.enabled }}
+# Evaluation only: one Postgres, one volume, no failover and no backup. Use a managed or separately
+# operated Postgres for anything that matters.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "hyperion.postgresSecretName" . }}
+  labels:
+    {{- include "hyperion.labels" . | nindent 4 }}
+    app.kubernetes.io/component: postgres
+spec:
+  type: ClusterIP
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: postgres
+  selector:
+    {{- include "hyperion.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: postgres
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "hyperion.postgresSecretName" . }}
+  labels:
+    {{- include "hyperion.labels" . | nindent 4 }}
+    app.kubernetes.io/component: postgres
+  annotations:
+    hyperion.dev/evaluation-only: "Single-instance Postgres for evaluation. Not for production."
+spec:
+  serviceName: {{ include "hyperion.postgresSecretName" . }}
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "hyperion.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: postgres
+  template:
+    metadata:
+      labels:
+        {{- include "hyperion.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: postgres
+    spec:
+      securityContext:
+        fsGroup: 999
+      containers:
+        - name: postgres
+          image: {{ .Values.database.bundled.image }}
+          imagePullPolicy: {{ .Values.database.bundled.pullPolicy }}
+          ports:
+            - name: postgres
+              containerPort: 5432
+              protocol: TCP
+          envFrom:
+            - secretRef:
+                name: {{ include "hyperion.postgresSecretName" . }}
+          env:
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          readinessProbe:
+            exec:
+              command:
+                - pg_isready
+                - -U
+                - {{ .Values.database.bundled.user | quote }}
+                - -d
+                - {{ .Values.database.bundled.database | quote }}
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            failureThreshold: 12
+          livenessProbe:
+            exec:
+              command:
+                - pg_isready
+                - -U
+                - {{ .Values.database.bundled.user | quote }}
+                - -d
+                - {{ .Values.database.bundled.database | quote }}
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            failureThreshold: 6
+          resources:
+            {{- toYaml .Values.database.bundled.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            runAsUser: 999
+            runAsGroup: 999
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        {{- if .Values.database.bundled.storageClassName }}
+        storageClassName: {{ .Values.database.bundled.storageClassName | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.database.bundled.storage }}
+{{- end }}

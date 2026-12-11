@@ -12,13 +12,14 @@ use hyperion_providers::{AlertEndpoints, EgressPolicy};
 pub use hyperion_core::config::ConfigError;
 
 /// The job kinds the worker knows. `kinds` in the config narrows this list.
-pub const ALL_KINDS: [&str; 6] = [
+pub const ALL_KINDS: [&str; 7] = [
     "eval_run",
     "redteam_scan",
     "online_eval",
     "webhook",
     "alert_delivery",
     "judge_calibrate",
+    "trace_export",
 ];
 
 /// Everything one worker needs.
