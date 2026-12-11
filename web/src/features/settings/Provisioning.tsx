@@ -208,9 +208,9 @@ function GroupRoles({ orgId }: { orgId: string }) {
       <h3 className="form-title">Groups and roles</h3>
       <p className="field-hint scim-rule">
         Someone in a group with a role gets the highest role among their groups, and only your
-        identity provider changes it. Everyone else starts with the default role set under single
-        sign-on, or as a member, and keeps whatever role you give them. Owners never change. Admins
-        manage the organisation, members make changes, viewers only read.
+        identity provider changes it. Everyone else starts with the role on first sign-in above, or
+        as a member, and keeps whatever role you give them. Owners never change. Admins manage the
+        organisation, members make changes, viewers only read.
       </p>
       {groups.isPending ? (
         <SkeletonRows rows={3} />
