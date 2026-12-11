@@ -269,6 +269,9 @@ pub struct TraceFilters<'a> {
     pub from: Option<DateTime<Utc>>,
     pub to: Option<DateTime<Utc>>,
     pub has_feedback: bool,
+    /// Keeps traces with at least one span that used this prompt; the version narrows it further.
+    pub prompt_key: Option<&'a str>,
+    pub prompt_version: Option<i32>,
 }
 
 /// One page of the project's traces, newest start first. The cursor carries `started_at`, because
@@ -299,6 +302,11 @@ pub async fn list(
                  where f.org_id = t.org_id and f.project_id = t.project_id
                    and f.trace_id = t.trace_id))
            and ($10::timestamptz is null or (t.started_at, t.id) < ($10, $11::uuid))
+           and ($13::text is null or exists (
+                 select 1 from spans s
+                 where s.org_id = t.org_id and s.project_id = t.project_id
+                   and s.trace_id = t.trace_id and s.prompt_key = $13
+                   and ($14::integer is null or s.prompt_version = $14)))
          order by t.started_at desc, t.id desc
          limit $12",
     )
@@ -314,6 +322,8 @@ pub async fn list(
     .bind(after_at)
     .bind(after_id)
     .bind(request.fetch_limit())
+    .bind(filters.prompt_key)
+    .bind(filters.prompt_version)
     .fetch_all(&mut *conn)
     .await?;
     Ok(build(rows, request, |trace| Cursor {
@@ -402,6 +412,8 @@ pub struct NewSpan<'a> {
     pub operation: Option<&'a str>,
     pub model: Option<&'a str>,
     pub provider: Option<&'a str>,
+    pub prompt_key: Option<&'a str>,
+    pub prompt_version: Option<i32>,
     pub status: &'a str,
     pub status_message: Option<&'a str>,
     pub input: Option<&'a str>,
@@ -431,9 +443,10 @@ pub async fn upsert_span(
         "insert into spans
            (id, org_id, project_id, trace_id, span_id, parent_span_id, name, kind, operation,
             model, provider, status, status_message, input, output, tokens_input, tokens_output,
-            cost_micro_usd, attributes, events, started_at, ended_at, duration_ms)
+            cost_micro_usd, attributes, events, started_at, ended_at, duration_ms, prompt_key,
+            prompt_version)
          values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
-                 $17, $18, $19, $20, $21, $22, $23)
+                 $17, $18, $19, $20, $21, $22, $23, $24, $25)
          on conflict (project_id, trace_id, span_id) do update set
            parent_span_id = excluded.parent_span_id,
            name = excluded.name,
@@ -453,6 +466,8 @@ pub async fn upsert_span(
            started_at = excluded.started_at,
            ended_at = excluded.ended_at,
            duration_ms = excluded.duration_ms,
+           prompt_key = excluded.prompt_key,
+           prompt_version = excluded.prompt_version,
            updated_at = now()
          returning (xmax = 0)",
     )
@@ -479,6 +494,8 @@ pub async fn upsert_span(
     .bind(row.started_at)
     .bind(row.ended_at)
     .bind(row.duration_ms)
+    .bind(row.prompt_key)
+    .bind(row.prompt_version)
     .fetch_one(&mut *conn)
     .await?;
     Ok(inserted)

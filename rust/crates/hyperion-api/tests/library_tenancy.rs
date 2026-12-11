@@ -244,6 +244,14 @@ async fn every_library_route_answers_404_for_another_tenants_ids() {
         ),
         (
             Method::GET,
+            format!(
+                "/v1/projects/{p}/prompts/{}/labels/production/history",
+                ids.prompt
+            ),
+            None,
+        ),
+        (
+            Method::GET,
             format!("/v1/projects/{p}/prompts/{}/diff?from=1&to=1", ids.prompt),
             None,
         ),

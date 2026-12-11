@@ -13,4 +13,14 @@ export {
 } from "./embed";
 export { HyperionError } from "./http";
 export { HyperionAttributes, otlpExporterConfig } from "./otel";
+export {
+  type Prompt,
+  type PromptFallback,
+  type PromptOptions,
+  PromptRenderError,
+  Prompts,
+  type PromptTemplate,
+  renderTemplate,
+  scanVariables,
+} from "./prompts";
 export type * from "./types";

@@ -15,6 +15,10 @@ export const HyperionAttributes = {
   environment: "hyperion.environment",
   /** String array, or a comma-separated string. */
   tags: "hyperion.tags",
+  /** The prompt a call used, e.g. "support-reply"; set it on the span that sends the rendered prompt. */
+  promptKey: "hyperion.prompt.key",
+  /** The prompt version that was rendered, as an integer. */
+  promptVersion: "hyperion.prompt.version",
   /** The user-visible input and output, when your instrumentation does not record them. */
   input: "hyperion.input",
   output: "hyperion.output",

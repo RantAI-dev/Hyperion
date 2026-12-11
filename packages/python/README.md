@@ -74,6 +74,29 @@ def chat(message: str):
     ...
 ```
 
+## Use a prompt in your app
+
+Fetch the version a label points at and render it; the template comes from the prompt editor:
+
+```python
+prompt = client.prompts.get("support-reply")  # the `production` label
+text = prompt.render({"name": user.name, "question": message})
+
+span.set_attribute(HyperionAttributes.prompt_key, prompt.key)
+span.set_attribute(HyperionAttributes.prompt_version, prompt.version)
+```
+
+Options: `label="production"`, `version`, `cache_ttl_ms=60_000`, `fallback`. A fresh entry answers without a
+request; an expired one answers at once and refreshes in a background thread with `If-None-Match` (the async client
+uses a task). When the fetch fails and nothing is cached, `fallback={"template": ..., "config": {...}}` is returned
+with `is_fallback=True` and `version=None`; with no fallback the `HyperionError` is raised. `render` takes the same
+`{{ name }}` variables the editor scans and raises `PromptError` naming a variable you did not pass. A chat
+template renders to a list of `{role, content}` messages. A template that uses Jinja logic beyond a variable
+interpolation is left as written; keep those prompts simple, or render them in a playground run.
+
+Sync callers that must not outlive the process can call `client.prompts.settled()` (await it on the async client)
+to wait for background refreshes.
+
 ## Feedback
 
 ```python
@@ -123,6 +146,7 @@ Importing `hyperion` does not import OpenTelemetry; the extra raises `ImportErro
   - `targets.get/list/publish_version/quality`
   - `runs.get/start/cancel/wait`
   - `gate`, `suites.list/push_source`, `traces.get`, `feedback.create`, `guard`, `provisioning`
+  - `prompts.get(key, label=…, version=…, cache_ttl_ms=…, fallback=…)` and its `Prompt.render`
 - `paginate` iterator over `{data, nextCursor}`
 - `sign_embed_token(...)`
 - `hyperion.testing.fake_transport`

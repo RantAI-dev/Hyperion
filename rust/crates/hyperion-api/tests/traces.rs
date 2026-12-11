@@ -607,6 +607,144 @@ async fn an_export_needs_the_ingest_scope_and_a_known_content_type() {
 }
 
 #[tokio::test]
+async fn a_span_records_the_prompt_it_used_and_traces_filter_by_it() {
+    let setup = setup().await;
+    let export_prompt = |trace_id: &'static str, key: &'static str, version: Value| {
+        let body = json!({
+            "resourceSpans": [{"scopeSpans": [{"spans": [{
+                "traceId": trace_id,
+                "spanId": "3333333333333333",
+                "name": "llm-call",
+                "startTimeUnixNano": START_NANOS.to_string(),
+                "endTimeUnixNano": (START_NANOS + DURATION_NANOS).to_string(),
+                "attributes": [
+                    attribute_string("hyperion.prompt.key", key),
+                    {"key": "hyperion.prompt.version", "value": version},
+                ],
+            }]}]}]
+        });
+        let app = &setup.app;
+        let key_ref = &setup.key;
+        async move {
+            app.send_bytes(
+                axum::http::Method::POST,
+                "/otlp/v1/traces",
+                body.to_string().into_bytes(),
+                Auth::Bearer(key_ref),
+                &json_headers(),
+            )
+            .await
+        }
+    };
+
+    let by_int = export_prompt(
+        "aabbccddeeff00112233445566778811",
+        "support-reply",
+        json!({"intValue": "2"}),
+    )
+    .await;
+    assert_eq!(by_int.status, StatusCode::OK, "{}", by_int.body);
+    let by_string = export_prompt(
+        "aabbccddeeff00112233445566778822",
+        "support-reply",
+        json!({"stringValue": "3"}),
+    )
+    .await;
+    assert_eq!(by_string.status, StatusCode::OK, "{}", by_string.body);
+    let other = export_prompt(
+        "aabbccddeeff00112233445566778833",
+        "summary",
+        json!({"intValue": "2"}),
+    )
+    .await;
+    assert_eq!(other.status, StatusCode::OK, "{}", other.body);
+    // A version that is not a positive integer is ignored, not an ingest error.
+    let invalid = export_prompt(
+        "aabbccddeeff00112233445566778844",
+        "support-reply",
+        json!({"stringValue": "latest"}),
+    )
+    .await;
+    assert_eq!(invalid.status, StatusCode::OK, "{}", invalid.body);
+
+    let detail = setup
+        .app
+        .get(
+            &format!(
+                "/v1/projects/{}/traces/aabbccddeeff00112233445566778811",
+                setup.project_id
+            ),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(detail.status, StatusCode::OK, "{}", detail.body);
+    assert_eq!(detail.json()["spans"][0]["promptKey"], "support-reply");
+    assert_eq!(detail.json()["spans"][0]["promptVersion"], 2);
+
+    let ignored = setup
+        .app
+        .get(
+            &format!(
+                "/v1/projects/{}/traces/aabbccddeeff00112233445566778844",
+                setup.project_id
+            ),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(ignored.status, StatusCode::OK, "{}", ignored.body);
+    assert_eq!(ignored.json()["spans"][0]["promptKey"], "support-reply");
+    assert_eq!(ignored.json()["spans"][0]["promptVersion"], Value::Null);
+
+    let by_key = setup
+        .app
+        .get(
+            &format!(
+                "/v1/projects/{}/traces?promptKey=support-reply",
+                setup.project_id
+            ),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(by_key.status, StatusCode::OK, "{}", by_key.body);
+    assert_eq!(by_key.json()["data"].as_array().unwrap().len(), 3);
+
+    let by_version = setup
+        .app
+        .get(
+            &format!(
+                "/v1/projects/{}/traces?promptKey=support-reply&promptVersion=2",
+                setup.project_id
+            ),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(by_version.status, StatusCode::OK, "{}", by_version.body);
+    let found = by_version.json();
+    assert_eq!(found["data"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        found["data"][0]["traceId"],
+        "aabbccddeeff00112233445566778811"
+    );
+
+    // A version always names its key: on its own it could only mean "any prompt".
+    let version_only = setup
+        .app
+        .get(
+            &format!("/v1/projects/{}/traces?promptVersion=2", setup.project_id),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(version_only.status, StatusCode::BAD_REQUEST);
+    assert_eq!(version_only.code(), "invalid_request");
+    assert_eq!(
+        version_only.json().pointer("/error/errors/0/field"),
+        Some(&json!("promptVersion"))
+    );
+
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
 async fn the_trace_list_filters_and_pages() {
     let setup = setup().await;
     for (trace_id, name) in [
