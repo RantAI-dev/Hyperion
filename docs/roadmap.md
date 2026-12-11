@@ -2,6 +2,7 @@
 
 Each milestone ends in one proof. Slices inside a milestone touch different paths and run in
 parallel. Status is updated by the lead when a slice merges to `main`.
+M8 and M9 come from the comparison with six other tools in `docs/parity.md`.
 
 | Milestone | Scope | Proof |
 |---|---|---|
@@ -11,6 +12,8 @@ parallel. Status is updated by the lead when a slice merges to `main`.
 | **M3 Observe** | OTLP/HTTP ingest (protobuf + JSON), GenAI semconv normalisation, cost table, traces/sessions API, trace → case, feedback ingest, online evaluators, PII redaction | A thumbs-down posted for a trace becomes a case in under a minute |
 | **M4 Red team + Embed** | Attack plugins x strategies, EN + ID corpora, scan runs, findings; embed keys, JWT scope enforcement, `<hyperion-*>` components, provisioning API | A host page shows per-agent quality with one script tag and a token |
 | **M5 Depth** | Datasets (versioned, CSV/JSONL import/export), prompts + versions + labels, judge calibration + agreement, annotation queues, SLOs + alerts, playground + trace replay, audit log, encrypted secrets | Judge–human agreement shown per judge |
+| **M8 Parity** | What all six tools in `docs/parity.md` have and Hyperion lacks: framework integrations, prompts delivered to the app, code scorers, simulated users and conversation scoring, a users page, a judge library in English and Indonesian, an MCP server | An OpenAI Agents SDK app traced by its stock instrumentor shows each conversation, its end user's cost and a session score; a suite with a simulated user and a code scorer fails CI on a seeded regression |
+| **M9 Lead** | Where Hyperion can be ahead: adaptive red teaming with tool attacks and framework mapping, Southeast Asian corpora, Helm with a tested backup and upgrade, SCIM in open source, Slack and PagerDuty alerts, trace export | A Crescendo scan in Indonesian finds a cross-object leak in a tool-using agent and names its OWASP ids; a Helm install on kind is restored from the documented backup |
 | **M6 Later** | ClickHouse trace store | — |
 
 ## Slices
@@ -44,6 +47,18 @@ reviewed, merged into `main` by the lead and pushed.
 | M7-a | Python SDK: sync and async client, embed tokens, OpenTelemetry setup | `packages/python/` | done |
 | M7-b | API consistency: JSON Pointer field paths, unknown judge cost, gate with no gate, redaction kinds | api, worker, sdk | done |
 | M7-c | OIDC sign-in per organisation: discovery, PKCE, JIT members, require-SSO, sign-in screens | api, db, `web/` | done |
+| M8-a | Integrations: read OpenInference message and tool attributes and the Vercel AI SDK's usage and tool calls; ingest tests from recorded exports of OpenAI Agents SDK, LangChain/LangGraph, LlamaIndex, Vercel AI SDK, Pydantic AI and CrewAI; one setup page each | `rust/crates/hyperion-ingest/`, `docs/integrations/`, `examples/integrations/` | planned |
+| M8-b | Prompt delivery: SDK fetch by label with cache and fallback (TS, Python), label history and rollback, prompt key and version on traces | `packages/sdk/`, `packages/python/`, db, api, ingest | planned |
+| M8-c | Code scorers: an `http` assertion calling the user's own scorer (egress rules apply), a `script` assertion run only by the CLI, a scores endpoint for scores computed in the user's code | core, providers, eval, cli, api | planned |
+| M8-d | Conversations: simulated-user cases (persona, goal, turn limit), conversation metrics, online evaluators over a whole session, users API | core, eval, worker, api, db | planned |
+| M8-e | Judge library: templates in English and Indonesian with calibration sets, added to a project in one step | core, providers, api | planned |
+| M8-f | MCP server: traces, runs, suites and prompts for coding agents, on project API keys (new dependency needs the owner) | new crate, cli | planned |
+| M8-ui | Users page, prompt label history, judge gallery, simulated conversations in run results, integration setup | `web/` | planned |
+| M9-a | Adaptive red team: attacker-model strategies (iterative, Crescendo), tool and API plugins (cross-object access, SSRF, injection through tools and tool output), findings mapped to OWASP LLM, OWASP Agentic, NIST AI RMF and MITRE ATLAS | `hyperion-core/src/redteam/`, worker, api | planned |
+| M9-b | Malay, Thai, Vietnamese and Tagalog corpora and guard rules, each reviewed by a native speaker | `hyperion-core/src/redteam/corpus/`, `hyperion-core/src/rules/` | planned |
+| M9-c | Helm chart with a kind smoke test, tested backup, restore and upgrade guide, scheduled trace export to S3-compatible storage | `deploy/`, worker, docs | planned |
+| M9-d | SCIM 2.0 users and groups, groups mapped to roles | api, db | planned |
+| M9-e | Alerts to Slack and PagerDuty | worker, api, `web/` | planned |
 
 ## Later work
 
