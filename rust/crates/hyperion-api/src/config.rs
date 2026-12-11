@@ -3,7 +3,7 @@
 //! echoes its value.
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use hyperion_core::config::{self, Lookup};
 use hyperion_db::crypto::{KeyError, load_key};
@@ -71,6 +71,9 @@ impl std::fmt::Debug for ApiConfig {
 }
 
 const DEFAULT_LISTEN: &str = "0.0.0.0:8080";
+/// Where a release archive keeps the web app and the embed bundle, relative to the directory above
+/// the binary's: `<prefix>/bin/hyperion` and `<prefix>/share/hyperion/{web,embed}`.
+const INSTALLED_ASSETS: &str = "share/hyperion";
 const DEFAULT_MAX_GUARD_TEXT_BYTES: usize = 65_536;
 
 impl ApiConfig {
@@ -113,8 +116,8 @@ impl ApiConfig {
         let open_signup = config::boolean(lookup, "HYPERION_OPEN_SIGNUP")?.unwrap_or(false);
         let trust_proxy = config::boolean(lookup, "HYPERION_TRUST_PROXY")?.unwrap_or(false);
         let cookie_secure = config::boolean(lookup, "HYPERION_COOKIE_SECURE")?.unwrap_or(true);
-        let web_dir = directory(lookup, "HYPERION_WEB_DIR")?;
-        let embed_dir = directory(lookup, "HYPERION_EMBED_DIR")?;
+        let web_dir = directory(lookup, "HYPERION_WEB_DIR", "web")?;
+        let embed_dir = directory(lookup, "HYPERION_EMBED_DIR", "embed")?;
         let max_body_bytes = config::max_body_bytes(lookup)?;
         let max_guard_text_bytes = config::bounded(
             lookup,
@@ -155,9 +158,19 @@ fn process_environment(name: &'static str) -> Result<Option<String>, ConfigError
     }
 }
 
-fn directory(lookup: Lookup<'_>, name: &'static str) -> Result<Option<PathBuf>, ConfigError> {
+/// The directory a variable names, or, when it is unset, the one an installed release keeps beside
+/// the binary, so `hyperion serve` from the install script serves the web app with no setup.
+fn directory(
+    lookup: Lookup<'_>,
+    name: &'static str,
+    installed: &str,
+) -> Result<Option<PathBuf>, ConfigError> {
     match config::optional(lookup, name)? {
-        None => Ok(None),
+        None => {
+            // Resolved, so a symlink such as ~/.local/bin/hyperion leads back to the install.
+            let exe = std::env::current_exe().and_then(std::fs::canonicalize).ok();
+            Ok(installed_directory(exe.as_deref(), installed))
+        }
         Some(value) => {
             let path = PathBuf::from(value);
             if path.is_dir() {
@@ -167,6 +180,13 @@ fn directory(lookup: Lookup<'_>, name: &'static str) -> Result<Option<PathBuf>, 
             }
         }
     }
+}
+
+/// `<prefix>/share/hyperion/<leaf>` for a binary at `<prefix>/bin/hyperion`, when it exists.
+fn installed_directory(exe: Option<&Path>, leaf: &str) -> Option<PathBuf> {
+    let prefix = exe?.parent()?.parent()?;
+    let path = prefix.join(INSTALLED_ASSETS).join(leaf);
+    path.is_dir().then_some(path)
 }
 
 fn key_error(error: KeyError) -> ConfigError {

@@ -1,0 +1,205 @@
+name: release
+# A tag vX.Y.Z builds the binaries, the container image and the GitHub release. A manual run builds
+# and smoke-tests the same things and publishes nothing, so the pipeline can be tried before a tag.
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PUBLISH: ${{ github.event_name == 'push' }}
+  IMAGE: ghcr.io/rantai-dev/hyperion
+
+jobs:
+  # The tag must name the version the binary reports, or `hyperion --version` would lie.
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' rust/Cargo.toml | head -1)"
+          [ -n "$version" ] || { echo "no version in rust/Cargo.toml"; exit 1; }
+          if [ "$PUBLISH" = true ] && [ "${GITHUB_REF_NAME}" != "v$version" ]; then
+            echo "The tag ${GITHUB_REF_NAME} does not match rust/Cargo.toml version $version."; exit 1
+          fi
+          grep -q "^## \[$version\]" CHANGELOG.md || { echo "CHANGELOG.md has no ## [$version] section."; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: cd web && bun run build
+      - run: cd packages/embed && bun run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-assets
+          path: |
+            web/dist
+            packages/embed/dist
+          if-no-files-found: error
+
+  build:
+    needs: [version, web]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Ubuntu 22.04 links glibc 2.35, so the binary runs on most distributions still supported.
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04, run: "" }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm, run: "" }
+          - { target: aarch64-apple-darwin, os: macos-15, run: "" }
+          # Cross-built on Apple silicon and smoke-tested under Rosetta.
+          - { target: x86_64-apple-darwin, os: macos-15, run: "arch -x86_64" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    name: build (${{ matrix.target }})
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+          key: release-${{ matrix.target }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-assets
+      - run: cd rust && cargo build --release --locked --target ${{ matrix.target }} -p hyperion-cli
+      - run: scripts/package-release.sh ${{ matrix.target }} rust/target/${{ matrix.target }}/release/hyperion dist
+      # The archive, unpacked, must run and report the tagged version.
+      - env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          mkdir smoke && tar -xzf dist/hyperion-${{ matrix.target }}.tar.gz -C smoke
+          reported="$(${{ matrix.run }} smoke/hyperion-${{ matrix.target }}/bin/hyperion --version)"
+          echo "$reported"
+          [ "$reported" = "hyperion $VERSION" ]
+          test -f smoke/hyperion-${{ matrix.target }}/share/hyperion/web/index.html
+          test -f smoke/hyperion-${{ matrix.target }}/share/hyperion/embed/hyperion.js
+      - uses: actions/upload-artifact@v4
+        with:
+          name: archive-${{ matrix.target }}
+          path: dist/hyperion-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+
+  # The install script against the archives this run built, served from a local directory.
+  install:
+    needs: [version, build]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-22.04-arm, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: archive-*
+          path: mirror
+          merge-multiple: true
+      - env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          (cd mirror && shasum -a 256 *.tar.gz > SHA256SUMS && cat SHA256SUMS)
+          sh scripts/install.sh --base "file://$PWD/mirror" --prefix "$RUNNER_TEMP/hyperion"
+          [ "$("$RUNNER_TEMP/hyperion/bin/hyperion" --version)" = "hyperion $VERSION" ]
+          test -f "$RUNNER_TEMP/hyperion/share/hyperion/web/index.html"
+
+  image:
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: archive-*-linux-gnu
+          path: archives
+          merge-multiple: true
+      - run: |
+          mkdir -p dist/amd64 dist/arm64
+          tar -xzf archives/hyperion-x86_64-unknown-linux-gnu.tar.gz -C dist/amd64 --strip-components=1
+          tar -xzf archives/hyperion-aarch64-unknown-linux-gnu.tar.gz -C dist/arm64 --strip-components=1
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - if: env.PUBLISH == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=raw,value=${{ needs.version.outputs.version }}
+            type=semver,pattern={{major}}.{{minor}},value=v${{ needs.version.outputs.version }}
+            type=raw,value=latest
+          labels: |
+            org.opencontainers.image.title=Hyperion
+            org.opencontainers.image.description=Trace, evaluate, red-team and monitor AI agents
+            org.opencontainers.image.licenses=Apache-2.0
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/release.Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: ${{ env.PUBLISH == 'true' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+      # The amd64 image must start and serve its own web app; nothing else proves the layout.
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/release.Dockerfile
+          platforms: linux/amd64
+          load: true
+          tags: hyperion:smoke
+      - run: |
+          docker run --rm --entrypoint sh hyperion:smoke -c \
+            'hyperion --version && test -f /opt/hyperion/share/hyperion/web/index.html'
+
+  release:
+    needs: [version, build, install, image]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: archive-*
+          path: assets
+          merge-multiple: true
+      - env:
+          VERSION: ${{ needs.version.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp scripts/install.sh assets/install.sh
+          sed "s/HYPERION_VERSION:-latest/HYPERION_VERSION:-$VERSION/" deploy/compose.yaml > assets/compose.yaml
+          (cd assets && sha256sum *.tar.gz install.sh compose.yaml > SHA256SUMS && cat SHA256SUMS)
+          awk -v v="$VERSION" '$0 ~ "^## \\[" v "\\]" {on=1; next} /^## \[/ {on=0} on' CHANGELOG.md > notes.md
+          gh release create "v$VERSION" assets/* --title "Hyperion $VERSION" --notes-file notes.md --verify-tag

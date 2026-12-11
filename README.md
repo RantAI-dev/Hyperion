@@ -17,17 +17,44 @@ quality.
 - **Red team**: prompt injection, jailbreaks, PII leaks, excessive agency, in English and Indonesian.
 - **Embed**: signed, tenant-scoped tokens and `<hyperion-*>` web components for host products.
 
-Status: under active development. See [docs/roadmap.md](docs/roadmap.md).
+Status: 0.1.0, the first release. What is in it: [CHANGELOG.md](CHANGELOG.md). What comes next:
+[docs/roadmap.md](docs/roadmap.md).
 
-## Quick start
+## Install
+
+**The whole platform**, with its own Postgres. Needs Docker:
 
 ```bash
-docker compose up
+curl -fsSL https://github.com/RantAI-dev/Hyperion/releases/latest/download/compose.yaml -o compose.yaml
+docker compose up -d
 ```
 
 Open <http://localhost:8080> and create the first account. The first user is the instance admin
-and owns the first organisation. `docker compose down -v` removes the database and the generated
-encryption key.
+and owns the first organisation. The port listens on this machine only; before serving others,
+read the comments at the top of `compose.yaml`. `docker compose down -v` removes the database and
+the generated encryption key.
+
+**The binary**, for the CLI, the MCP server over stdio, or a server on a Postgres you already run.
+Linux (x86_64, arm64) and macOS:
+
+```bash
+curl -fsSL https://github.com/RantAI-dev/Hyperion/releases/latest/download/install.sh | sh
+```
+
+It installs `hyperion` to `~/.local/bin` (`/usr/local/bin` as root) and the web app beside it,
+after checking the download against the release's `SHA256SUMS`. Pin a version with
+`sh -s -- --version 0.1.0`; choose the place with `--prefix`. Then, to run the server:
+
+```bash
+HYPERION_DATABASE_URL=postgres://user:password@localhost:5432/hyperion \
+HYPERION_LISTEN=127.0.0.1:8080 HYPERION_COOKIE_SECURE=false \
+hyperion serve --with-worker
+```
+
+Every variable is in [docs/configuration.md](docs/configuration.md); Kubernetes is in
+[docs/deploy.md](docs/deploy.md).
+
+**From a clone**, building everything from source: `docker compose up` at the repository root.
 
 ### Send traces
 

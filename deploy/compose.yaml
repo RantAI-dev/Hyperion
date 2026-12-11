@@ -1,0 +1,55 @@
+# Hyperion from the published image, with its own Postgres. Attached to every GitHub release:
+#
+#   curl -fsSL https://github.com/RantAI-dev/Hyperion/releases/latest/download/compose.yaml -o compose.yaml
+#   docker compose up -d
+#
+# then open http://localhost:8080. The first account created is the instance admin. The port is
+# published on loopback only; to serve other machines set HYPERION_BIND=0.0.0.0, put HTTPS in
+# front, and set HYPERION_PUBLIC_URL, HYPERION_COOKIE_SECURE=true and POSTGRES_PASSWORD.
+# Building from a clone instead? Use the compose.yaml at the repository root.
+name: hyperion
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: hyperion
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-hyperion}
+      POSTGRES_DB: hyperion
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hyperion"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  hyperion:
+    image: ghcr.io/rantai-dev/hyperion:${HYPERION_VERSION:-latest}
+    command: ["serve", "--with-worker"]
+    environment:
+      HYPERION_DATABASE_URL: postgres://hyperion:${POSTGRES_PASSWORD:-hyperion}@postgres:5432/hyperion
+      # Empty means the first start generates /data/encryption.key. Back up that volume with the
+      # database: losing the key makes stored secrets unreadable.
+      HYPERION_ENCRYPTION_KEY: ${HYPERION_ENCRYPTION_KEY:-}
+      HYPERION_PUBLIC_URL: ${HYPERION_PUBLIC_URL:-http://localhost:8080}
+      HYPERION_COOKIE_SECURE: ${HYPERION_COOKIE_SECURE:-false}
+      RUST_LOG: ${RUST_LOG:-info}
+    volumes:
+      - hyperiondata:/data
+    ports:
+      - "${HYPERION_BIND:-127.0.0.1}:${HYPERION_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD", "hyperion", "healthcheck"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 15s
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  hyperiondata:

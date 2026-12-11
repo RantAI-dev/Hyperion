@@ -232,3 +232,18 @@ fn a_web_or_embed_directory_must_exist() {
         assert_eq!(error.variable, name);
     }
 }
+
+#[test]
+fn an_installed_release_finds_its_web_app_beside_the_binary() {
+    let root = TestDirectory::new();
+    let exe = root.path().join("bin").join("hyperion");
+    std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    std::fs::write(&exe, b"").unwrap();
+    assert_eq!(super::installed_directory(Some(&exe), "web"), None);
+
+    let web = root.path().join("share").join("hyperion").join("web");
+    std::fs::create_dir_all(&web).unwrap();
+    assert_eq!(super::installed_directory(Some(&exe), "web"), Some(web));
+    assert_eq!(super::installed_directory(Some(&exe), "embed"), None);
+    assert_eq!(super::installed_directory(None, "web"), None);
+}

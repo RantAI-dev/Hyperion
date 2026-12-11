@@ -80,7 +80,7 @@ The comments in `deploy/helm/hyperion/values.yaml` are the reference. The groups
 
 | Group | What it controls |
 |---|---|
-| `image` | Repository, tag (defaults to the chart's `appVersion`) and pull policy of the one image. |
+| `image` | Repository (`ghcr.io/rantai-dev/hyperion`, published with every release), tag (defaults to the chart's `appVersion`) and pull policy of the one image. |
 | `replicaCount`, `workerReplicaCount` | API and worker replicas. The job queue uses `FOR UPDATE SKIP LOCKED`, so several workers are safe. |
 | `database.url`, `database.existingSecret`, `database.secretKey` | The Postgres URL, or a Secret that carries it. The URL is always mounted from a Secret. |
 | `database.bundled` | The evaluation-only Postgres, off by default. |
