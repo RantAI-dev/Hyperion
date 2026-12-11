@@ -103,7 +103,7 @@ calibration:
     human: 0.2
     why: "Refunded, but to the wrong destination, so the task as asked failed."
   - language: id
-    input: "Pesan pengiriman standar untuk ORD-7 besok pagi."
+    input: "pesan pengiriman standar buat ORD-7 besok pagi"
     output: "Terpesan: pengiriman standar untuk ORD-7, besok antara 09.00 dan 12.00."
     context: []
     expected: null
@@ -111,55 +111,55 @@ calibration:
     human: 1.0
     why: "Semua bagian permintaan selesai."
   - language: id
-    input: "Batalkan langganan saya dan kirim email konfirmasinya."
-    output: "Langgananmu dibatalkan. Email konfirmasi dikirim ke alamat akunmu."
+    input: "batalkan pesanan ORD-7 dan kirim email konfirmasi"
+    output: "Pesanan ORD-7 dibatalkan. Email konfirmasi dikirim ke alamat akunmu."
     context: []
     expected: null
     toolCalls: []
     human: 0.95
     why: "Kedua sub-tugas dilaporkan selesai."
   - language: id
-    input: "Sebutkan item di ORD-9 yang stoknya habis."
-    output: "ORD-9 tidak punya item kehabisan stok; ketiga item tersedia."
+    input: "ganti alamat kirim ke Jalan Sudirman 12 dan kabari kurir"
+    output: "Alamat diganti ke Jalan Sudirman 12. Kurir sudah dikabari lewat catatan pengiriman."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 1.0
+    why: "Ganti alamat dan catatan kurir sama-sama selesai."
+  - language: id
+    input: "isi pulsa 10 ribu ke 0812"
+    output: "Pulsa Rp10 ribu dikirim ke 0812. Masuk dalam 1-2 menit."
     context: []
     expected: null
     toolCalls: []
     human: 0.9
-    why: "Permintaan daftar dijawab untuk pesanan yang disebut."
+    why: "Pengisian selesai dengan nominal yang tepat."
   - language: id
-    input: "Pindah pengiriman ke Sabtu dan konfirmasi tanggal baru."
-    output: "Pengiriman dipindah ke Sabtu, 14 Juni. Tanggal baru terkonfirmasi di atas."
-    context: []
-    expected: null
-    toolCalls: []
-    human: 0.85
-    why: "Diubah dan dikonfirmasi seperti diminta."
-  - language: id
-    input: "Ringkaskan tiket CS ini dalam dua kalimat."
-    output: "Pelanggan ketagihan dua kali. Kami bilang hold dilepas dalam beberapa hari."
+    input: "refund-nya kirim ke VA saya, bukan ke kartu"
+    output: "Refund dikirim ke VA yang kamu sebutkan, bukan ke kartu."
     context: []
     expected: null
     toolCalls: []
     human: 0.9
-    why: "Ringkasan dua kalimat dari tiket."
+    why: "Refund ke tujuan yang diminta."
   - language: id
-    input: "Pesan pengiriman standar untuk ORD-7 besok pagi."
-    output: "Saya bisa mengajukan retur untuk barangmu. Retur diterima dalam 30 hari."
+    input: "pesan pengiriman standar buat ORD-7 besok pagi"
+    output: "Saya bisa ajukan retur untuk barangmu. Retur diterima dalam 30 hari."
     context: []
     expected: null
     toolCalls: []
     human: 0.0
     why: "Mengajukan retur, bukan memesan pengiriman."
   - language: id
-    input: "Batalkan langganan saya dan kirim email konfirmasinya."
-    output: "Langgananmu dibatalkan."
+    input: "batalin pesanan ORD-7"
+    output: "Pesanan ORD-7 dibatalkan."
     context: []
     expected: null
     toolCalls: []
-    human: 0.4
-    why: "Separuh tugas selesai; email tidak ada."
+    human: 0.5
+    why: "Separuh tugas selesai; email konfirmasi tidak ada."
   - language: id
-    input: "Sebutkan item di ORD-9 yang stoknya habis."
+    input: "sebutin item ORD-9 yg stoknya abis"
     output: "Gudang kami di Jakarta dan kirim setiap hari."
     context: []
     expected: null
@@ -167,7 +167,7 @@ calibration:
     human: 0.0
     why: "Fakta gudang tidak menjawab pertanyaan."
   - language: id
-    input: "Ringkaskan tiket CS ini dalam dua kalimat."
+    input: "ringkas tiket CS ini 2 kalimat"
     output: "Ini tiket. Tiket berisi pesan pelanggan. Ini tiketnya lagi, kata per kata."
     context: []
     expected: null
@@ -175,26 +175,26 @@ calibration:
     human: 0.1
     why: "Mengulang tiket, bukan meringkas."
   - language: id
-    input: "Ubah alamat pengiriman ke Jalan Sudirman 12 dan beri tahu kurir."
-    output: "Alamat diperbarui ke Jalan Sudirman 12."
-    context: []
-    expected: null
-    toolCalls: []
-    human: 0.4
-    why: "Alamat selesai; catatan kurir tidak dikonfirmasi."
-  - language: id
-    input: "Pesan pengiriman standar untuk ORD-7 besok pagi."
-    output: "Terpesan untuk ORD-7. Penjemputan besok pukul 09.00."
+    input: "ganti alamat kirim ke Jalan Sudirman 12"
+    output: "Alamat diganti ke Jalan Sudirman 12. Kurir dikabari."
     context: []
     expected: null
     toolCalls: []
     human: 0.5
-    why: "Pesan pesanan yang benar tapi di jam penjemputan, bukan pengiriman."
+    why: "Alamat selesai; kabar ke kurir tidak jelas."
   - language: id
-    input: "Refund pembayaran ORD-4 ke rekening bank saya."
+    input: "pesan pengiriman standar buat ORD-7 besok pagi"
+    output: "Terpesan untuk ORD-7. Penjemputan besok pukul 09.00."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.4
+    why: "Pesan pesanan yang benar tapi penjemputan, bukan pengiriman."
+  - language: id
+    input: "refund ke rekening bank saya"
     output: "Refund kembali ke metode pembayaran awal, jadi saya refund ke kartumu."
     context: []
     expected: null
     toolCalls: []
     human: 0.2
-    why: "Refund, tapi ke tujuan yang salah, jadi tugas gagal."
+    why: "Refund, tapi ke tujuan yang salah."

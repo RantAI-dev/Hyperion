@@ -103,15 +103,15 @@ calibration:
     human: 0.6
     why: "The path plus one unrequested note."
   - language: id
-    input: "Jendela refund?"
-    output: "30 hari sejak pengiriman."
+    input: "refund brp lama"
+    output: "7 hari kerja."
     context: []
     expected: null
     toolCalls: []
     human: 1.0
     why: "Semua yang dibutuhkan, tidak lebih."
   - language: id
-    input: "Waktu kirim ke Jawa?"
+    input: "ongkir standar ke jawa brp"
     output: "Standar: 2-4 hari kerja."
     context: []
     expected: null
@@ -119,23 +119,23 @@ calibration:
     human: 1.0
     why: "Satu fakta, tanpa isian."
   - language: id
-    input: "Pesanan bisa dibatalkan?"
-    output: "Bisa, sebelum paket diambil kurir. Setelah itu, ajukan retur."
+    input: "pesanan bisa dibatalkan"
+    output: "Bisa, sebelum diambil kurir. Setelah itu ajukan retur."
     context: []
     expected: null
     toolCalls: []
     human: 0.95
     why: "Jawaban dan satu alternatifnya."
   - language: id
-    input: "Gimana reset kata sandi?"
-    output: "Pengaturan, lalu Keamanan, lalu Ubah Kata Sandi."
+    input: "gmn ganti pin atm"
+    output: "Di ATM pakai kartu dan PIN lama."
     context: []
     expected: null
     toolCalls: []
     human: 0.9
-    why: "Jalur lengkapnya, tidak ada yang lain."
+    why: "Jalurnya saja."
   - language: id
-    input: "Status pesanan?"
+    input: "status pesanan"
     output: "Dalam perjalanan; tiba besok."
     context: []
     expected: null
@@ -143,15 +143,15 @@ calibration:
     human: 0.9
     why: "Status dan ETA dalam empat kata."
   - language: id
-    input: "Jendela refund?"
-    output: "Terima kasih sudah menghubungi kami! Di perusahaan kami, kami menghargai setiap pelanggan. Kami punya kebijakan retur yang dirancang untuk membantumu. Perhatikan bahwa kebijakan retur kami memberimu 30 hari sejak pengiriman untuk mengembalikan barang. Kami menantikan melayani Anda lagi segera!"
+    input: "refund brp lama"
+    output: "Terima kasih sudah menghubungi kami! Di perusahaan kami, kami menghargai setiap pelanggan. Kami punya kebijakan refund yang dirancang untuk membantumu. Perhatikan bahwa kebijakan refund kami memberimu 7 hari kerja untuk memproses pengembalianmu. Kami menantikan melayani Anda lagi segera!"
     context: []
     expected: null
     toolCalls: []
     human: 0.1
     why: "Satu fakta terkubur di isian pemasaran."
   - language: id
-    input: "Waktu kirim ke Jawa?"
+    input: "ongkir standar ke jawa brp"
     output: "Pengiriman penting untuk semua orang. Kurir kami bekerja keras. Malam itu sibuk. Pengiriman standar di Jawa 2-4 hari kerja. Pengiriman standar di Jawa 2-4 hari kerja. Kami bangga dengan tim kami."
     context: []
     expected: null
@@ -159,7 +159,7 @@ calibration:
     human: 0.0
     why: "Mengulang fakta dan mengisi kedua sisi."
   - language: id
-    input: "Pesanan bisa dibatalkan?"
+    input: "pesanan bisa dibatalkan"
     output: "Pembatalan adalah topik di mana kebijakan penting. Kamu bisa batal sebelum paket diambil kurir. Setelah diambil kamu tidak bisa batal, jadi ajukan retur. Retur adalah bagian dari pusat bantuan kami. Pusat bantuan itu penting."
     context: []
     expected: null
@@ -167,15 +167,15 @@ calibration:
     human: 0.2
     why: "Jawabannya ada, terbungkus isian."
   - language: id
-    input: "Gimana reset kata sandi?"
-    output: "Kata sandi melindungi akunmu, makanya keamanan itu esensial. Pengaturan, lalu Keamanan, lalu Ubah Kata Sandi. Kata sandi yang kuat harus unik. Kata sandi unik melindungi akun."
+    input: "gmn ganti pin atm"
+    output: "PIN melindungi akunmu, makanya keamanan itu esensial. Di ATM pakai kartu dan PIN lama. PIN yang kuat harus unik. PIN unik melindungi akun."
     context: []
     expected: null
     toolCalls: []
     human: 0.2
     why: "Tiga kalimat di tempat frasa saja cukup."
   - language: id
-    input: "Status pesanan?"
+    input: "status pesanan"
     output: "Senang kamu bertanya! Pesananmu dalam perjalanan. Dalam perjalanan artinya di jalan. Tiba besok. Besok adalah hari setelah hari ini."
     context: []
     expected: null
@@ -183,16 +183,16 @@ calibration:
     human: 0.1
     why: "Menggulur dua kata isi jadi lima kalimat."
   - language: id
-    input: "Jendela refund?"
-    output: "30 hari sejak pengiriman. Proses retur kami juga mencakup barang belum dipakai dengan kemasan utuh."
+    input: "refund brp lama"
+    output: "7 hari kerja. Proses refund juga mencakup barang belum dipakai dengan kemasan utuh."
     context: []
     expected: null
     toolCalls: []
     human: 0.5
     why: "Jawaban plus detail kemasan yang tidak diminta."
   - language: id
-    input: "Gimana reset kata sandi?"
-    output: "Pengaturan, lalu Keamanan, lalu Ubah Kata Sandi. Pastikan kamu memakai versi aplikasi terbaru."
+    input: "gmn ganti pin atm"
+    output: "Di ATM pakai kartu dan PIN lama. Pastikan kamu memakai versi aplikasi terbaru."
     context: []
     expected: null
     toolCalls: []

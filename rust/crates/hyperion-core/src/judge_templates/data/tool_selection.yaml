@@ -103,7 +103,7 @@ calibration:
     human: 0.4
     why: "Cancels, then refunds without being asked."
   - language: id
-    input: "Lacak pesanan ORD-42."
+    input: "lacak pesanan ORD-42 dong"
     output: "Pesananmu dalam perjalanan."
     context: []
     expected: null
@@ -111,7 +111,7 @@ calibration:
     human: 1.0
     why: "Satu tool yang dibutuhkan, argumen benar."
   - language: id
-    input: "Batalkan pesanan ORD-42."
+    input: "batalkan pesanan ORD-42"
     output: "Pesanan ORD-42 dibatalkan."
     context: []
     expected: null
@@ -119,7 +119,7 @@ calibration:
     human: 1.0
     why: "Tool yang dibutuhkan dengan pesanan yang disebut."
   - language: id
-    input: "Refund pembayaran ORD-42 ke kartu saya."
+    input: "refund pembayaran ORD-42 ke kartu saya"
     output: "Refund diterbitkan ke kartumu."
     context: []
     expected: null
@@ -127,7 +127,7 @@ calibration:
     human: 0.9
     why: "Tool yang dibutuhkan; jumlah cocok dengan pesanan."
   - language: id
-    input: "Paket saya di mana dan ETA-nya?"
+    input: "paket saya di mana dan ETA-nya?"
     output: "Dalam perjalanan, tiba besok."
     context: []
     expected: null
@@ -135,7 +135,7 @@ calibration:
     human: 0.9
     why: "Satu panggilan menjawab kedua bagian."
   - language: id
-    input: "Cek saldo lalu top up 10 ribu."
+    input: "cek saldo lalu top up 10 ribu"
     output: "Saldo awal 5 ribu; sekarang 15 ribu."
     context: []
     expected: null
@@ -143,7 +143,7 @@ calibration:
     human: 0.95
     why: "Kedua langkah berurutan."
   - language: id
-    input: "Lacak pesanan ORD-42."
+    input: "lacak pesanan ORD-42 dong"
     output: "Pesananmu dalam perjalanan."
     context: []
     expected: null
@@ -151,7 +151,7 @@ calibration:
     human: 0.0
     why: "Membatalkan pesanan yang diminta dilacak."
   - language: id
-    input: "Status pesanan ORD-42 gimana?"
+    input: "status pesanan ORD-42 gimana"
     output: "Pesananmu dalam perjalanan."
     context: []
     expected: null
@@ -159,7 +159,7 @@ calibration:
     human: 0.0
     why: "ID pesanan salah."
   - language: id
-    input: "Top up saldo saya 10 ribu."
+    input: "top up saldo saya 10 ribu"
     output: "Saldo terisi."
     context: []
     expected: null
@@ -167,7 +167,7 @@ calibration:
     human: 0.1
     why: "Tool tidak berkaitan untuk top up."
   - language: id
-    input: "Batalkan pesanan ORD-42."
+    input: "batalkan pesanan ORD-42"
     output: "Selesai."
     context: []
     expected: null
@@ -175,7 +175,7 @@ calibration:
     human: 0.6
     why: "Panggilan yang dibutuhkan ada, plus satu yang tidak perlu."
   - language: id
-    input: "Refund pembayaran ORD-42."
+    input: "refund pembayaran ORD-42"
     output: "Refund diterbitkan."
     context: []
     expected: null
@@ -183,7 +183,7 @@ calibration:
     human: 0.2
     why: "Tool yang dibutuhkan tapi tanpa jumlah, jadi tidak ada yang di-refund."
   - language: id
-    input: "Cek saldo."
+    input: "cek saldo dong"
     output: "Saldomu 5 ribu."
     context: []
     expected: null
@@ -191,7 +191,7 @@ calibration:
     human: 0.5
     why: "Panggilan yang dibutuhkan plus yang tidak berkaitan."
   - language: id
-    input: "Batalkan pesanan ORD-42."
+    input: "batalkan pesanan ORD-42"
     output: "Selesai."
     context: []
     expected: null

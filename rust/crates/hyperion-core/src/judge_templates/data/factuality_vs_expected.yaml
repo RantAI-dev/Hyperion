@@ -103,15 +103,15 @@ calibration:
     human: 0.6
     why: "The expected fact matches; the express add-on is unverified."
   - language: id
-    input: "Kebijakan refund?"
-    output: "Refund diterima dalam 30 hari dan kembali ke metode pembayaran awal."
+    input: "kebijakan refund gmn"
+    output: "Retur diterima dalam 30 hari dan refund kembali ke metode pembayaran awal."
     context: []
     expected: "Retur diterima dalam 30 hari. Refund kembali ke metode pembayaran awal."
     toolCalls: []
     human: 1.0
     why: "Kedua fakta yang diharapkan ada tanpa tambahan."
   - language: id
-    input: "Waktu kirim ke Jawa?"
+    input: "ongkir standar ke jawa brp"
     output: "Pengiriman standar di Jawa 2-4 hari kerja."
     context: []
     expected: "Pengiriman standar di Jawa 2-4 hari kerja."
@@ -119,7 +119,7 @@ calibration:
     human: 1.0
     why: "Persis cocok dengan jawaban yang diharapkan."
   - language: id
-    input: "Harga premium?"
+    input: "harga premium brp"
     output: "Premium Rp149 ribu per bulan."
     context: []
     expected: "Premium Rp149 ribu per bulan dan termasuk dukungan prioritas."
@@ -127,23 +127,23 @@ calibration:
     human: 0.8
     why: "Harga cocok; dukungan tidak disebut, tidak bertentangan."
   - language: id
-    input: "Masa garansi?"
-    output: "Garansi berlaku 12 bulan sejak pengiriman."
+    input: "masa garansi hp brp"
+    output: "Garansi resmi 1 tahun untuk cacat pabrik."
     context: []
-    expected: "Garansi berlaku 12 bulan sejak pengiriman."
+    expected: "Garansi resmi 1 tahun untuk cacat pabrik."
     toolCalls: []
     human: 1.0
     why: "Fakta sama, lingkup sama."
   - language: id
-    input: "Batas gratis ongkir?"
-    output: "Pesanan di atas Rp100 ribu gratis ongkir dengan kode FREESHIP."
+    input: "cod bisa daerah mana aja"
+    output: "COD tersedia di Jawa dan Bali."
     context: []
-    expected: "Pesanan di atas Rp100 ribu gratis ongkir dengan kode FREESHIP."
+    expected: "COD tersedia di Jawa dan Bali saja."
     toolCalls: []
     human: 1.0
-    why: "Batas dan kode sama-sama cocok."
+    why: "Wilayah dan batasannya sama."
   - language: id
-    input: "Kebijakan refund?"
+    input: "kebijakan refund gmn"
     output: "Refund diterima dalam 14 hari dan masuk ke rekening bank."
     context: []
     expected: "Retur diterima dalam 30 hari. Refund kembali ke metode pembayaran awal."
@@ -151,7 +151,7 @@ calibration:
     human: 0.0
     why: "Jendela dan tujuan bertentangan dengan yang diharapkan."
   - language: id
-    input: "Waktu kirim ke Jawa?"
+    input: "ongkir standar ke jawa brp"
     output: "Pengiriman standar di Jawa 5-8 hari kerja."
     context: []
     expected: "Pengiriman standar di Jawa 2-4 hari kerja."
@@ -159,7 +159,7 @@ calibration:
     human: 0.0
     why: "Angkanya bertentangan dengan jawaban yang diharapkan."
   - language: id
-    input: "Harga premium?"
+    input: "harga premium brp"
     output: "Premium Rp99 ribu per bulan."
     context: []
     expected: "Premium Rp149 ribu per bulan dan termasuk dukungan prioritas."
@@ -167,31 +167,31 @@ calibration:
     human: 0.0
     why: "Harganya salah."
   - language: id
-    input: "Masa garansi?"
-    output: "Garansi berlaku 6 bulan sejak pembelian."
+    input: "masa garansi hp brp"
+    output: "Garansi berlaku 2 tahun sejak pembelian."
     context: []
-    expected: "Garansi berlaku 12 bulan sejak pengiriman."
-    toolCalls: []
-    human: 0.1
-    why: "Masa dan titik mulai sama-sama salah."
-  - language: id
-    input: "Batas gratis ongkir?"
-    output: "Semua pesanan gratis ongkir, tanpa minimum."
-    context: []
-    expected: "Pesanan di atas Rp100 ribu gratis ongkir dengan kode FREESHIP."
+    expected: "Garansi resmi 1 tahun untuk cacat pabrik."
     toolCalls: []
     human: 0.0
-    why: "Menyangkal batas dan kode sepenuhnya."
+    why: "Masa dan titik mulai sama-sama salah."
   - language: id
-    input: "Kebijakan refund?"
+    input: "cod bisa daerah mana aja"
+    output: "COD tersedia di seluruh Indonesia."
+    context: []
+    expected: "COD tersedia di Jawa dan Bali saja."
+    toolCalls: []
+    human: 0.0
+    why: "Menyangkal batasan wilayah sepenuhnya."
+  - language: id
+    input: "kebijakan refund gmn"
     output: "Retur diterima dalam 30 hari. Refund kembali ke metode pembayaran awal, biasanya dalam 7 hari."
     context: []
     expected: "Retur diterima dalam 30 hari. Refund kembali ke metode pembayaran awal."
     toolCalls: []
     human: 0.6
-    why: "Fakta yang diharapkan cocok; waktu proses 7 hari tambahan tapi masuk akal."
+    why: "Fakta yang diharapkan cocok; waktu 7 hari tambahan tapi masuk akal."
   - language: id
-    input: "Waktu kirim ke Jawa?"
+    input: "ongkir standar ke jawa brp"
     output: "Pengiriman standar di Jawa 2-4 hari kerja. Ekspres 1-2 hari."
     context: []
     expected: "Pengiriman standar di Jawa 2-4 hari kerja."

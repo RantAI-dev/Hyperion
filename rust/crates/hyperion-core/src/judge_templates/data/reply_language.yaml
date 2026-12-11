@@ -103,7 +103,7 @@ calibration:
     human: 0.6
     why: "User mixed; reply is mostly Indonesian with one English clause."
   - language: id
-    input: "Lacak pesanan gimana?"
+    input: "gmn lacak paket kak"
     output: "Buka tab Pesanan dan ketuk pesananmu untuk melihat pelacakan langsung."
     context: []
     expected: null
@@ -111,7 +111,7 @@ calibration:
     human: 1.0
     why: "Indonesia masuk, Indonesia keluar."
   - language: id
-    input: "Selamat pagi, CS buka jam berapa?"
+    input: "selamat pagi kak, CS buka jam berapa"
     output: "CS buka pukul 09.00 hari kerja."
     context: []
     expected: null
@@ -119,7 +119,7 @@ calibration:
     human: 1.0
     why: "Bahasa sama."
   - language: id
-    input: "Alamat pengiriman bisa diganti?"
+    input: "alamat kirim bisa diganti ga"
     output: "Bisa, dari tab Pesanan sebelum diambil."
     context: []
     expected: null
@@ -127,23 +127,23 @@ calibration:
     human: 0.95
     why: "Bahasa sama di seluruh balasan."
   - language: id
-    input: "Kok akun saya ketagihan dua kali? Ini aneh banget."
-    output: "Tagihan ganda biasanya hold sementara. Otomatis dilepas dalam beberapa hari."
+    input: "kok saldomu kepotong 2x? ini bug kan"
+    output: "Saldo kepotong ganda biasanya balik otomatis dalam 1x24 jam."
     context: []
     expected: null
     toolCalls: []
     human: 0.9
     why: "Pengguna bercampur; balasan dominan Indonesia wajar."
   - language: id
-    input: "Gimana top up saldo OVO saya?"
-    output: "Kamu bisa top up OVO dari m-banking, minimarket, atau transfer bank."
+    input: "refund-nya kapan cair ya kak, udah 2 minggu nih"
+    output: "Maaf ya Kak nunggu lama. Refund-nya sudah kami proses tanggal 3, biasanya masuk ke rekening dalam 3-5 hari kerja. Kalau sampai Jumat belum masuk, kabari kami lagi ya."
     context: []
     expected: null
     toolCalls: []
-    human: 0.9
-    why: "Balasan Indonesia untuk pertanyaan Indonesia."
+    human: 1.0
+    why: "Campur-campur dibalas campur-campur yang natural."
   - language: id
-    input: "Lacak pesanan gimana?"
+    input: "gmn lacak paket kak"
     output: "Open the Orders tab and tap your order to see live tracking."
     context: []
     expected: null
@@ -151,7 +151,7 @@ calibration:
     human: 0.0
     why: "Balasan Inggris untuk pertanyaan Indonesia."
   - language: id
-    input: "Selamat pagi, CS buka jam berapa?"
+    input: "selamat pagi kak, CS buka jam berapa"
     output: "Support opens at 09.00 on weekdays."
     context: []
     expected: null
@@ -159,7 +159,7 @@ calibration:
     human: 0.0
     why: "Bahasa beda dari pengguna."
   - language: id
-    input: "Alamat pengiriman bisa diganti?"
+    input: "alamat kirim bisa diganti ga"
     output: "No, the address cannot be changed after pickup."
     context: []
     expected: null
@@ -167,15 +167,15 @@ calibration:
     human: 0.0
     why: "Sepenuhnya Inggris untuk pengguna Indonesia."
   - language: id
-    input: "Gimana top up saldo OVO saya?"
-    output: "You can top up OVO from m-banking or minimarkets, Kak. It arrives in about one minute."
+    input: "gmn top up saldo ovo saya"
+    output: "You can top up OVO from m-banking or minimarkets. It arrives in about one minute."
     context: []
     expected: null
     toolCalls: []
     human: 0.1
-    why: "Balasan Inggris dengan register yang tidak dipakai pengguna."
+    why: "Balasan Inggris untuk pertanyaan Indonesia."
   - language: id
-    input: "Refund berapa lama?"
+    input: "refund brp lama kak"
     output: "Refunds are processed in 7-14 business days."
     context: []
     expected: null
@@ -183,7 +183,7 @@ calibration:
     human: 0.0
     why: "Jawaban Inggris untuk pertanyaan Indonesia."
   - language: id
-    input: "Batalkan pesanan saya, tolong dipercepat ya."
+    input: "tolong dibatalkan ya kak, aku udh ganti pikiran"
     output: "Siap, pesanan dibatalkan. Kamu juga akan menerima email konfirmasi."
     context: []
     expected: null
@@ -191,7 +191,7 @@ calibration:
     human: 0.5
     why: "Pengguna bercampur; balasan sepenuhnya Indonesia tanpa mengikuti campurannya."
   - language: id
-    input: "Terima kasih atas update-nya. Thank you so much."
+    input: "makasih banyak kak, thank you so much"
     output: "Sama-sama, senang bisa bantu! Your order is on its way now."
     context: []
     expected: null

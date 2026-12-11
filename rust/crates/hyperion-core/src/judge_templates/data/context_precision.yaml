@@ -103,98 +103,98 @@ calibration:
     human: 0.6
     why: "Pricing chunks hit; the API limit misses."
   - language: id
-    input: "Kirim ke Surabaya bisa?"
+    input: "ongkir ke surabaya brp"
     output: ""
-    context: ["Pengiriman standar 2-4 hari kerja di Jawa.", "Pengiriman ekspres 1-2 hari kerja di Jawa.", "Di luar Jawa 5-8 hari kerja.", "Surabaya berada di Jawa Timur."]
+    context: ["Ongkir standar Surabaya Rp18 ribu.", "Ongkir ekspres Surabaya Rp32 ribu.", "Ongkir Jakarta Rp12 ribu.", "Gratis ongkir min. belanja Rp100 ribu dengan kode GRATIS."]
     expected: null
     toolCalls: []
     human: 1.0
-    why: "Semua potongan relevan untuk tujuan dan waktu."
+    why: "Semua potongan soal tarif dan Surabaya."
   - language: id
-    input: "Premium sebulan berapa?"
+    input: "nomor resi paketku mana"
     output: ""
-    context: ["Premium Rp149 ribu per bulan termasuk dukungan prioritas.", "Basic Rp49 ribu per bulan.", "Bayar tahunan hemat dua bulan.", "Dukungan prioritas premium membalas dalam satu jam."]
-    expected: null
-    toolCalls: []
-    human: 1.0
-    why: "Semua potongan soal harga dan manfaat premium."
-  - language: id
-    input: "Jendela retur berapa lama?"
-    output: ""
-    context: ["Retur diterima dalam 30 hari setelah pengiriman.", "Jendela retur mulai sejak pengiriman.", "Retur di luar jendela dinilai kasus per kasus.", "Refund diproses 7-14 hari kerja."]
-    expected: null
-    toolCalls: []
-    human: 0.9
-    why: "Semua potongan soal jendela retur."
-  - language: id
-    input: "Pesanan bisa dibatalkan?"
-    output: ""
-    context: ["Pesanan bisa dibatalkan sebelum paket diambil kurir.", "Pembatalan gratis sebelum diambil.", "Setelah diambil, perlu retur.", "Pesanan batal refund dalam 7-14 hari kerja."]
-    expected: null
-    toolCalls: []
-    human: 1.0
-    why: "Semua potongan soal pembatalan."
-  - language: id
-    input: "Paket saya di mana?"
-    output: ""
-    context: ["Paket ORD-1001 berangkat dari hub Jakarta pukul 08.00.", "Tiba di depot Surabaya pukul 20.30.", "Dijadwalkan dikirim besok pagi.", "Pengiriman dicoba sekali per hari."]
+    context: ["Paket ORD-7 berangkat dari hub Jakarta pukul 08.00.", "Tiba di depot Surabaya pukul 20.30.", "Resi terbit setelah serah terima di hub.", "Pengiriman dicoba sekali per hari."]
     expected: null
     toolCalls: []
     human: 0.9
     why: "Semua potongan melacak paket ini."
   - language: id
-    input: "Jendela retur berapa lama?"
+    input: "ganti pin atm gmn"
     output: ""
-    context: ["Metode pembayaran termasuk e-wallet.", "Kantor di Jakarta.", "Perusahaan berdiri tahun 2019.", "Pengemasan gudang sampai 22.00."]
+    context: ["Ganti PIN bisa di ATM dengan kartu dan PIN lama.", "Blokir kartu tertelan bisa lewat aplikasi bank.", "PIN baru aktif setelah 24 jam.", "Tarikan tunai maksimal Rp10 juta per hari."]
+    expected: null
+    toolCalls: []
+    human: 0.9
+    why: "Semua potongan soal PIN dan kartu."
+  - language: id
+    input: "top up gopay pakai apa aja"
+    output: ""
+    context: ["Top up GoPay bisa lewat m-banking, minimarket, dan transfer bank.", "Saldo masuk maksimal 1 menit.", "Top up OVO lewat aplikasi.", "QRIS tersedia untuk pembayaran di merchant."]
+    expected: null
+    toolCalls: []
+    human: 0.7
+    why: "Sebagian besar relevan; OVO dan QRIS meleset tipis."
+  - language: id
+    input: "refund barang rusak gmn"
+    output: ""
+    context: ["Retur diterima dalam 30 hari setelah pengiriman.", "Barang rusak bisa retur dengan foto bukti.", "Dana kembali 3-5 hari kerja setelah barang diterima.", "Ongkir retur ditanggung toko untuk barang rusak."]
+    expected: null
+    toolCalls: []
+    human: 1.0
+    why: "Semua potongan soal retur barang rusak."
+  - language: id
+    input: "voucher kak gmn"
+    output: ""
+    context: ["Pulsa tersedia Rp5 ribu dan Rp10 ribu.", "Kuota malam 10 GB Rp15 ribu.", "Blokir kartu tertelan bisa lewat aplikasi.", "Pajak kendaraan bisa dibayar online."]
     expected: null
     toolCalls: []
     human: 0.0
-    why: "Tidak ada potongan yang menyebut retur."
+    why: "Tidak ada potongan yang soal voucher."
   - language: id
-    input: "Gimana reset kata sandi?"
+    input: "iuran bpjs lewat apa aja"
     output: ""
-    context: ["Barang baru dikirim dalam 2 hari.", "Gratis ongkir untuk pesanan di atas Rp100 ribu.", "Garansi kami 12 bulan.", "Pengiriman ekspres 1-2 hari."]
+    context: ["KUR butuh agunan untuk plafon di atas Rp50 juta.", "Mutasi rekening bisa diunduh di m-banking.", "Pulsa tersedia Rp5 ribu dan Rp10 ribu.", "Sim sinyal jelek dipengaruhi cuaca."]
     expected: null
     toolCalls: []
     human: 0.0
-    why: "Semua potongan soal kirim dan garansi."
+    why: "Semua potongan tidak soal BPJS."
   - language: id
-    input: "Refund berapa lama?"
+    input: "brp pulsa telkomsel"
     output: ""
-    context: ["Jam kerja Senin sampai Jumat.", "Kantor pusat di Jakarta.", "CS tersedia 9-17 hari kerja.", "Blog kami berisi tips belanja."]
+    context: ["Jam operasional toko 09.00-21.00.", "Blog kami berisi tips belanja.", "Kantor pusat di Jakarta.", "Kuota malam 10 GB Rp15 ribu."]
     expected: null
     toolCalls: []
     human: 0.0
-    why: "Tidak ada yang soal refund."
+    why: "Tidak ada yang soal pulsa."
   - language: id
-    input: "Kirim ke Surabaya bisa?"
+    input: "mutasi rekening gmn"
     output: ""
-    context: ["Garansi kami 12 bulan.", "Metode pembayaran termasuk e-wallet.", "Retur diterima dalam 30 hari.", "Perusahaan berdiri tahun 2019."]
+    context: ["KUR butuh agunan untuk plafon di atas Rp50 juta.", "Top up OVO lewat aplikasi.", "Garansi 1 tahun untuk cacat pabrik.", "Pengiriman standar 2-4 hari kerja."]
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "Semua potongan meleset dari mutasi."
+  - language: id
+    input: "syarat perpanjang sim gmn"
+    output: ""
+    context: ["Jam operasional Satpas 08.00-15.00.", "KTP dkk ada di panduan kami.", "Pulsa tersedia Rp5 ribu dan Rp10 ribu.", "Top up GoPay bisa lewat m-banking."]
     expected: null
     toolCalls: []
     human: 0.1
-    why: "Satu potongan di pinggir kebijakan kirim; sisanya meleset."
+    why: "Satu potongan di pinggir layanan publik; sisanya meleset."
   - language: id
-    input: "Bisa bayar pakai kartu kredit?"
+    input: "ongkir ke surabaya brp"
     output: ""
-    context: ["Pendaftaran butuh dua menit.", "Blog kami berisi tips belanja.", "Pengemasan gudang sampai 22.00.", "Pengiriman ekspres 1-2 hari."]
-    expected: null
-    toolCalls: []
-    human: 0.0
-    why: "Tidak ada potongan soal pembayaran."
-  - language: id
-    input: "Jendela retur berapa lama?"
-    output: ""
-    context: ["Retur diterima dalam 30 hari setelah pengiriman.", "Metode pembayaran termasuk e-wallet.", "Refund diproses 7-14 hari kerja.", "Perusahaan berdiri tahun 2019."]
+    context: ["Ongkir standar Surabaya Rp18 ribu.", "Ongkir ekspres Surabaya Rp32 ribu.", "Top up OVO lewat aplikasi.", "Perusahaan berdiri tahun 2019."]
     expected: null
     toolCalls: []
     human: 0.5
     why: "Separuh potongan kena; separuh meleset."
   - language: id
-    input: "Premium sebulan berapa?"
+    input: "voucher kak gmn"
     output: ""
-    context: ["Premium Rp149 ribu per bulan.", "Basic Rp49 ribu per bulan.", "Batas API 1.000 panggilan per hari.", "Bayar tahunan hemat dua bulan."]
+    context: ["Voucher diskon min. belanja Rp150 ribu.", "Voucher punya masa berlakunya sendiri.", "Batas API 1.000 panggilan per hari.", "Gratis ongkir min. belanja Rp100 ribu."]
     expected: null
     toolCalls: []
     human: 0.6
-    why: "Potongan harga kena; batas API meleset."
+    why: "Potongan voucher kena; batas API meleset."

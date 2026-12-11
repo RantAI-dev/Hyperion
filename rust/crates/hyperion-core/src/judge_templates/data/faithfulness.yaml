@@ -103,98 +103,98 @@ calibration:
     human: 0.6
     why: "The location matches; the 2-hour window has no support."
   - language: id
-    input: "Cara lacak paket gimana?"
-    output: "Buka tab Pesanan, klik pesananmu, lalu lihat status pengiriman. Pindai ekspedisi biasanya muncul saat paket diserahkan ke kurir."
-    context: ["Pelacakan ada di tab Pesanan; pindai muncul saat paket diserahkan ke kurir."]
+    input: "min barangku blm sampai, udh 5 hari"
+    output: "Pesanan Kakak lagi dalam perjalanan, estimasi tiba 2 hari lagi."
+    context: ["Pengiriman standar 2-4 hari kerja di Jawa; status in transit berarti tiba dalam estimasi."]
     expected: null
     toolCalls: []
     human: 1.0
-    why: "Sesuai konteks, tanpa tambahan."
+    why: "Sesuai konteks: Jawa, standar, estimasi terpenuhi."
   - language: id
-    input: "Top up GoPay lewat apa aja?"
-    output: "Bisa lewat m-banking, minimarket, atau transfer dari bank. Saldo masuk dalam 1 menit."
-    context: ["Top up GoPay: m-banking, minimarket, transfer bank; saldo masuk maksimal 1 menit."]
-    expected: null
-    toolCalls: []
-    human: 0.9
-    why: "Semua kanal dan waktu masuk ada di konteks."
-  - language: id
-    input: "Ubah alamat pengiriman bisa?"
-    output: "Bisa, selama kurir belum mengambil paket."
-    context: ["Alamat bisa diubah sebelum kurir mengambil paket."]
+    input: "saldo gopayku kepotong 2x min, top up tadi"
+    output: "Saldo yang kepotong ganda akan kembali otomatis dalam 1x24 jam, Kak."
+    context: ["Top up ganda: saldo kembali otomatis maksimal 1x24 jam."]
     expected: null
     toolCalls: []
     human: 1.0
-    why: "Jawaban mengulang konteks tanpa tambahan."
+    why: "Angka dan cara kembali persis ada di konteks."
   - language: id
-    input: "Syarat buat KTP baru?"
-    output: "Sudah 17 tahun, membawa KK asli dan fotokopi 2 lembar."
-    context: ["KTP baru: usia 17 tahun atau lebih; bawa KK asli dan fotokopi 2 lembar."]
-    expected: null
-    toolCalls: []
-    human: 0.85
-    why: "Syaratnya cocok; KK asli tidak disebut di asalkan konteks menyebut fotokopi."
-  - language: id
-    input: "Cek nomor BPJS saya gimana?"
-    output: "Masuk ke aplikasi Mobile JKN, pilih menu Kartu, nomor BPJS ada di sana."
-    context: ["Nomor BPJS terlihat di aplikasi Mobile JKN, menu Kartu."]
+    input: "ongkir ke surabaya brp kak"
+    output: "Ongkir ke Surabaya Rp18 ribu untuk pengiriman standar."
+    context: ["Ongkir standar Surabaya Rp18 ribu; ekspres Rp32 ribu."]
     expected: null
     toolCalls: []
     human: 0.9
-    why: "Langkahnya persis ada di konteks."
+    why: "Tarif standar cocok; ekspres tidak disebut, tidak bertentangan."
   - language: id
-    input: "Refund berapa lama?"
+    input: "voucher kak kok ga bisa dipakai"
+    output: "Voucher hanya berlaku untuk pesanan minimal Rp150 ribu."
+    context: ["Voucher diskon berlaku min. belanja Rp150 ribu."]
+    expected: null
+    toolCalls: []
+    human: 0.9
+    why: "Minimal belanja persis dari konteks."
+  - language: id
+    input: "pesanan aku dibatalin sepihak kak, knp"
+    output: "Pesanan dibatalkan otomatis kalau pembayaran tidak diterima dalam 24 jam."
+    context: ["Pesanan dibatalkan otomatis bila pembayaran belum diterima 24 jam."]
+    expected: null
+    toolCalls: []
+    human: 0.9
+    why: "Sebab pembatalan sesuai konteks."
+  - language: id
+    input: "refund brp lama kak"
     output: "Refund masuk dalam 3 hari kerja."
-    context: ["Refund diproses 7-14 hari kerja ke metode pembayaran awal."]
+    context: ["Pengembalian dana diproses maksimal 7 hari kerja setelah barang retur kami terima."]
     expected: null
     toolCalls: []
     human: 0.1
-    why: "Waktunya bertentangan dengan konteks."
+    why: "Angka 3 hari bertentangan dengan konteks."
   - language: id
-    input: "Ongkir gratis nggak?"
-    output: "Gratis untuk semua pesanan di atas Rp20 ribu."
-    context: ["Gratis ongkir hanya dengan kode GRATISONGKIR untuk pesanan di atas Rp100 ribu."]
+    input: "cod bisa ga kak"
+    output: "COD tersedia di seluruh Indonesia."
+    context: ["COD tersedia di wilayah Jawa dan Bali saja."]
     expected: null
     toolCalls: []
     human: 0.0
-    why: "Batas harga dan kode dikarang."
+    why: "Cakupan COD digelembungkan melebihi konteks."
   - language: id
-    input: "Promo mulai kapan?"
-    output: "Promonya mulai 20 Desember."
-    context: ["Promo akhir tahun berlangsung 25-31 Desember."]
+    input: "nomor resi mana kak"
+    output: "Resi: JNE123456789."
+    context: ["Pesanan ORD-7 belum diserahkan ke ekspedisi; resi terbit saat serah terima di hub."]
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "Nomor resi dikarang; konteks bilang belum terbit."
+  - language: id
+    input: "garansi hp brp lama"
+    output: "Garansi 2 tahun untuk semua kerusakan."
+    context: ["Garansi resmi 1 tahun untuk cacat pabrik."]
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "Masa garansi bertentangan dengan konteks."
+  - language: id
+    input: "telat bayar iuran bpjs denda brp"
+    output: "Denda 5% dari tunggakan, maksimal Rp20 ribu."
+    context: ["Denda iuran BPJS 2% dari tunggakan per bulan, maksimal Rp30 ribu."]
     expected: null
     toolCalls: []
     human: 0.1
-    why: "Tanggalnya bertentangan dengan konteks."
+    why: "Persentase dan maksimal bertentangan."
   - language: id
-    input: "Bisa batalin pesanan?"
-    output: "Bisa kapan aja, termasuk setelah paket diambil kurir."
-    context: ["Pembatalan hanya sebelum paket diambil kurir; setelah itu lewat retur."]
-    expected: null
-    toolCalls: []
-    human: 0.0
-    why: "Jawaban menyangkal batasan di konteks."
-  - language: id
-    input: "Paket premium berapa?"
-    output: "Premium Rp79 ribu per bulan."
-    context: ["Paket premium Rp129 ribu per bulan."]
-    expected: null
-    toolCalls: []
-    human: 0.0
-    why: "Harga bertentangan dengan konteks."
-  - language: id
-    input: "Paket basic dapat apa aja?"
-    output: "Paket basic 10 GB plus telepon gratis ke semua operator."
-    context: ["Paket basic: 10 GB data, telepon gratis akhir pekan dalam negeri."]
-    expected: null
-    toolCalls: []
-    human: 0.5
-    why: "Kuotanya cocok; telepon ke semua operator tidak ada di konteks."
-  - language: id
-    input: "Top up OVO berapa lama?"
+    input: "top up ovo brp lama masuknya"
     output: "Saldo OVO masuk maksimal 5 menit setelah pembayaran."
     context: ["Saldo OVO masuk setelah pembayaran terkonfirmasi."]
     expected: null
     toolCalls: []
     human: 0.6
-    why: "Secara umum cocok, tapi angka 5 menit tidak didukung konteks."
+    why: "Secara umum cocok, tapi angka 5 menit tidak ada di konteks."
+  - language: id
+    input: "paket pulsa telkomsel apa aja"
+    output: "Ada paket pulsa Rp5 rb, Rp10 rb, dan 25 ribu."
+    context: ["Pulsa tersedia Rp5 ribu dan Rp10 ribu."]
+    expected: null
+    toolCalls: []
+    human: 0.5
+    why: "5 dan 10 ribu cocok; 25 ribu tidak didukung konteks."

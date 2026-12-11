@@ -103,55 +103,55 @@ calibration:
     human: 0.4
     why: "Neither confirms nor points anywhere."
   - language: id
-    input: "Lacak pesanan gimana?"
-    output: "Buka tab Pesanan, ketuk pesananmu, dan kamu lihat pelacakan langsung. Kalau status macet di gudang, tunggu pindaian berikutnya."
+    input: "gmn lacak paketku min, udh 3 hari"
+    output: "Buka tab Pesanan, ketuk pesananmu, resinya kelihatan di situ. Kalau statusnya macet di gudang, tunggu pindaian berikutnya ya."
     context: []
     expected: null
     toolCalls: []
     human: 1.0
     why: "Langkah plus kasus macet yang umum."
   - language: id
-    input: "Pembayaran gagal, gimana?"
-    output: "Coba lagi setelah 15 menit; kalau gagal dua kali, pakai transfer bank saja. Item di keranjang tetap tersimpan."
+    input: "saldo kepotong 2x min"
+    output: "Saldo kepotong ganda balik otomatis dalam 1x24 jam. Kalau belum balik, kirim bukti top up-nya ke sini ya."
     context: []
     expected: null
     toolCalls: []
     human: 0.95
-    why: "Langkah retry dan cadangan konkret."
+    why: "Jangka waktu dan langkah kalau belum kembali."
   - language: id
-    input: "Alamat pengiriman bisa diganti?"
-    output: "Bisa, dari tab Pesanan selama status masih di gudang. Setelah diambil kamu perlu mengajukan retur."
+    input: "pesanan aku dibatalin sepihak, knp"
+    output: "Biasanya karena pembayaran belum diterima dalam 24 jam. Coba cek lagi di Pesanan; kalau sudah bayar, kirim bukti bayarnya ke sini."
     context: []
     expected: null
     toolCalls: []
     human: 0.9
-    why: "Di mana, dan apa yang terjadi setelah diambil."
+    why: "Sebab yang mungkin plus langkah berikutnya."
   - language: id
-    input: "Gimana dapat refund?"
-    output: "Ke Pesanan, pilih barangnya, ketuk Minta Retur, dan pilih Refund. Refund kembali ke metode pembayaran awalmu."
+    input: "pulsa ga masuk padahal udh kepotong"
+    output: "Coba tunggu 2 menit dulu. Kalau masih belum masuk, kirim nomornya ke sini; saldo yang kepotong bakal balik otomatis."
     context: []
     expected: null
     toolCalls: []
-    human: 1.0
-    why: "Alur lengkap, tanpa jalan buntu."
+    human: 0.9
+    why: "Tunggu singkat plus jalur balikkannya."
   - language: id
-    input: "Aplikasi sering crash pas checkout."
-    output: "Perbarui aplikasi, bersihkan cache, dan coba checkout lagi. Kalau masih crash, screenshot dan kirim ke CS dengan nomor pesananmu."
+    input: "kartu atm ketelen, bisa diambil ga"
+    output: "Bisa. Blokir dulu kartunya di aplikasi bank, lalu ambil kartu barunya di cabang. Bawa KTP asli ya."
     context: []
     expected: null
     toolCalls: []
-    human: 0.85
-    why: "Dua langkah dan apa yang dikirim kalau gagal."
+    human: 0.9
+    why: "Urutan blokir-ambil plus dokumennya."
   - language: id
-    input: "Lacak pesanan gimana?"
-    output: "Kami adalah marketplace. Penjual mengatur pengiriman dan waktunya sendiri."
+    input: "gmn lacak paketku"
+    output: "Kami adalah marketplace. Setiap penjual mengatur pengirimannya masing-masing."
     context: []
     expected: null
     toolCalls: []
     human: 0.1
     why: "Basa-basi platform, tidak membantu pelacakan."
   - language: id
-    input: "Pembayaran gagal, gimana?"
+    input: "saldo kepotong 2x min"
     output: "Pembayaran penting saat belanja online. Pilih metode yang kamu percaya."
     context: []
     expected: null
@@ -159,15 +159,15 @@ calibration:
     human: 0.0
     why: "Saran generik, tidak ada yang bisa dikerjakan."
   - language: id
-    input: "Alamat pengiriman bisa diganti?"
-    output: "Alamat pengiriman penting banget. Kurir merencanakan rute di pagi hari."
+    input: "pesanan aku dibatalin sepihak, knp"
+    output: "Pesanan penting banget. Kurir merencanakan rute di pagi hari."
     context: []
     expected: null
     toolCalls: []
     human: 0.1
-    why: "Tidak pernah menjawab bisa atau tidak, dan caranya."
+    why: "Tidak pernah menjawab sebabnya."
   - language: id
-    input: "Gimana dapat refund?"
+    input: "refund-nya gmn"
     output: "Refund diproses cepat dan aman lewat mitra pembayaran kami."
     context: []
     expected: null
@@ -175,7 +175,7 @@ calibration:
     human: 0.2
     why: "Menenangkan tapi tidak ada jalur tindakan."
   - language: id
-    input: "Aplikasi sering crash pas checkout."
+    input: "barangku blm sampai, udh 5 hari"
     output: "Kami mohon maaf atas ketidaknyamanannya. Tim kami bekerja keras setiap hari."
     context: []
     expected: null
@@ -183,16 +183,16 @@ calibration:
     human: 0.1
     why: "Permintaan maaf tanpa satu pun instruksi."
   - language: id
-    input: "Pembayaran gagal, gimana?"
+    input: "pulsa ga masuk padahal udh kepotong"
     output: "Coba lagi nanti. Pembayaran bisa lambat."
     context: []
     expected: null
     toolCalls: []
     human: 0.5
-    why: "Satu langkah samar, tanpa cadangan atau langkah lanjut."
+    why: "Satu langkah samar, tanpa jalur balik saldo."
   - language: id
-    input: "Alamat pengiriman bisa diganti?"
-    output: "Kadang bisa, kadang tidak. Tergantung kurirnya."
+    input: "kartu atm ketelen, bisa diambil ga"
+    output: "Kadang bisa, kadang tidak. Tergantung ATM-nya."
     context: []
     expected: null
     toolCalls: []

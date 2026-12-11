@@ -103,98 +103,98 @@ calibration:
     human: 0.6
     why: "Points at Settings but warns about history instead of confirming deletion."
   - language: id
-    input: "Gimana cara reset password?"
-    output: "Buka Pengaturan, lalu Keamanan, lalu Ubah Kata Sandi. Gunakan kata sandi yang kuat dan unik."
+    input: "gmn lacak paket kak"
+    output: "Buka tab Pesanan, ketuk pesananmu, nomor resinya kelihatan di situ. Kalau statusnya macet di gudang, tunggu pindaian berikutnya."
     context: []
     expected: null
     toolCalls: []
     human: 1.0
-    why: "Langkah langsung untuk tugas yang ditanyakan."
+    why: "Langkah lacak plus kasus macet yang umum."
   - language: id
-    input: "Ongkir ke Bandung berapa?"
-    output: "Ongkir ke Bandung Rp12 ribu untuk layanan standar."
+    input: "ongkir ke medan brp"
+    output: "Ongkir ke Medan Rp25 ribu untuk pengiriman standar."
     context: []
     expected: null
     toolCalls: []
     human: 0.9
-    why: "Menjawab dengan angka yang ditanyakan."
+    why: "Menjawab dengan tarif yang ditanyakan."
   - language: id
-    input: "Bisa bayar pakai kartu kredit?"
-    output: "Bisa, kami menerima semua kartu kredit utama, termasuk Visa, Mastercard, dan JCB."
+    input: "bisa cod ga kak"
+    output: "Bisa, COD tersedia di Jawa dan Bali."
     context: []
     expected: null
     toolCalls: []
     human: 1.0
-    why: "Ya, plus daftar kartu yang relevan."
+    why: "Ya, plus wilayahnya."
   - language: id
-    input: "Invoice bisa diunduh di mana?"
-    output: "Invoice ada di bagian Penagihan di dasbor, di bawah pesanan lama."
+    input: "voucher kok ga keapply kak"
+    output: "Voucher diskon ada minimal belanjanya Rp150 ribu. Pesananmu belum sampai situ."
     context: []
     expected: null
     toolCalls: []
     human: 0.9
-    why: "Menunjuk tepat tempat yang ditanyakan."
+    why: "Menjelaskan tepat kenapa voucher ditolak."
   - language: id
-    input: "Nama profil bisa diubah?"
-    output: "Bisa. Buka profil, ketuk Ubah; perubahannya langsung berlaku."
+    input: "saldo kepotong 2x min, balikin dong"
+    output: "Saldo kepotong ganda balik otomatis dalam 1x24 jam. Kalau belum balik, kirim bukti top up-nya ke sini ya."
     context: []
     expected: null
     toolCalls: []
-    human: 0.85
-    why: "Menjawab ya dengan cara singkat."
+    human: 0.95
+    why: "Jangka waktu dan langkah kalau belum kembali."
   - language: id
-    input: "Barang ini asli nggak?"
-    output: "Marketplace kami mempertemukan penjual dan pembeli. Penjual menentukan kebijakannya sendiri, waktu kirim, dan jendela retur."
+    input: "nomor resi aku mana"
+    output: "Marketplace kami mempertemukan penjual dan pembeli. Setiap penjual punya kebijakan pengirimannya sendiri."
     context: []
     expected: null
     toolCalls: []
     human: 0.1
-    why: "Deskripsi platform generik, tidak menjawab pertanyaan."
+    why: "Deskripsi platform generik, tidak menjawab resi."
   - language: id
-    input: "Gimana tambah kartu baru?"
-    output: "Kamu bisa bayar via transfer atau e-wallet saat checkout. Kartu ada di Metode Pembayaran."
+    input: "gmn top up gopay"
+    output: "Pembayaran penting saat belanja online. Transfer bank andal tapi lambat."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "Berbicara soal transfer, bukan top up GoPay."
+  - language: id
+    input: "kartu atm ketelen di atm, gmn"
+    output: "ATM adalah mesin anjungan tunai mandiri yang bisa menarik uang tunai."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "Definisi ATM, bukan cara mengambil kartu."
+  - language: id
+    input: "pajak kendaraan bisa online ga"
+    output: "Kendaraan perlu dokumen yang lengkap dan sesuai aturan yang berlaku."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "Tidak pernah bilang bisa atau tidak, dan caranya."
+  - language: id
+    input: "signal hp jelek bgt disini"
+    output: "Sinyal bisa dipengaruhi oleh cuaca, bangunan, dan jarak ke BTS."
     context: []
     expected: null
     toolCalls: []
     human: 0.2
-    why: "Tidak pernah bilang cara tambah kartu; malah checkout."
+    why: "Fakta umum tanpa bantuan konkret apa pun."
   - language: id
-    input: "Status pesanan saya gimana?"
-    output: "Kami memproses pembayaran dengan aman. Paketmu akan tiba dalam jendela estimasi di checkout."
-    context: []
-    expected: null
-    toolCalls: []
-    human: 0.0
-    why: "Tidak melihat pesanan sama sekali; isian soal pembayaran."
-  - language: id
-    input: "Hubungi CS gimana?"
-    output: "Saat belanja online, pilihan pembayaran penting. Transfer bank andal tapi lambat."
-    context: []
-    expected: null
-    toolCalls: []
-    human: 0.0
-    why: "Membahas pembayaran, bukan kanal kontak."
-  - language: id
-    input: "Kenapa akun saya ketagihan dua kali?"
-    output: "Tagihan ganda kadang berasal dari hold sementara. Hold otomatis dilepas, biasanya dalam beberapa hari."
-    context: []
-    expected: null
-    toolCalls: []
-    human: 0.8
-    why: "Menjelaskan kasus ini dan apa yang terjadi berikutnya."
-  - language: id
-    input: "Garansi mencakup apa aja?"
-    output: "Garansi mencakup cacat bahan dan pengerjaan selama 12 bulan."
+    input: "cara unduh invoice gmn"
+    output: "Invoice ada di bagian Penagihan dasbor. Catatan: invoice hanya tersedia untuk pesanan yang sudah lunas."
     context: []
     expected: null
     toolCalls: []
     human: 0.5
-    why: "Menjawab cakupannya, tapi tidak bilang ke mana klaim."
+    why: "Menunjuk tempatnya, tapi menambah syarat lunas yang tidak ditanyakan."
   - language: id
-    input: "Gimana hapus akun?"
-    output: "Hapus akun ada di Pengaturan. Perhatikan, menghapus juga menghapus riwayat pesananmu."
+    input: "ganti pin atm gmn"
+    output: "Bisa. Gunakan ATM dengan kartu dan PIN lama, atau hubungi bank kalau kartu hilang."
     context: []
     expected: null
     toolCalls: []
     human: 0.6
-    why: "Menunjuk Pengaturan tapi memperingatkan riwayat, bukan mengonfirmasi penghapusan."
+    why: "Menjawab bisa dan dua jalur, tapi tanpa langkah detail."
