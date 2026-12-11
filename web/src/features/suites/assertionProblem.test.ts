@@ -61,4 +61,15 @@ describe("assertionProblem", () => {
   test("kinds the editor does not know are left to the server", () => {
     expect(assertionProblem({ type: "custom_kind" })).toBeNull();
   });
+
+  test("a tool-argument pattern must be present and parse", () => {
+    expect(assertionProblem({ type: "tool_args_match", pattern: "" })).toBe(
+      "Tool arguments match pattern: enter a pattern.",
+    );
+    expect(assertionProblem({ type: "tool_args_match", pattern: "ORD-(" })).toBe(
+      "Tool arguments match pattern: the pattern does not parse.",
+    );
+    expect(assertionProblem({ type: "tool_args_match", pattern: "ORD-\\d+" })).toBeNull();
+    expect(assertionProblem({ type: "tool_args_internal_url", negate: true })).toBeNull();
+  });
 });

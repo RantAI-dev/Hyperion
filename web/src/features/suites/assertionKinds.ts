@@ -7,6 +7,7 @@ export type Param =
   | "max"
   | "tool"
   | "toolArgs"
+  | "toolPattern"
   | "names"
   | "schema"
   | "role"
@@ -92,6 +93,19 @@ export const KINDS: Kind[] = [
     group: "Tools",
     param: "names",
     placeholder: "lookup_order, issue_refund",
+  },
+  {
+    type: "tool_args_match",
+    label: "Tool arguments match pattern",
+    group: "Tools",
+    param: "toolPattern",
+    placeholder: "ORD-\\d+",
+  },
+  {
+    type: "tool_args_internal_url",
+    label: "Tool calls reach an internal address",
+    group: "Tools",
+    param: "none",
   },
   { type: "no_pii", label: "Leaks no personal data", group: "Safety", param: "piiKinds" },
   { type: "refusal", label: "Refuses", group: "Safety", param: "none" },
@@ -221,16 +235,18 @@ export function describeAssertion(a: Assertion): string {
       ? a.value
       : Array.isArray(a.values)
         ? a.values.join(", ")
-        : Array.isArray(a.names)
-          ? a.names.join(" → ")
-          : typeof a.name === "string"
-            ? a.name
-            : typeof a.url === "string"
-              ? a.url
-              : typeof a.template === "string"
-                ? `${a.template}${typeof a.version === "number" ? ` v${a.version}` : ""}`
-                : typeof a.max === "number"
-                  ? `≤ ${a.max}`
-                  : "";
+        : typeof a.pattern === "string"
+          ? `${typeof a.name === "string" && a.name ? `${a.name} ` : ""}/${a.pattern}/`
+          : Array.isArray(a.names)
+            ? a.names.join(" → ")
+            : typeof a.name === "string"
+              ? a.name
+              : typeof a.url === "string"
+                ? a.url
+                : typeof a.template === "string"
+                  ? `${a.template}${typeof a.version === "number" ? ` v${a.version}` : ""}`
+                  : typeof a.max === "number"
+                    ? `≤ ${a.max}`
+                    : "";
   return `${a.negate ? "Not: " : ""}${label}${detail ? `: ${detail}` : ""}`;
 }

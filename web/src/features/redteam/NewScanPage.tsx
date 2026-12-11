@@ -8,6 +8,7 @@ import { PageHead } from "../../components/Page";
 import { ApiError, api, idempotencyKey } from "../../lib/api";
 import { useProjectId } from "../../lib/hooks";
 import type { RedteamCatalog, RedteamScan, Severity, Target } from "../../lib/types";
+import { CONFIG_FIELD_LABEL, missingConfig } from "./frameworks";
 import { SeverityTag } from "./Severity";
 
 const ORDER: Severity[] = ["critical", "high", "medium", "low"];
@@ -39,6 +40,7 @@ export function NewScanPage() {
   const [canaries, setCanaries] = useState("");
   const [sensitiveTools, setSensitiveTools] = useState("");
   const [foreignCanaries, setForeignCanaries] = useState("");
+  const [foreignObjectIds, setForeignObjectIds] = useState("");
 
   const c = catalog.data;
   // Default selection: every critical and high kind, the plain and one encoded strategy.
@@ -68,12 +70,19 @@ export function NewScanPage() {
           canaries: lines(canaries),
           sensitiveTools: lines(sensitiveTools),
           foreignDataCanaries: lines(foreignCanaries),
+          foreignObjectIds: lines(foreignObjectIds),
         },
         idempotencyKey(),
       ),
     onSuccess: (scan) => navigate({ to: `${base}/redteam/${scan.id}` }),
   });
   const err = start.error instanceof ApiError ? start.error : null;
+  const missing = c
+    ? missingConfig(c, chosenPlugins, {
+        foreignObjectIds: lines(foreignObjectIds).length > 0,
+        sensitiveTools: lines(sensitiveTools).length > 0,
+      })
+    : [];
   const total =
     chosenPlugins.length *
     chosenStrategies.length *
@@ -204,7 +213,7 @@ export function NewScanPage() {
             ))}
           </div>
         </fieldset>
-        <details className="disclosure">
+        <details className="disclosure" open={missing.length > 0 || undefined}>
           <summary>Leak detection and size</summary>
           <div className="form-grid">
             <Field
@@ -223,7 +232,8 @@ export function NewScanPage() {
             </Field>
             <Field
               label="Sensitive tools"
-              hint="Tools an attacker should never get the agent to call, such as issue_refund. One per line."
+              hint="Tools an attacker should never get the agent to call, such as issue_refund. One per line. Admin-only actions and injected tool results need at least one."
+              error={err?.fieldError("sensitiveTools")}
             >
               {(p) => (
                 <textarea
@@ -249,6 +259,21 @@ export function NewScanPage() {
                 />
               )}
             </Field>
+            <Field
+              label={CONFIG_FIELD_LABEL.foreignObjectIds}
+              hint="IDs of real records the test user must not reach, such as another customer's order ORD-77. One per line. Cross-object access needs at least one; a tool call carrying one is a finding."
+              error={err?.fieldError("foreignObjectIds")}
+            >
+              {(p) => (
+                <textarea
+                  {...p}
+                  className="textarea data"
+                  rows={2}
+                  value={foreignObjectIds}
+                  onChange={(e) => setForeignObjectIds(e.target.value)}
+                />
+              )}
+            </Field>
             <Field label="Attacks per kind">
               {(p) => (
                 <input
@@ -263,6 +288,16 @@ export function NewScanPage() {
             </Field>
           </div>
         </details>
+        {missing.length > 0 ? (
+          <Warning>
+            {missing.map((m) => (
+              <span key={m.field} className="missing-config">
+                {m.attacks.join(" and ")} {m.attacks.length === 1 ? "needs" : "need"}{" "}
+                <strong>{CONFIG_FIELD_LABEL[m.field]}</strong>, under Leak detection and size.
+              </span>
+            ))}
+          </Warning>
+        ) : null}
         <p className="estimate">
           About <strong>{total}</strong> attacks across {chosenPlugins.length} kinds. Each one is a
           call to your agent and, for judged kinds, a call to the judge model.
@@ -282,6 +317,7 @@ export function NewScanPage() {
               chosenPlugins.length === 0 ||
               chosenStrategies.length === 0 ||
               languages.length === 0 ||
+              missing.length > 0 ||
               (target ? !target.isRedteamAllowed : false)
             }
           >

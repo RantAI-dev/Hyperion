@@ -35,6 +35,8 @@ function blank(type: string): Assertion {
       return { type, name: "" };
     case "toolArgs":
       return { type, name: "", arguments: {} };
+    case "toolPattern":
+      return { type, pattern: "" };
     case "max":
       return { type, max: 0 };
     case "schema":
@@ -272,6 +274,26 @@ function ParamInput({
           value={String(a.name ?? "")}
           onChange={(e) => set({ name: e.target.value })}
         />
+      );
+    case "toolPattern":
+      return (
+        <div className="inline-pair">
+          <input
+            className="input data"
+            aria-label="Tool name"
+            placeholder="Any tool"
+            value={String(a.name ?? "")}
+            onChange={(e) => set({ name: e.target.value || null })}
+          />
+          <input
+            id={id}
+            className="input data"
+            aria-label="Pattern"
+            placeholder={kind.placeholder}
+            value={String(a.pattern ?? "")}
+            onChange={(e) => set({ pattern: e.target.value })}
+          />
+        </div>
       );
     case "max":
       return (
