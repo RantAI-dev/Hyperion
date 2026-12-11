@@ -90,26 +90,10 @@ impl ScriptScorer {
                 Ok::<_, ()>(buffer)
             };
             let read_stderr = async {
-                let mut buffer = Vec::new();
-                if let Some(mut reader) = stderr {
-                    // Only the first 64 KiB is kept; the rest is drained so the child never blocks
-                    // on a full pipe (and a chatty script does not die of BrokenPipe before its
-                    // answer is read).
-                    let mut chunk = [0u8; 8 * 1024];
-                    loop {
-                        match reader.read(&mut chunk).await {
-                            Ok(0) | Err(_) => break,
-                            Ok(read) => {
-                                let remaining = 64 * 1024usize.saturating_sub(buffer.len());
-                                if remaining > 0 {
-                                    buffer.extend_from_slice(
-                                        chunk.get(..read.min(remaining)).unwrap_or_default(),
-                                    );
-                                }
-                            }
-                        }
-                    }
-                }
+                let buffer = match stderr {
+                    Some(reader) => drain_keeping(reader, STDERR_KEEP_BYTES).await,
+                    None => Vec::new(),
+                };
                 Ok::<_, ()>(buffer)
             };
             let (stdout_buffer, stderr_buffer) =
@@ -152,6 +136,26 @@ impl ScriptScorer {
         }
         parse_scorer_answer(&stdout_buffer)
     }
+}
+
+/// How much of a scorer's stderr is kept for the log and the failure reason.
+const STDERR_KEEP_BYTES: usize = 64 * 1024;
+
+/// Reads `reader` to its end and keeps the first `keep` bytes. The rest is read and dropped, so a
+/// chatty scorer never blocks on a full pipe or dies of a broken one before its answer is read.
+async fn drain_keeping(mut reader: impl tokio::io::AsyncRead + Unpin, keep: usize) -> Vec<u8> {
+    let mut kept = Vec::new();
+    let mut chunk = [0u8; 8 * 1024];
+    loop {
+        match reader.read(&mut chunk).await {
+            Ok(0) | Err(_) => break,
+            Ok(read) => {
+                let room = keep.saturating_sub(kept.len());
+                kept.extend_from_slice(chunk.get(..read.min(room)).unwrap_or_default());
+            }
+        }
+    }
+    kept
 }
 
 /// Kills the scorer's whole process group, then waits, so a timed-out scorer's children do not
@@ -323,6 +327,16 @@ mod tests {
         assert!(error.contains("over 64 KiB"), "{error}");
         assert!(!error.contains("BrokenPipe"), "{error}");
         assert!(!error.contains("Traceback"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn the_drain_keeps_exactly_the_first_bytes_and_reads_the_rest() {
+        let text: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
+        let kept = drain_keeping(text.as_slice(), STDERR_KEEP_BYTES).await;
+        assert_eq!(kept.len(), STDERR_KEEP_BYTES);
+        assert_eq!(kept.as_slice(), &text[..STDERR_KEEP_BYTES]);
+        let short = drain_keeping(&b"short"[..], STDERR_KEEP_BYTES).await;
+        assert_eq!(short, b"short");
     }
 
     #[tokio::test]
