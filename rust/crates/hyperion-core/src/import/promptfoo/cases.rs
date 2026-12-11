@@ -155,7 +155,8 @@ fn convert_test(
     Some(CaseSpec {
         key,
         description,
-        input: CaseInput::Text(input_text),
+        input: Some(CaseInput::Text(input_text)),
+        simulate: None,
         vars,
         expected,
         context: Vec::new(),

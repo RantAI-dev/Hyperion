@@ -239,6 +239,7 @@ fn check_assertion(check: &mut Validation, field: &str, value: &Value, allow_pri
             {
                 check.push(&format!("{field}/threshold"), "Use between 0 and 1.");
             }
+            common::check_single_turn_assertion(check, field, &assertion);
             common::check_assertions_for_server(
                 check,
                 field,

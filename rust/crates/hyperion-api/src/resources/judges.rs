@@ -16,7 +16,7 @@ use uuid::Uuid;
 use crate::access::{Need, ProjectAccess};
 use crate::error::{ApiResult, AppError};
 use crate::extract::{JsonBody, List, PaginationQuery, PathParams, QueryParams};
-use crate::resources::common::Validation;
+use crate::resources::common::{self, Validation};
 use crate::state::AppState;
 use crate::views::library::{CalibrationItemView, JudgeView};
 
@@ -288,6 +288,15 @@ async fn create_calibration(
             "An assertion is a JSON object.",
         ));
     }
+    {
+        let mut check = Validation::new();
+        if let Ok(assertion) =
+            serde_json::from_value::<hyperion_core::Assertion>(request.assertion.clone())
+        {
+            common::check_single_turn_assertion(&mut check, "/assertion", &assertion);
+        }
+        check.finish()?;
+    }
 
     let mut tx = state.db().tenant(access.org_id).await?;
     let judge = resolve(&mut tx, &access, path.judge_id).await?;
@@ -335,6 +344,9 @@ async fn patch_calibration(
     check.name("/input", &input, 20_000);
     check.name("/output", &output, 20_000);
     check_fraction(&mut check, "/humanValue", human_value);
+    if let Ok(parsed) = serde_json::from_value::<hyperion_core::Assertion>(assertion.clone()) {
+        common::check_single_turn_assertion(&mut check, "/assertion", &parsed);
+    }
     check.finish()?;
     if !assertion.is_object() {
         return Err(AppError::field(

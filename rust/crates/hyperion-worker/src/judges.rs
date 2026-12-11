@@ -4,7 +4,7 @@ use std::sync::Arc;
 use hyperion_core::JudgeConfig;
 use hyperion_db::models::library::Judge;
 use hyperion_providers::{
-    ChatModel, ChatModelConfig, EgressPolicy, LlmJudge, PriceTable, build_client,
+    ChatModel, ChatModelConfig, EgressPolicy, LlmJudge, LlmSimulator, PriceTable, build_client,
 };
 
 use crate::error::JobError;
@@ -36,13 +36,39 @@ pub fn build_with_client(
     policy: EgressPolicy,
     prices: Arc<PriceTable>,
 ) -> Result<Arc<dyn hyperion_providers::Judge>, JobError> {
+    let model = model_of(row, secrets, client, policy, prices)?;
+    Ok(Arc::new(LlmJudge::new(model)))
+}
+
+/// The judge and the simulated user, both the project's default judge model.
+pub fn build_pair_with_client(
+    row: &Judge,
+    secrets: &Resolver,
+    client: reqwest::Client,
+    policy: EgressPolicy,
+    prices: Arc<PriceTable>,
+) -> Result<hyperion_eval::JudgeAndSimulator, JobError> {
+    let model = model_of(row, secrets, client, policy, prices)?;
+    let simulator: Arc<dyn hyperion_providers::Simulator> =
+        Arc::new(LlmSimulator::new(model.clone()));
+    let judge: Arc<dyn hyperion_providers::Judge> = Arc::new(LlmJudge::new(model));
+    Ok((Some(judge), Some(simulator)))
+}
+
+fn model_of(
+    row: &Judge,
+    secrets: &Resolver,
+    client: reqwest::Client,
+    policy: EgressPolicy,
+    prices: Arc<PriceTable>,
+) -> Result<ChatModel, JobError> {
     let config = JudgeConfig::from_stored(&row.config);
     let base_url = config.base_url;
     let api_key = config
         .api_key_secret
         .map(|name| format!("{{{{ secrets.{name} }}}}"));
     let temperature = config.temperature.unwrap_or(0.0);
-    let model = ChatModel::new(
+    ChatModel::new(
         ChatModelConfig {
             provider: row.provider.clone(),
             model: row.model.clone(),
@@ -56,6 +82,5 @@ pub fn build_with_client(
         policy,
         prices,
     )
-    .map_err(JobError::from)?;
-    Ok(Arc::new(LlmJudge::new(model)))
+    .map_err(JobError::from)
 }

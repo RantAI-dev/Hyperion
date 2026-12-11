@@ -49,6 +49,8 @@ pub struct ChatModelConfig {
     pub max_tokens: u32,
 }
 
+/// Cloned for a judge and a simulator built from the same configuration: one model, two roles.
+#[derive(Clone)]
 pub struct ChatModel {
     config: ChatModelConfig,
     inner: Arc<dyn Target>,

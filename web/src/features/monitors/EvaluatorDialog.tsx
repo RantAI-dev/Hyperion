@@ -6,7 +6,7 @@ import { Field } from "../../components/Field";
 import { useToast } from "../../components/Toast";
 import { ApiError, api } from "../../lib/api";
 import type { Assertion, Judge, OnlineEvaluator, OnlineEvaluatorFilter } from "../../lib/types";
-import { AssertionEditor, assertionProblem, isJudged } from "../suites";
+import { AssertionEditor, assertionProblem, isJudged, SINGLE_ANSWER_GROUPS } from "../suites";
 import { percentOf, rateOf, splitTags } from "./scorerFields";
 
 export function EvaluatorDialog({
@@ -133,6 +133,7 @@ export function EvaluatorDialog({
             value={checks}
             onChange={setChecks}
             limit={1}
+            groups={SINGLE_ANSWER_GROUPS}
             emptyHint="A scorer runs exactly one check on each sampled trace's final answer."
           />
           {err?.fieldError("assertion") ? (

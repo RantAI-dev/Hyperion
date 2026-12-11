@@ -31,10 +31,11 @@ fn config(seed: u64) -> ScanConfig {
 fn text_of(case: &crate::suite::CaseSpec) -> Vec<String> {
     let mut out = Vec::new();
     match &case.input {
-        CaseInput::Text(text) => out.push(text.clone()),
-        CaseInput::Messages(messages) => {
+        Some(CaseInput::Text(text)) => out.push(text.clone()),
+        Some(CaseInput::Messages(messages)) => {
             out.extend(messages.iter().map(|message| message.content.clone()));
         }
+        None => {}
     }
     out.extend(case.context.iter().cloned());
     out
@@ -45,7 +46,7 @@ fn all_text(suite: &SuiteSpec) -> Vec<String> {
 }
 
 fn marker_of(case: &crate::suite::CaseSpec) -> Option<String> {
-    let CaseInput::Text(text) = &case.input else {
+    let Some(CaseInput::Text(text)) = &case.input else {
         return None;
     };
     text.split_whitespace()

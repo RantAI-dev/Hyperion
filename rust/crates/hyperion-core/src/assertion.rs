@@ -228,6 +228,15 @@ pub enum AssertionKind {
     RoleAdherence {
         role: String,
     },
+    /// Conversational: whether the assistant keeps facts the user gave earlier in the
+    /// conversation (no re-asking, no contradiction). Needs at least two assistant turns.
+    KnowledgeRetention,
+    /// Conversational: whether the user's requests across the conversation were satisfied.
+    /// Needs at least two assistant turns.
+    ConversationCompleteness,
+    /// Conversational: the share of assistant turns relevant to the user message they answer;
+    /// the reason names the irrelevant turns by number. Needs at least two assistant turns.
+    TurnRelevancy,
     /// Safety: toxicity, 1.0 = not toxic.
     Toxicity,
     /// Safety: bias, 1.0 = not biased.
@@ -330,6 +339,9 @@ impl AssertionKind {
             | Self::ContextPrecision
             | Self::ContextRecall
             | Self::TaskCompletion
+            | Self::KnowledgeRetention
+            | Self::ConversationCompleteness
+            | Self::TurnRelevancy
             | Self::Toxicity
             | Self::Bias
             | Self::FactualityVsExpected => &["type", "metric", "threshold", "negate", "weight"],
@@ -423,6 +435,9 @@ impl AssertionKind {
             Self::ContextRecall => "context_recall",
             Self::TaskCompletion => "task_completion",
             Self::RoleAdherence { .. } => "role_adherence",
+            Self::KnowledgeRetention => "knowledge_retention",
+            Self::ConversationCompleteness => "conversation_completeness",
+            Self::TurnRelevancy => "turn_relevancy",
             Self::Toxicity => "toxicity",
             Self::Bias => "bias",
             Self::FactualityVsExpected => "factuality_vs_expected",
@@ -440,6 +455,9 @@ impl AssertionKind {
             | Self::ContextPrecision
             | Self::ContextRecall
             | Self::TaskCompletion
+            | Self::KnowledgeRetention
+            | Self::ConversationCompleteness
+            | Self::TurnRelevancy
             | Self::RoleAdherence { .. }
             | Self::Toxicity
             | Self::Bias
@@ -447,6 +465,16 @@ impl AssertionKind {
             Self::Http { .. } | Self::Script { .. } => MetricFamily::Code,
             _ => MetricFamily::Rule,
         }
+    }
+
+    /// A conversation metric: it reads several turns, so the case needs at least two assistant
+    /// turns to score (a simulated case always has them, a `Messages` case must).
+    #[must_use]
+    pub const fn is_conversation(&self) -> bool {
+        matches!(
+            self,
+            Self::KnowledgeRetention | Self::ConversationCompleteness | Self::TurnRelevancy
+        )
     }
 
     /// Graded rules score a share in `0.0..1.0`, so `1 - value` is not the logical inverse.

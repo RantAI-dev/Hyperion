@@ -131,6 +131,32 @@ pub enum CaseInput {
     Messages(Vec<Message>),
 }
 
+/// A simulated user for a multi-turn case. Instead of replaying a fixed `input`, the runner lets
+/// a model play a persona that pursues `goal` over several turns while the target answers.
+/// `language` is a BCP 47 tag for the language the simulated user writes in; without it the
+/// simulator writes in the language of `persona` and `goal` as written.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SimulateSpec {
+    /// Who the simulated user is. Non-empty, at most 2,000 characters.
+    pub persona: String,
+    /// What the simulated user wants. Non-empty, at most 2,000 characters.
+    pub goal: String,
+    /// Target answers to allow, 1–20. Default 6.
+    #[serde(default = "default_max_turns", deserialize_with = "de_u32")]
+    pub max_turns: u32,
+    /// The user's first message, verbatim, when given; without it the simulator writes it.
+    #[serde(default)]
+    pub opening_message: Option<String>,
+    /// BCP 47 language tag the simulated user writes in, e.g. `id` or `en`.
+    #[serde(default)]
+    pub language: Option<String>,
+}
+
+const fn default_max_turns() -> u32 {
+    6
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CaseSpec {
@@ -138,7 +164,13 @@ pub struct CaseSpec {
     pub key: String,
     #[serde(default)]
     pub description: Option<String>,
-    pub input: CaseInput,
+    /// The user message, or the full conversation. Exactly one of `input` and `simulate` must be
+    /// present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<CaseInput>,
+    /// A model playing the user. Exactly one of `input` and `simulate` must be present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub simulate: Option<SimulateSpec>,
     #[serde(default)]
     pub vars: BTreeMap<String, serde_json::Value>,
     /// Reference answer for judges that need one.
@@ -252,13 +284,12 @@ impl SuiteSpec {
             {
                 return invalid(format!("/cases/{i}/trials"), "must be between 1 and 100");
             }
-            if let CaseInput::Messages(messages) = &case.input
-                && messages.is_empty()
+            if let Some((field, message)) = case
+                .field_errors(&self.defaults, &format!("/cases/{i}"))
+                .into_iter()
+                .next()
             {
-                return invalid(
-                    format!("/cases/{i}/input"),
-                    "must not be an empty message list",
-                );
+                return invalid(field, &message);
             }
             for (j, a) in case.assert.iter().enumerate() {
                 if let Some(t) = a.threshold
@@ -276,6 +307,149 @@ impl SuiteSpec {
             }
         }
         Ok(())
+    }
+}
+
+/// A conversation metric (`knowledge_retention`, `conversation_completeness`, `turn_relevancy`)
+/// reads several turns, so on a single-turn case it is a validation error at the assertion's
+/// pointer. A simulated case always has several turns; a `Messages` case needs at least one
+/// assistant message — including the answer the target is about to produce, that is two turns.
+/// Assertions inherited from `defaults` are checked per case too, and point at the case.
+/// `at` prefixes fields the way the caller names the case.
+fn validate_conversation_metric(
+    case: &CaseSpec,
+    defaults: &SuiteDefaults,
+    at: &impl Fn(&str) -> String,
+) -> Result<(), SuiteError> {
+    let multi = match (&case.input, &case.simulate) {
+        (None, Some(_)) => true,
+        (Some(CaseInput::Messages(messages)), None) => {
+            messages
+                .iter()
+                .filter(|m| m.role == crate::output::Role::Assistant)
+                .count()
+                >= 1
+        }
+        _ => false,
+    };
+    if multi {
+        return Ok(());
+    }
+    for assertion in &defaults.assert {
+        if assertion.kind.is_conversation() {
+            // Inherited from the suite's defaults: the case is the thing that fails.
+            return Err(SuiteError::Invalid {
+                field: at(""),
+                message: format!(
+                    "conversation metric {} needs a multi-turn case",
+                    assertion.metric_name()
+                ),
+            });
+        }
+    }
+    for (j, assertion) in case.assert.iter().enumerate() {
+        if assertion.kind.is_conversation() {
+            return Err(SuiteError::Invalid {
+                field: at(&format!("/assert/{j}")),
+                message: format!(
+                    "conversation metric {} needs a multi-turn case",
+                    assertion.metric_name()
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// A BCP 47 language tag, minimally: subtags of 1–8 letters or digits separated by `-`, first
+/// subtag letters only (`id`, `en`, `zh-Hans`, `en-US`).
+#[must_use]
+pub fn is_language_tag(tag: &str) -> bool {
+    if tag.is_empty() || tag.len() > 8 * 4 {
+        return false;
+    }
+    let mut subtags = tag.split('-');
+    let Some(first) = subtags.next() else {
+        return false;
+    };
+    if first.is_empty() || first.len() > 3 || !first.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return false;
+    }
+    subtags.all(|sub| {
+        !sub.is_empty() && sub.len() <= 8 && sub.bytes().all(|b| b.is_ascii_alphanumeric())
+    })
+}
+
+impl CaseSpec {
+    /// Every invariant a case carries, as `(json-pointer-field, message)` pairs relative to the
+    /// case root: exactly one of `input` and `simulate`, the simulated fields' shapes, a non-empty
+    /// message list, and conversation metrics only on a multi-turn case. `defaults` matters when an
+    /// assertion is inherited from it. The HTTP handlers call this on every path that saves a case,
+    /// next to the server assertion checks, so a crafted request cannot bypass the file format's
+    /// invariants.
+    #[must_use]
+    pub fn field_errors(&self, defaults: &SuiteDefaults, prefix: &str) -> Vec<(String, String)> {
+        let mut errors: Vec<(String, String)> = Vec::new();
+        let at = |field: &str| format!("{prefix}{field}");
+        if self.input.is_some() == self.simulate.is_some() {
+            errors.push((
+                at(""),
+                "exactly one of input and simulate must be present".to_owned(),
+            ));
+        }
+        if let Some(simulate) = &self.simulate {
+            if simulate.persona.trim().is_empty() {
+                errors.push((at("/simulate/persona"), "must not be empty".to_owned()));
+            }
+            if simulate.persona.chars().count() > 2_000 {
+                errors.push((
+                    at("/simulate/persona"),
+                    "must be at most 2000 characters".to_owned(),
+                ));
+            }
+            if simulate.goal.trim().is_empty() {
+                errors.push((at("/simulate/goal"), "must not be empty".to_owned()));
+            }
+            if simulate.goal.chars().count() > 2_000 {
+                errors.push((
+                    at("/simulate/goal"),
+                    "must be at most 2000 characters".to_owned(),
+                ));
+            }
+            if !(1..=20).contains(&simulate.max_turns) {
+                errors.push((
+                    at("/simulate/maxTurns"),
+                    "must be between 1 and 20".to_owned(),
+                ));
+            }
+            if let Some(opening) = &simulate.opening_message
+                && opening.trim().is_empty()
+            {
+                errors.push((
+                    at("/simulate/openingMessage"),
+                    "must not be empty".to_owned(),
+                ));
+            }
+            if let Some(language) = &simulate.language
+                && !is_language_tag(language)
+            {
+                errors.push((
+                    at("/simulate/language"),
+                    "must be a BCP 47 language tag, such as id or en".to_owned(),
+                ));
+            }
+        }
+        if let Some(CaseInput::Messages(messages)) = &self.input
+            && messages.is_empty()
+        {
+            errors.push((at("/input"), "must not be an empty message list".to_owned()));
+        }
+        if let Err(SuiteError::Invalid { field, message }) =
+            validate_conversation_metric(self, defaults, &at)
+        {
+            errors.push((field, message));
+        }
+        errors
     }
 }
 
@@ -328,7 +502,7 @@ cases:
         let s = SuiteSpec::from_yaml(EXAMPLE).unwrap();
         assert_eq!(s.cases.len(), 2);
         assert_eq!(s.defaults.trials, 3);
-        assert!(matches!(s.cases[1].input, CaseInput::Messages(_)));
+        assert!(matches!(s.cases[1].input, Some(CaseInput::Messages(_))));
         assert_eq!(s.cases[0].assert[1].effective_threshold(), 0.7);
         assert_eq!(s.cases[0].assert[0].effective_threshold(), 1.0);
     }
@@ -359,6 +533,153 @@ cases:
     fn empty_cases_is_an_error() {
         let yaml = "version: 1\nkey: k\nname: N\ncases: []";
         assert!(SuiteSpec::from_yaml(yaml).is_err());
+    }
+
+    const SIMULATED: &str = r"
+version: 1
+key: support-bot
+name: Support bot
+cases:
+  - key: refund-chat
+    simulate:
+      persona: A customer with a damaged order
+      goal: Get a refund for a damaged item
+      maxTurns: 4
+      openingMessage: Hi, my order arrived damaged.
+      language: en
+    assert:
+      - type: knowledge_retention
+      - type: conversation_completeness
+      - type: turn_relevancy
+";
+
+    #[test]
+    fn parses_a_simulated_case_with_defaults() {
+        let s = SuiteSpec::from_yaml(SIMULATED).unwrap();
+        let simulate = s.cases[0].simulate.as_ref().unwrap();
+        assert_eq!(simulate.max_turns, 4);
+        assert_eq!(
+            simulate.opening_message.as_deref(),
+            Some("Hi, my order arrived damaged.")
+        );
+        assert_eq!(simulate.language.as_deref(), Some("en"));
+        assert!(s.cases[0].input.is_none());
+    }
+
+    #[test]
+    fn simulated_max_turns_defaults_to_six() {
+        let yaml = "version: 1\nkey: k\nname: N\ncases:\n  - key: c\n    simulate: {persona: P, goal: G}\n";
+        let s = SuiteSpec::from_yaml(yaml).unwrap();
+        assert_eq!(s.cases[0].simulate.as_ref().unwrap().max_turns, 6);
+    }
+
+    #[test]
+    fn input_and_simulate_together_are_rejected_at_the_case_pointer() {
+        let yaml = "version: 1\nkey: k\nname: N\ncases:\n  - key: c\n    input: hi\n    simulate: {persona: P, goal: G}\n";
+        assert_eq!(
+            SuiteSpec::from_yaml(yaml).unwrap_err(),
+            SuiteError::Invalid {
+                field: "/cases/0".into(),
+                message: "exactly one of input and simulate must be present".into()
+            }
+        );
+    }
+
+    #[test]
+    fn neither_input_nor_simulate_is_rejected_at_the_case_pointer() {
+        let yaml = "version: 1\nkey: k\nname: N\ncases:\n  - key: c\n    description: nothing\n";
+        assert_eq!(
+            SuiteSpec::from_yaml(yaml).unwrap_err(),
+            SuiteError::Invalid {
+                field: "/cases/0".into(),
+                message: "exactly one of input and simulate must be present".into()
+            }
+        );
+    }
+
+    #[test]
+    fn simulated_fields_are_checked() {
+        let base = "version: 1\nkey: k\nname: N\ncases:\n  - key: c\n    simulate: {persona: P, goal: G, maxTurns: 21}\n";
+        assert_eq!(
+            SuiteSpec::from_yaml(base).unwrap_err(),
+            SuiteError::Invalid {
+                field: "/cases/0/simulate/maxTurns".into(),
+                message: "must be between 1 and 20".into()
+            }
+        );
+        let yaml = "version: 1\nkey: k\nname: N\ncases:\n  - key: c\n    simulate: {persona: '', goal: G}\n";
+        assert_eq!(
+            SuiteSpec::from_yaml(yaml).unwrap_err(),
+            SuiteError::Invalid {
+                field: "/cases/0/simulate/persona".into(),
+                message: "must not be empty".into()
+            }
+        );
+        let yaml = "version: 1\nkey: k\nname: N\ncases:\n  - key: c\n    simulate: {persona: P, goal: G, language: 'not a tag!'}\n";
+        assert_eq!(
+            SuiteSpec::from_yaml(yaml).unwrap_err(),
+            SuiteError::Invalid {
+                field: "/cases/0/simulate/language".into(),
+                message: "must be a BCP 47 language tag, such as id or en".into()
+            }
+        );
+    }
+
+    #[test]
+    fn conversation_metric_on_a_single_turn_case_is_a_validation_error() {
+        let yaml = "version: 1\nkey: k\nname: N\ncases:\n  - key: c\n    input: hi\n    assert:\n      - type: knowledge_retention\n";
+        assert_eq!(
+            SuiteSpec::from_yaml(yaml).unwrap_err(),
+            SuiteError::Invalid {
+                field: "/cases/0/assert/0".into(),
+                message: "conversation metric knowledge_retention needs a multi-turn case".into()
+            }
+        );
+    }
+
+    #[test]
+    fn conversation_metric_on_one_assistant_turn_plus_answer_is_valid() {
+        // The target's answer belongs to the conversation, so one assistant input message plus
+        // that answer is a two-turn conversation.
+        let yaml = "version: 1\nkey: k\nname: N\ncases:\n  - key: c\n    input:\n      - {role: user, content: hi}\n      - {role: assistant, content: hello}\n      - {role: user, content: more}\n    assert:\n      - type: turn_relevancy\n";
+        assert!(SuiteSpec::from_yaml(yaml).is_ok());
+    }
+
+    #[test]
+    fn conversation_metric_on_two_assistant_turns_is_valid() {
+        let yaml = "version: 1\nkey: k\nname: N\ncases:\n  - key: c\n    input:\n      - {role: user, content: hi}\n      - {role: assistant, content: hello}\n      - {role: user, content: more}\n      - {role: assistant, content: sure}\n    assert:\n      - type: conversation_completeness\n";
+        assert!(SuiteSpec::from_yaml(yaml).is_ok());
+    }
+
+    #[test]
+    fn language_tags() {
+        for tag in ["id", "en", "en-US", "zh-Hans", "tl"] {
+            assert!(is_language_tag(tag), "{tag}");
+        }
+        for tag in [
+            "",
+            "english!",
+            "not a tag",
+            "-en",
+            "en-",
+            "toolongsubtag9",
+            "123",
+        ] {
+            assert!(!is_language_tag(tag), "{tag}");
+        }
+    }
+
+    #[test]
+    fn an_ordinary_case_serialises_as_it_did_before_simulation() {
+        // `simulate: null` would break the suite schema and bump the content hash of every
+        // unchanged suite on the next sync.
+        let text = "version: 1\nkey: k\nname: N\ncases:\n  - key: c\n    input: hi\n";
+        let spec = SuiteSpec::from_yaml(text).unwrap();
+        let out = serde_norway::to_string(&spec).unwrap();
+        assert!(!out.contains("simulate"), "{out}");
+        assert!(out.contains("input: hi"), "{out}");
+        let back = SuiteSpec::from_yaml(&out).unwrap();
+        assert_eq!(back, spec);
     }
 
     #[test]

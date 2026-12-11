@@ -32,7 +32,8 @@ fn spec(key: &str, case_keys: &[&str]) -> SuiteSpec {
             .map(|case_key| CaseSpec {
                 key: (*case_key).to_owned(),
                 description: None,
-                input: CaseInput::Text("hello".to_owned()),
+                input: Some(CaseInput::Text("hello".to_owned())),
+                simulate: None,
                 vars: BTreeMap::new(),
                 expected: None,
                 context: Vec::new(),

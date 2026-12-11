@@ -186,6 +186,8 @@ pub fn parse_response(
         cost_micro_usd,
         raw: super::http::truncate_raw_pub(parsed),
         trace_id: None,
+        conversation: None,
+        conversation_end: None,
     })
 }
 

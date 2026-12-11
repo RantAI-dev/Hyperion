@@ -338,7 +338,7 @@ tests:
         assert!(has_warning(&report, "different expected value"));
         assert_eq!(
             report.suite.cases[0].input,
-            crate::suite::CaseInput::Text("Hello {{ name }}".to_owned())
+            Some(crate::suite::CaseInput::Text("Hello {{ name }}".to_owned()))
         );
         report.suite.validate().unwrap();
     }
@@ -624,7 +624,7 @@ tests:
         assert!(has_warning(&report, "only one template"));
         assert_eq!(
             report.suite.cases[0].input,
-            crate::suite::CaseInput::Text("Hello".to_owned())
+            Some(crate::suite::CaseInput::Text("Hello".to_owned()))
         );
     }
 

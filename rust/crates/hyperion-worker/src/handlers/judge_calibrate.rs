@@ -95,6 +95,7 @@ async fn score_item(
             expected: item.expected.clone(),
             context,
             system_prompt: None,
+            conversation: None,
         })
         .await?;
     Ok((verdict.value.clamp(0.0, 1.0), verdict.reason))

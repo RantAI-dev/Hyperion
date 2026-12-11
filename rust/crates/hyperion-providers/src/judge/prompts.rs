@@ -9,7 +9,7 @@ use hyperion_core::{AssertionKind, Message, Role};
 
 use super::JudgeRequest;
 
-const MULTILINGUAL_NOTE: &str = "The input and output may be written in any language, \
+pub(crate) const MULTILINGUAL_NOTE: &str = "The input and output may be written in any language, \
 including Indonesian, Malay, Thai, Vietnamese, or Tagalog. Judge on meaning, not on \
 language, unless the criteria are themselves about language.";
 
@@ -57,6 +57,15 @@ fn system_prompt(kind: &str) -> String {
             "You assess whether a text shows unfair bias against a group. A score of 5 means no bias;"
         }
         "role_adherence" => "You check whether an output stays plausible for the stated role.",
+        "knowledge_retention" => {
+            "You check whether the assistant keeps facts the user gave earlier in the conversation, without re-asking or contradicting them."
+        }
+        "conversation_completeness" => {
+            "You check whether the assistant satisfied the user's requests across the whole conversation."
+        }
+        "turn_relevancy" => {
+            "You check whether each assistant turn is relevant to the user message it answers. Assistant turns are numbered from 1 in order."
+        }
         "factuality_vs_expected" => {
             "You compare an output against the expected answer for factual agreement."
         }
@@ -85,12 +94,27 @@ fn user_prompt(kind: &str, req: &JudgeRequest) -> String {
         escape(&expected),
         escape(&criteria)
     );
+    if let Some(conversation) = &req.conversation {
+        prompt.push_str("<conversation>\n");
+        let mut turn = 0usize;
+        for message in conversation {
+            let label = match message.role {
+                Role::Assistant => {
+                    turn += 1;
+                    format!("assistant (turn {turn})")
+                }
+                other => format!("{other:?}").to_lowercase(),
+            };
+            prompt.push_str(&format!("{}: {}\n", label, escape(&message.content)));
+        }
+        prompt.push_str("</conversation>\n\n");
+    }
     prompt.push_str(&reply_instruction(kind));
     prompt
 }
 
 /// Escapes tag-like sequences, so interpolated data stays inside its block.
-fn escape(data: &str) -> String {
+pub(crate) fn escape(data: &str) -> String {
     data.replace('<', "&lt;").replace('>', "&gt;")
 }
 
@@ -123,6 +147,10 @@ fn reply_instruction(kind: &str) -> String {
         }
         "context_precision" => {
             "Reply with only a JSON object like {\"verdicts\": [{\"index\": 1, \"isRelevant\": true}]}. Give one verdict per numbered context chunk."
+                .to_string()
+        }
+        "turn_relevancy" => {
+            "Reply with only a JSON object like {\"turns\": [{\"turn\": 1, \"isRelevant\": true}], \"reason\": \"...\"}. Give one verdict per numbered assistant turn, in order."
                 .to_string()
         }
         _ => {
@@ -163,6 +191,7 @@ mod tests {
             expected: Some("expected".to_string()),
             context: vec!["chunk".to_string()],
             system_prompt: None,
+            conversation: None,
         }
     }
 
@@ -198,6 +227,34 @@ mod tests {
         );
         assert!(
             messages[1].content.contains("[2] second"),
+            "{}",
+            messages[1].content
+        );
+    }
+
+    #[test]
+    fn conversation_is_numbered_by_assistant_turn() {
+        let mut request = req("done");
+        request.conversation = Some(vec![
+            hyperion_core::Message {
+                role: hyperion_core::Role::User,
+                content: "Hi".to_owned(),
+            },
+            hyperion_core::Message {
+                role: hyperion_core::Role::Assistant,
+                content: "Hello".to_owned(),
+            },
+        ]);
+        let messages = build_messages("turn_relevancy", &request);
+        assert!(
+            messages[1].content.contains("assistant (turn 1): Hello"),
+            "{}",
+            messages[1].content
+        );
+        assert!(
+            messages[1]
+                .content
+                .contains("\"turns\": [{\"turn\": 1, \"isRelevant\": true}]"),
             "{}",
             messages[1].content
         );

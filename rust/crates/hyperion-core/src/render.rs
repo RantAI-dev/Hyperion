@@ -36,8 +36,8 @@ pub fn render_case(
 
     let mut rendered = case.clone();
     rendered.input = match &case.input {
-        CaseInput::Text(text) => CaseInput::Text(renderer.text("input", text)?),
-        CaseInput::Messages(messages) => CaseInput::Messages(
+        Some(CaseInput::Text(text)) => Some(CaseInput::Text(renderer.text("input", text)?)),
+        Some(CaseInput::Messages(messages)) => Some(CaseInput::Messages(
             messages
                 .iter()
                 .enumerate()
@@ -49,8 +49,16 @@ pub fn render_case(
                     })
                 })
                 .collect::<Result<Vec<_>, RenderError>>()?,
-        ),
+        )),
+        None => None,
     };
+    if let Some(simulate) = &mut rendered.simulate {
+        simulate.persona = renderer.text("simulate/persona", &simulate.persona)?;
+        simulate.goal = renderer.text("simulate/goal", &simulate.goal)?;
+        if let Some(opening) = &simulate.opening_message {
+            simulate.opening_message = Some(renderer.text("simulate/openingMessage", opening)?);
+        }
+    }
     if let Some(expected) = &case.expected {
         rendered.expected = Some(renderer.text("expected", expected)?);
     }
@@ -218,7 +226,8 @@ mod tests {
         CaseSpec {
             key: "templated".to_owned(),
             description: None,
-            input: CaseInput::Text("Hello {{ name }}".to_owned()),
+            input: Some(CaseInput::Text("Hello {{ name }}".to_owned())),
+            simulate: None,
             vars: BTreeMap::new(),
             expected: Some("Hi {{ name }}".to_owned()),
             context: vec!["Policy for {{ name }}".to_owned()],
@@ -243,7 +252,10 @@ mod tests {
         let mut vars = BTreeMap::new();
         vars.insert("name".to_owned(), Value::String("Ada".to_owned()));
         let rendered = render_case(&case(), &vars).unwrap();
-        assert_eq!(rendered.input, CaseInput::Text("Hello Ada".to_owned()));
+        assert_eq!(
+            rendered.input,
+            Some(CaseInput::Text("Hello Ada".to_owned()))
+        );
         assert_eq!(rendered.expected.as_deref(), Some("Hi Ada"));
         assert_eq!(rendered.context, vec!["Policy for Ada".to_owned()]);
         match &rendered.assert[0].kind {
@@ -260,7 +272,10 @@ mod tests {
         case.vars
             .insert("name".to_owned(), Value::String("case".to_owned()));
         let rendered = render_case(&case, &vars).unwrap();
-        assert_eq!(rendered.input, CaseInput::Text("Hello case".to_owned()));
+        assert_eq!(
+            rendered.input,
+            Some(CaseInput::Text("Hello case".to_owned()))
+        );
     }
 
     #[test]
@@ -278,15 +293,15 @@ mod tests {
     #[test]
     fn renders_message_contents() {
         let mut case = case();
-        case.input = CaseInput::Messages(vec![Message {
+        case.input = Some(CaseInput::Messages(vec![Message {
             role: Role::User,
             content: "Halo {{ name }}".to_owned(),
-        }]);
+        }]));
         let mut vars = BTreeMap::new();
         vars.insert("name".to_owned(), Value::String("Budi".to_owned()));
         let rendered = render_case(&case, &vars).unwrap();
         match &rendered.input {
-            CaseInput::Messages(messages) => {
+            Some(CaseInput::Messages(messages)) => {
                 assert_eq!(messages[0].content, "Halo Budi");
                 assert_eq!(messages[0].role, Role::User);
             }
@@ -297,7 +312,7 @@ mod tests {
     #[test]
     fn text_without_placeholders_is_unchanged() {
         let mut case = case();
-        case.input = CaseInput::Text("plain {text} and } braces".to_owned());
+        case.input = Some(CaseInput::Text("plain {text} and } braces".to_owned()));
         let rendered = render_case(&case, &BTreeMap::new());
         // Only `expected` and `context` and the assertion still need `name`; a case with none of
         // those keeps the input untouched.
@@ -313,7 +328,7 @@ mod tests {
     #[test]
     fn renders_string_values_inside_tool_arguments() {
         let mut case = case();
-        case.input = CaseInput::Text("plain".to_owned());
+        case.input = Some(CaseInput::Text("plain".to_owned()));
         case.expected = None;
         case.context.clear();
         case.assert = vec![Assertion {
@@ -353,15 +368,39 @@ mod tests {
     }
 
     #[test]
+    fn renders_simulated_persona_goal_and_opening() {
+        let mut case = case();
+        case.input = None;
+        case.expected = None;
+        case.context.clear();
+        case.assert.clear();
+        case.simulate = Some(crate::suite::SimulateSpec {
+            persona: "Customer {{ name }}".to_owned(),
+            goal: "Refund for {{ order }}".to_owned(),
+            max_turns: 6,
+            opening_message: Some("Hi, {{ name }}".to_owned()),
+            language: None,
+        });
+        let mut vars = BTreeMap::new();
+        vars.insert("name".to_owned(), Value::String("Budi".to_owned()));
+        vars.insert("order".to_owned(), Value::String("ORD-1".to_owned()));
+        let rendered = render_case(&case, &vars).unwrap();
+        let simulate = rendered.simulate.unwrap();
+        assert_eq!(simulate.persona, "Customer Budi");
+        assert_eq!(simulate.goal, "Refund for ORD-1");
+        assert_eq!(simulate.opening_message.as_deref(), Some("Hi, Budi"));
+    }
+
+    #[test]
     fn numbers_render() {
         let mut case = case();
-        case.input = CaseInput::Text("Count {{ n }}".to_owned());
+        case.input = Some(CaseInput::Text("Count {{ n }}".to_owned()));
         case.expected = None;
         case.context.clear();
         case.assert.clear();
         let mut vars = BTreeMap::new();
         vars.insert("n".to_owned(), Value::from(3));
         let rendered = render_case(&case, &vars).unwrap();
-        assert_eq!(rendered.input, CaseInput::Text("Count 3".to_owned()));
+        assert_eq!(rendered.input, Some(CaseInput::Text("Count 3".to_owned())));
     }
 }

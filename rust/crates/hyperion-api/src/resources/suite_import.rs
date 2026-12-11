@@ -111,6 +111,12 @@ async fn import_suite(
         state.config().allow_private_networks,
     );
     for (index, case) in suite.cases.iter().enumerate() {
+        crate::resources::common::check_case(
+            &mut check,
+            &format!("/cases/{index}"),
+            case,
+            &suite.defaults,
+        );
         crate::resources::common::check_assertions_for_server(
             &mut check,
             &format!("/cases/{index}/assert"),
