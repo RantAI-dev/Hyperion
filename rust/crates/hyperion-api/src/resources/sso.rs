@@ -125,17 +125,17 @@ async fn put_connection(
     let mut check = Validation::new();
     if !is_http_url(&issuer) || issuer.chars().count() > MAX_ISSUER_CHARS {
         check.push(
-            "issuer",
+            "/issuer",
             "Use the identity provider's issuer URL, starting with https:// or http://.",
         );
     }
-    check.name("clientId", &client_id, MAX_CLIENT_ID_CHARS);
-    check.one_of("defaultRole", &request.default_role, &ROLES);
+    check.name("/clientId", &client_id, MAX_CLIENT_ID_CHARS);
+    check.one_of("/defaultRole", &request.default_role, &ROLES);
     if let Some(secret) = &request.client_secret
         && (secret.is_empty() || secret.chars().count() > MAX_SECRET_CHARS)
     {
         check.push(
-            "clientSecret",
+            "/clientSecret",
             &format!("Use a secret of 1 to {MAX_SECRET_CHARS} characters."),
         );
     }
@@ -151,14 +151,14 @@ async fn put_connection(
         tracing::warn!(error = %error, issuer = %issuer, "SSO discovery failed while saving a connection");
         return Err(match error {
             OidcError::IssuerMismatch => AppError::field(
-                "issuer",
+                "/issuer",
                 "The discovery document names a different issuer than the one you entered.",
             ),
             OidcError::NoClientAuth => AppError::field(
-                "issuer",
+                "/issuer",
                 "The identity provider offers neither client_secret_basic nor client_secret_post.",
             ),
-            _ => AppError::field("issuer", "The discovery document could not be read."),
+            _ => AppError::field("/issuer", "The discovery document could not be read."),
         });
     }
 
@@ -167,7 +167,7 @@ async fn put_connection(
     let Some(client_secret_ciphertext) = secret_ciphertext(&state, &request, existing.as_ref())?
     else {
         return Err(AppError::field(
-            "clientSecret",
+            "/clientSecret",
             "This field is required when the connection is created.",
         ));
     };
