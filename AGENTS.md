@@ -15,7 +15,7 @@ security; a React web app; `<hyperion-*>` embed components; a CLI that runs suit
 | One test | `cd rust && cargo test -p hyperion-core suite::tests::parses_the_example_suite` |
 | Postgres for tests and local runs | `scripts/dev-db.sh` (prints the URL; tests create and drop their own databases) |
 | Run it locally | `cd rust && cargo run -p hyperion-cli -- serve --with-worker` |
-| Regenerate error codes after adding a row | `scripts/error-codes.sh --write` |
+| Regenerate error codes after adding a row | `scripts/error-codes.sh --write && python3 packages/python/scripts/generate_error_codes.py` |
 
 ## Where code lives
 
