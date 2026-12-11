@@ -80,8 +80,8 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
-      - if: matrix.part == 'ts'
-        uses: oven-sh/setup-bun@v2
+      # Every part needs bun: scripts/setup-worktree.sh installs the workspace from bun.lock.
+      - uses: oven-sh/setup-bun@v2
       - if: matrix.part == 'python'
         uses: astral-sh/setup-uv@v6
       - run: scripts/setup-worktree.sh
