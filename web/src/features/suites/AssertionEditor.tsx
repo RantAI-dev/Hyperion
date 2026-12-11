@@ -11,6 +11,7 @@ import {
   LANGUAGES,
 } from "./assertionKinds";
 import { HttpScorerInput } from "./HttpScorerInput";
+import { TemplateInput } from "./TemplateInput";
 
 const list = (text: string) =>
   text
@@ -40,6 +41,8 @@ function blank(type: string): Assertion {
       return { type, schema: { type: "object" } };
     case "http":
       return { type, url: "" };
+    case "template":
+      return { type, template: "", language: "en" };
     default:
       return { type };
   }
@@ -146,7 +149,7 @@ function AssertionRow({
               className="input input-sm"
               inputMode="decimal"
               aria-label="Minimum score to pass"
-              placeholder={a.type === "similar" ? "0.8" : "0.5"}
+              placeholder={a.type === "similar" ? "0.8" : a.type === "template" ? "Its own" : "0.5"}
               value={a.threshold ?? ""}
               onChange={(e) =>
                 set({ threshold: e.target.value === "" ? undefined : Number(e.target.value) })
@@ -332,6 +335,8 @@ function ParamInput({
       );
     case "http":
       return <HttpScorerInput id={id} assertion={a} placeholder={kind.placeholder} set={set} />;
+    case "template":
+      return <TemplateInput id={id} assertion={a} set={set} />;
     default:
       return null;
   }

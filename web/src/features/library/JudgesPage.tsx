@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { useState } from "react";
 import { useTopbar } from "../../app/Shell";
 import { Dialog } from "../../components/Dialog";
@@ -7,22 +7,29 @@ import { Empty, ErrorCallout, SkeletonRows } from "../../components/Feedback";
 import { Field } from "../../components/Field";
 import { Mark } from "../../components/Mark";
 import { PageHead } from "../../components/Page";
+import { Tabs } from "../../components/Tabs";
 import { useToast } from "../../components/Toast";
 import { ApiError, api } from "../../lib/api";
 import { ago, pct, slug } from "../../lib/format";
 import { useProjectId } from "../../lib/hooks";
 import type { Judge } from "../../lib/types";
+import { JudgeTemplates } from "./JudgeTemplates";
+import { agreementTone } from "./templates";
 
-/** Cohen's kappa bands (Landis and Koch): below 0.6 a judge disagrees with people too often to gate on. */
-function agreementTone(kappa: number | null): "pass" | "warn" | "fail" | "idle" {
-  if (kappa === null) return "idle";
-  if (kappa >= 0.8) return "pass";
-  if (kappa >= 0.6) return "warn";
-  return "fail";
-}
+const TABS = [
+  ["judges", "Your judges"],
+  ["templates", "Ready-made judges"],
+] as const;
+type Tab = (typeof TABS)[number][0];
 
 export function JudgesPage() {
   const projectId = useProjectId();
+  // The tab lives in the URL so a link (or the back button) lands on the same tab.
+  const search = useSearch({ strict: false }) as { tab?: string };
+  const navigate = useNavigate();
+  const tab: Tab = TABS.find(([id]) => id === search.tab)?.[0] ?? "judges";
+  const setTab = (next: Tab) =>
+    navigate({ to: ".", search: next === "judges" ? {} : { tab: next }, replace: true });
   const client = useQueryClient();
   const toast = useToast();
   const [editing, setEditing] = useState<Judge | "new" | null>(null);
@@ -51,7 +58,16 @@ export function JudgesPage() {
         description="The models that score rubric, faithfulness and other judged checks. Calibrate a judge against answers people labelled in Review before you trust it to block a release."
         actions={newButton}
       />
-      {judges.isPending ? (
+      <Tabs label="Judges" tabs={TABS} value={tab} onChange={setTab} />
+      {tab === "templates" ? (
+        judges.isPending ? (
+          <SkeletonRows rows={8} />
+        ) : judges.isError ? (
+          <ErrorCallout error={judges.error} retry={() => judges.refetch()} />
+        ) : (
+          <JudgeTemplates projectId={projectId} judges={judges.data.data} />
+        )
+      ) : judges.isPending ? (
         <SkeletonRows rows={4} />
       ) : judges.isError ? (
         <ErrorCallout error={judges.error} retry={() => judges.refetch()} />

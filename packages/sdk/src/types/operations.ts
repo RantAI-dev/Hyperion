@@ -102,14 +102,73 @@ export interface Judge {
   model: string;
   config: JudgeConfig;
   isDefault: boolean;
-  agreement: {
-    n: number;
-    accuracy: number;
-    cohenKappa: number | null;
-    pearson: number | null;
-    computedAt: Instant;
-  } | null;
+  agreement:
+    | (AgreementStats & {
+        /** Per installed template, keyed `"key@version"`; hand-made items count only above. */
+        byTemplate?: Record<
+          string,
+          AgreementStats & { byLanguage: Record<string, AgreementStats> }
+        >;
+        computedAt: Instant;
+      })
+    | null;
   createdAt: Instant;
+}
+
+/** How often a judge's pass or fail (at 0.5) matched the people who labelled the same items. */
+export interface AgreementStats {
+  n: number;
+  accuracy: number;
+  cohenKappa: number | null;
+  pearson: number | null;
+}
+
+// ---- Judge templates ------------------------------------------------------------------------------
+
+export type TemplateNeed = "input" | "output" | "context" | "expected" | "tool_calls";
+
+/** Text a template ships in both languages it supports. */
+export interface Localized {
+  en: string;
+  id: string;
+}
+
+/** One ready-made judge, one version, as the catalogue lists it. */
+export interface JudgeTemplate {
+  key: string;
+  version: number;
+  name: Localized;
+  description: Localized;
+  needs: TemplateNeed[];
+  /** The judge kind it runs: `llm_rubric` for the rubrics written for Hyperion. */
+  kind: string;
+  threshold: number;
+  languages: string[];
+  calibrationSize: { en: number; id: number };
+}
+
+/** A calibration example a careful person scored. */
+export interface TemplateExample {
+  language: string;
+  input: string;
+  output: string;
+  context: string[];
+  expected: string | null;
+  toolCalls: { name: string; arguments: unknown }[];
+  /** The person's score, 0 to 1. */
+  human: number;
+  why: string;
+}
+
+export interface JudgeTemplateDetail {
+  key: string;
+  version: number;
+  name: Localized;
+  description: Localized;
+  needs: TemplateNeed[];
+  assertion: { type: string; rubric?: Localized };
+  threshold: number;
+  calibration: TemplateExample[];
 }
 
 export interface Dataset {
