@@ -11,12 +11,16 @@ import { ago, cost, count, ms, truncate } from "../../lib/format";
 import { usePaged, useProjectId } from "../../lib/hooks";
 import type { SessionRow, Trace } from "../../lib/types";
 import { promptFilter } from "./prompts";
-
-type View = "traces" | "sessions";
+import { UsersList } from "./UsersList";
+import { checksPassed, userFilter, VIEWS, type View, viewOf } from "./users";
 
 export function TracesPage() {
   const projectId = useProjectId();
-  const [view, setView] = useState<View>("traces");
+  // The tab lives in the URL so a link (or the back button) lands on the same tab.
+  const view = viewOf(useSearch({ strict: false }));
+  const navigate = useNavigate();
+  const setView = (next: View) =>
+    navigate({ to: ".", search: next === "traces" ? {} : { view: next }, replace: true });
   useTopbar([{ label: "Traces" }]);
   return (
     <>
@@ -29,27 +33,19 @@ export function TracesPage() {
           </Link>
         }
       />
-      <Tabs
-        label="Production traffic"
-        tabs={[
-          ["traces", "Traces"],
-          ["sessions", "Conversations"],
-        ]}
-        value={view}
-        onChange={setView}
-      />
-      {view === "traces" ? (
-        <TraceList projectId={projectId} />
-      ) : (
-        <SessionList projectId={projectId} />
-      )}
+      <Tabs label="Production traffic" tabs={VIEWS} value={view} onChange={setView} />
+      {view === "traces" ? <TraceList projectId={projectId} /> : null}
+      {view === "sessions" ? <SessionList projectId={projectId} /> : null}
+      {view === "users" ? <UsersList projectId={projectId} /> : null}
     </>
   );
 }
 
 function TraceList({ projectId }: { projectId: string }) {
   const navigate = useNavigate();
-  const { promptKey, promptVersion } = promptFilter(useSearch({ strict: false }));
+  const search = useSearch({ strict: false });
+  const { promptKey, promptVersion } = promptFilter(search);
+  const user = userFilter(search);
   const [q, setQ] = useState("");
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("");
@@ -60,9 +56,16 @@ function TraceList({ projectId }: { projectId: string }) {
     hasFeedback: feedback === "negative" ? true : undefined,
     promptKey,
     promptVersion,
+    externalUserId: user,
   });
   const base = `/p/${projectId}`;
-  const isFiltered = Boolean(query || status || feedback || promptKey);
+  const isFiltered = Boolean(query || status || feedback || promptKey || user);
+  const clear = (...keys: string[]) =>
+    navigate({
+      to: ".",
+      search: (prev: Record<string, unknown>) =>
+        Object.fromEntries(Object.entries(prev).filter(([k]) => !keys.includes(k))),
+    });
   return (
     <>
       <search>
@@ -119,7 +122,22 @@ function TraceList({ projectId }: { projectId: string }) {
                 type="button"
                 className="filter-pill-clear"
                 aria-label={`Show traces from every prompt, not only ${promptKey}`}
-                onClick={() => navigate({ to: ".", search: {} })}
+                onClick={() => clear("promptKey", "promptVersion")}
+              >
+                <X size={14} aria-hidden="true" />
+              </button>
+            </span>
+          ) : null}
+          {user ? (
+            <span className="filter-pill">
+              <span>
+                User <span className="data">{truncate(user, 40)}</span>
+              </span>
+              <button
+                type="button"
+                className="filter-pill-clear"
+                aria-label={`Show traces from every user, not only ${user}`}
+                onClick={() => clear("user")}
               >
                 <X size={14} aria-hidden="true" />
               </button>
@@ -237,6 +255,7 @@ function SessionList({ projectId }: { projectId: string }) {
             <th>Conversation</th>
             <th>User</th>
             <th className="num">Turns</th>
+            <th>Checks passed</th>
             <th>Started</th>
             <th>Last turn</th>
           </tr>
@@ -262,8 +281,13 @@ function SessionList({ projectId }: { projectId: string }) {
                 {s.externalUserId ?? <span className="faint">Anonymous</span>}
               </td>
               <td className="num">{s.traceCount}</td>
-              <td className="faint">{ago(s.firstAt)}</td>
-              <td className="faint">{ago(s.lastAt)}</td>
+              <td>{checksPassed(s.scoreSummary) ?? <span className="faint">Not scored</span>}</td>
+              <td className="faint">
+                <time dateTime={s.firstAt}>{ago(s.firstAt)}</time>
+              </td>
+              <td className="faint">
+                <time dateTime={s.lastAt}>{ago(s.lastAt)}</time>
+              </td>
             </tr>
           ))}
         </tbody>

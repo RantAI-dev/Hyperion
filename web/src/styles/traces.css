@@ -14,6 +14,13 @@
   margin-right: var(--s-4);
 }
 
+/* A term and its value grouped, so a narrow screen wraps between facts, not inside one. */
+.facts-inline > div {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s-2);
+}
+
 .split-trace {
   grid-template-columns: minmax(0, 1.25fr) minmax(20rem, 1fr);
   margin-bottom: var(--s-6);

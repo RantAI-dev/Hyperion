@@ -175,9 +175,15 @@ export const KINDS: Kind[] = [
   },
 ];
 
+const CONVERSATION_GROUP: KindGroup = "Judged over the conversation";
 export const GROUPS = [...new Set(KINDS.map((k) => k.group))];
 /** Checks that read one answer: what a scorer on a single production trace can run. */
-export const SINGLE_ANSWER_GROUPS = GROUPS.filter((g) => g !== "Judged over the conversation");
+export const SINGLE_ANSWER_GROUPS = GROUPS.filter((g) => g !== CONVERSATION_GROUP);
+
+/** A check that reads the whole conversation, so it cannot score one trace on its own. */
+export function isConversationMetric(type: string): boolean {
+  return kindOf(type)?.group === CONVERSATION_GROUP;
+}
 export const LANGUAGES = [
   ["id", "Indonesian"],
   ["en", "English"],

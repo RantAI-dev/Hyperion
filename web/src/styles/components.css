@@ -535,8 +535,10 @@
   vertical-align: middle;
 }
 
-/* Keys and ids break at hyphens otherwise ("support-" / "bot"); the table scrolls instead. */
-.table td .data {
+/* Keys and ids break at hyphens otherwise ("support-" / "bot"), and "39 minutes ago" a word per
+   line on a phone; the table scrolls instead. */
+.table td .data,
+.table td time {
   white-space: nowrap;
 }
 

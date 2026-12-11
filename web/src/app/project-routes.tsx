@@ -47,6 +47,7 @@ export function projectRoutes(parent: AnyRoute) {
     route("/traces/connect", connect, "ConnectPage"),
     route("/traces/$traceId", traces, "TracePage"),
     route("/sessions/$sessionId", traces, "SessionPage"),
+    route("/users/$externalUserId", traces, "UserPage"),
     route("/guard", guard, "GuardPage"),
     route("/redteam", redteam, "RedteamPage"),
     route("/redteam/new", redteam, "NewScanPage"),

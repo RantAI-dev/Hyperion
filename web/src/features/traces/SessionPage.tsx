@@ -3,28 +3,28 @@ import { Link, useParams } from "@tanstack/react-router";
 import { useTopbar } from "../../app/Shell";
 import { Empty, ErrorCallout, SkeletonRows } from "../../components/Feedback";
 import { Mark } from "../../components/Mark";
-import { PageHead } from "../../components/Page";
+import { PageHead, Section } from "../../components/Page";
 import { api } from "../../lib/api";
 import { ms, when } from "../../lib/format";
 import { useProjectId } from "../../lib/hooks";
-import type { Trace } from "../../lib/types";
+import type { SessionDetail } from "../../lib/types";
+import { ScoreTable } from "./ScoreTable";
 
 /** One conversation read top to bottom, each turn linking to its trace. */
 export function SessionPage() {
   const projectId = useProjectId();
   const { sessionId } = useParams({ strict: false }) as { sessionId: string };
   const base = `/p/${projectId}`;
-  const traces = useQuery({
+  const session = useQuery({
     queryKey: ["session", projectId, sessionId],
     queryFn: () =>
-      api.get<{ data: Trace[] }>(
-        `/v1/projects/${projectId}/sessions/${encodeURIComponent(sessionId)}`,
-      ),
+      api.get<SessionDetail>(`/v1/projects/${projectId}/sessions/${encodeURIComponent(sessionId)}`),
   });
   useTopbar([{ label: "Traces", to: `${base}/traces` }, { label: "Conversation" }]);
-  if (traces.isPending) return <SkeletonRows rows={10} />;
-  if (traces.isError) return <ErrorCallout error={traces.error} retry={() => traces.refetch()} />;
-  const turns = traces.data.data;
+  if (session.isPending) return <SkeletonRows rows={10} />;
+  if (session.isError)
+    return <ErrorCallout error={session.error} retry={() => session.refetch()} />;
+  const { data: turns, scores } = session.data;
   const first = turns[0];
   return (
     <>
@@ -36,7 +36,13 @@ export function SessionPage() {
             {first ? `, ${turns.length} turns from ${when(first.startedAt)}` : ""}
             {first?.externalUserId ? (
               <>
-                , user <span className="data">{first.externalUserId}</span>
+                , user{" "}
+                <Link
+                  to={`${base}/users/${encodeURIComponent(first.externalUserId)}`}
+                  className="data"
+                >
+                  {first.externalUserId}
+                </Link>
               </>
             ) : null}
           </>
@@ -70,6 +76,22 @@ export function SessionPage() {
           ))}
         </ol>
       )}
+      <Section
+        title="Scores"
+        description="Session evaluators judge the whole conversation once it has gone quiet."
+      >
+        {scores.length === 0 ? (
+          <p className="faint">
+            Not scored. Add a scorer that reads whole conversations under{" "}
+            <Link to={`${base}/monitors`} search={{ tab: "scoring" }}>
+              Monitors
+            </Link>
+            .
+          </p>
+        ) : (
+          <ScoreTable scores={scores} />
+        )}
+      </Section>
     </>
   );
 }

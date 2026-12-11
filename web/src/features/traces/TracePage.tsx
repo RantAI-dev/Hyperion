@@ -4,7 +4,7 @@ import { ThumbsDown, ThumbsUp } from "lucide-react";
 import { useState } from "react";
 import { useTopbar } from "../../app/Shell";
 import { Empty, ErrorCallout, SkeletonRows } from "../../components/Feedback";
-import { Mark, PassMark } from "../../components/Mark";
+import { Mark } from "../../components/Mark";
 import { PageHead, Section } from "../../components/Page";
 import { api } from "../../lib/api";
 import { ago, cost, count, ms, usd, when } from "../../lib/format";
@@ -13,6 +13,7 @@ import { useMe } from "../../lib/session";
 import type { Span, TraceDetail } from "../../lib/types";
 import { promptsOf } from "./prompts";
 import { ReplayDialog } from "./ReplayDialog";
+import { ScoreTable } from "./ScoreTable";
 import { TraceToCaseDialog } from "./TraceToCaseDialog";
 import { spanKindLabel, Waterfall } from "./Waterfall";
 
@@ -156,20 +157,7 @@ export function TracePage() {
               to score a sample of production traces.
             </p>
           ) : (
-            <table className="table">
-              <tbody>
-                {t.scores.map((s) => (
-                  <tr key={s.id}>
-                    <td className="data">{s.metric}</td>
-                    <td className="num">{s.value.toFixed(2)}</td>
-                    <td>
-                      <PassMark isPassed={s.isPassed} />
-                    </td>
-                    <td className="muted">{s.reason}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <ScoreTable scores={t.scores} />
           )}
         </Section>
         <Section title="User feedback">

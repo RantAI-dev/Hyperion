@@ -5,7 +5,7 @@ import { LoadMore } from "../../components/LoadMore";
 import { Section } from "../../components/Page";
 import { useToast } from "../../components/Toast";
 import { api } from "../../lib/api";
-import { ago, pct } from "../../lib/format";
+import { ago, pct, span } from "../../lib/format";
 import { usePaged } from "../../lib/hooks";
 import type { Judge, OnlineEvaluator } from "../../lib/types";
 import { describeAssertion, isJudged } from "../suites";
@@ -54,7 +54,7 @@ export function Scoring({ projectId }: { projectId: string }) {
       ) : (
         <Section
           title="Production scoring"
-          description="Each scorer checks a share of finished traces that match its conditions. A trace is either always or never in a scorer's sample, so retries score it once."
+          description="Each scorer checks a share of the finished traces, or of the conversations gone quiet, that match its conditions. Each one is either always or never in a scorer's sample, so retries score it once."
           actions={newButton}
         >
           <div className="table-wrap">
@@ -81,7 +81,7 @@ export function Scoring({ projectId }: { projectId: string }) {
                       <div className="faint">{describeAssertion(e.assertion)}</div>
                     </td>
                     <td>
-                      <AppliesTo phrases={filterPhrases(e.filter)} />
+                      <AppliesTo evaluator={e} />
                     </td>
                     <td className="num">{pct(e.sampleRate)}</td>
                     <td className="faint">{judgeName(e)}</td>
@@ -122,16 +122,28 @@ export function Scoring({ projectId }: { projectId: string }) {
 }
 
 /** Each condition stays on one line, so "tagged id-ID" never breaks at its hyphen. */
-function AppliesTo({ phrases }: { phrases: string[] }) {
-  if (phrases.length === 0) return <span className="faint">All traces</span>;
+function AppliesTo({ evaluator }: { evaluator: OnlineEvaluator }) {
+  const phrases = filterPhrases(evaluator.filter);
+  const isSession = evaluator.scope === "session";
   return (
-    <span className="phrases">
-      {phrases.map((p, i) => (
-        <span key={p} className="phrase">
-          {p}
-          {i < phrases.length - 1 ? ", " : ""}
+    <>
+      {isSession ? (
+        <div>Conversations, after {span(evaluator.sessionIdleMinutes)} quiet</div>
+      ) : null}
+      {phrases.length === 0 ? (
+        isSession ? null : (
+          <span className="faint">All traces</span>
+        )
+      ) : (
+        <span className={isSession ? "phrases faint" : "phrases"}>
+          {phrases.map((p, i) => (
+            <span key={p} className="phrase">
+              {p}
+              {i < phrases.length - 1 ? ", " : ""}
+            </span>
+          ))}
         </span>
-      ))}
-    </span>
+      )}
+    </>
   );
 }

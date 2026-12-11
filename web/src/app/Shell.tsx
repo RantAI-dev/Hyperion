@@ -29,6 +29,8 @@ import { meKey, rememberProject, useMe, useProjectsOfOrgs } from "../lib/session
 export interface Crumb {
   label: string;
   to?: string;
+  /** Query parameters for `to`, such as the tab a list page opens on. */
+  search?: Record<string, string>;
 }
 
 const CrumbContext = createContext<(crumbs: Crumb[], actions?: ReactNode) => void>(() => {});
@@ -36,7 +38,9 @@ const CrumbContext = createContext<(crumbs: Crumb[], actions?: ReactNode) => voi
 /** Pages declare their breadcrumb trail and top-bar actions; the shell renders them. */
 export function useTopbar(crumbs: Crumb[], actions?: ReactNode) {
   const set = useContext(CrumbContext);
-  const key = crumbs.map((c) => `${c.label}|${c.to ?? ""}`).join("/");
+  const key = crumbs
+    .map((c) => `${c.label}|${c.to ?? ""}|${new URLSearchParams(c.search).toString()}`)
+    .join("/");
   // biome-ignore lint/correctness/useExhaustiveDependencies: the key captures the crumbs' content
   useEffect(() => set(crumbs, actions), [key, actions, set]);
 }
@@ -143,10 +147,15 @@ export function Shell() {
           <header className="topbar">
             <nav className="crumbs" aria-label="Breadcrumb">
               {crumbs.map((c, i) => (
-                <span key={c.to ?? c.label} style={{ display: "contents" }}>
+                <span
+                  key={`${c.to ?? ""}?${new URLSearchParams(c.search)}#${c.label}`}
+                  style={{ display: "contents" }}
+                >
                   {i > 0 ? <ChevronRight size={14} aria-hidden="true" /> : null}
                   {c.to && i < crumbs.length - 1 ? (
-                    <Link to={c.to}>{c.label}</Link>
+                    <Link to={c.to} search={c.search}>
+                      {c.label}
+                    </Link>
                   ) : (
                     <span aria-current={i === crumbs.length - 1 ? "page" : undefined}>
                       {c.label}

@@ -5,9 +5,27 @@ import { ErrorCallout } from "../../components/Feedback";
 import { Field } from "../../components/Field";
 import { useToast } from "../../components/Toast";
 import { ApiError, api } from "../../lib/api";
-import type { Assertion, Judge, OnlineEvaluator, OnlineEvaluatorFilter } from "../../lib/types";
-import { AssertionEditor, assertionProblem, isJudged, SINGLE_ANSWER_GROUPS } from "../suites";
-import { percentOf, rateOf, splitTags } from "./scorerFields";
+import type {
+  Assertion,
+  EvaluatorScope,
+  Judge,
+  OnlineEvaluator,
+  OnlineEvaluatorFilter,
+} from "../../lib/types";
+import {
+  AssertionEditor,
+  assertionProblem,
+  GROUPS,
+  isConversationMetric,
+  isJudged,
+  SINGLE_ANSWER_GROUPS,
+} from "../suites";
+import { IDLE_MINUTES, idleMinutesOf, percentOf, rateOf, splitTags } from "./scorerFields";
+
+const SCOPES: [EvaluatorScope, string, string][] = [
+  ["trace", "Each trace", "One answer, scored as soon as it arrives."],
+  ["session", "Whole conversations", "Every turn, scored once the user has gone quiet."],
+];
 
 export function EvaluatorDialog({
   projectId,
@@ -30,11 +48,19 @@ export function EvaluatorDialog({
   const [environment, setEnvironment] = useState(existing?.filter.environment ?? "");
   const [tags, setTags] = useState((existing?.filter.tags ?? []).join(", "));
   const [judgeId, setJudgeId] = useState(existing?.judgeId ?? "");
+  const [scope, setScope] = useState<EvaluatorScope>(existing?.scope ?? "trace");
+  const [idle, setIdle] = useState(String(existing?.sessionIdleMinutes ?? IDLE_MINUTES.default));
+  const isSession = scope === "session";
 
   const check = checks[0];
   const judged = check ? isJudged(check.type) : false;
   const rate = rateOf(percent);
-  const problem = check ? assertionProblem(check) : "Choose the check to run.";
+  const idleMinutes = isSession ? idleMinutesOf(idle) : IDLE_MINUTES.default;
+  const problem = !check
+    ? "Choose the check to run."
+    : !isSession && isConversationMetric(check.type)
+      ? "This check reads the whole conversation. Score whole conversations, or choose another check."
+      : assertionProblem(check);
 
   const body = () => {
     const filter: OnlineEvaluatorFilter = {};
@@ -48,6 +74,9 @@ export function EvaluatorDialog({
       sampleRate: rate,
       filter,
       judgeId: judged && judgeId ? judgeId : null,
+      scope,
+      // The API refuses an idle window on a trace scorer.
+      ...(isSession ? { sessionIdleMinutes: idleMinutes } : {}),
       isEnabled: existing?.isEnabled ?? true,
     };
   };
@@ -68,7 +97,8 @@ export function EvaluatorDialog({
     onSuccess: () => done("Scorer deleted"),
   });
   const err = save.error instanceof ApiError ? save.error : null;
-  const isValid = name.trim() !== "" && rate !== null && problem === null;
+  const isValid = name.trim() !== "" && rate !== null && idleMinutes !== null && problem === null;
+  const unit = isSession ? "conversations" : "traces";
 
   return (
     <Dialog
@@ -127,14 +157,60 @@ export function EvaluatorDialog({
             />
           )}
         </Field>
+        <fieldset className="choice choice-row">
+          <legend className="field-label">What to score</legend>
+          {SCOPES.map(([id, title, detail]) => (
+            <label key={id} className="choice-option" data-checked={scope === id}>
+              <input
+                type="radio"
+                name="evaluator-scope"
+                checked={scope === id}
+                onChange={() => setScope(id)}
+              />
+              <span>
+                <strong>{title}</strong>
+                <span className="muted">{detail}</span>
+              </span>
+            </label>
+          ))}
+          {err?.fieldError("scope") ? (
+            <span className="field-error">{err.fieldError("scope")}</span>
+          ) : null}
+        </fieldset>
+        {isSession ? (
+          <Field
+            label="Score after quiet for (minutes)"
+            hint="A conversation is scored once no trace has arrived for this long, and again if it picks up later."
+            error={
+              err?.fieldError("sessionIdleMinutes") ??
+              (idleMinutes === null
+                ? `Use whole minutes from ${IDLE_MINUTES.min} to ${IDLE_MINUTES.max}.`
+                : undefined)
+            }
+          >
+            {(p) => (
+              <input
+                {...p}
+                className="input"
+                inputMode="numeric"
+                value={idle}
+                onChange={(e) => setIdle(e.target.value)}
+              />
+            )}
+          </Field>
+        ) : null}
         <fieldset className="fieldset">
           <legend className="field-label">Check</legend>
           <AssertionEditor
             value={checks}
             onChange={setChecks}
             limit={1}
-            groups={SINGLE_ANSWER_GROUPS}
-            emptyHint="A scorer runs exactly one check on each sampled trace's final answer."
+            groups={isSession ? GROUPS : SINGLE_ANSWER_GROUPS}
+            emptyHint={
+              isSession
+                ? "A scorer runs exactly one check on each sampled conversation. Rule checks read its last answer."
+                : "A scorer runs exactly one check on each sampled trace's final answer."
+            }
           />
           {err?.fieldError("assertion") ? (
             <span className="field-error">{err.fieldError("assertion")}</span>
@@ -169,8 +245,8 @@ export function EvaluatorDialog({
           label="Sample"
           hint={
             judged
-              ? "Percent of matching traces to score. Each judged score is a model call you pay for."
-              : "Percent of matching traces to score."
+              ? `Percent of matching ${unit} to score. Each judged score is a model call you pay for.`
+              : `Percent of matching ${unit} to score.`
           }
           error={err?.fieldError("sampleRate") ?? (rate === null ? "Use 0 to 100." : undefined)}
         >
@@ -185,8 +261,12 @@ export function EvaluatorDialog({
           )}
         </Field>
         <fieldset className="fieldset">
-          <legend className="field-label">Only traces that match</legend>
-          <p className="field-hint">Leave all three empty to score every trace.</p>
+          <legend className="field-label">Only {unit} that match</legend>
+          <p className="field-hint">
+            {isSession
+              ? "A conversation matches when its latest trace does. Leave all three empty to score every conversation."
+              : "Leave all three empty to score every trace."}
+          </p>
           <div className="form-row">
             <Field label="Agent key" error={err?.fieldError("filter/targetKey")}>
               {(p) => (
@@ -213,7 +293,7 @@ export function EvaluatorDialog({
           </div>
           <Field
             label="Tags"
-            hint="Comma separated. A trace needs every tag listed."
+            hint={`Comma separated. ${isSession ? "The latest trace" : "A trace"} needs every tag listed.`}
             error={err?.fieldError("filter/tags")}
           >
             {(p) => (
