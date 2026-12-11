@@ -98,7 +98,9 @@ pub(crate) async fn run_migrations(pool: &PgPool) -> Result<i64, DbError> {
 }
 
 /// Applies the embedded migrations up to and including `version`; the test harness uses it to
-/// stop between two migrations and plant a row the next one must reject.
+/// stop between two migrations and plant a row the next one must reject. Gated with the harness:
+/// the workspace gate enables `testing` everywhere, so only a release build would see it unused.
+#[cfg(feature = "testing")]
 pub(crate) async fn run_migrations_to(pool: &PgPool, version: i64) -> Result<(), DbError> {
     sqlx::migrate!("../../../migrations")
         .run_to(version, pool)
