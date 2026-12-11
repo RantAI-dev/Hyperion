@@ -52,9 +52,12 @@ prove `email_verified: true`. The callback sets the same session cookie as passw
 - `GET /v1/auth/methods?org=<slug>` → `{password: bool, sso: bool}`; an unknown or disabled org is
   `{password: true, sso: false}`.
 - `GET /v1/auth/sso/{orgSlug}/start?returnTo=/p/...` → `302` to the provider. An org without an enabled
-  connection is `404 not_found`. `returnTo` must be a same-origin path; anything else becomes `/`.
+  connection is `404 not_found`. `returnTo` must be a same-origin path; anything else becomes `/`. It also
+  sets `hyperion_sso_state` (HttpOnly, `SameSite=Lax`, path `/v1/auth/sso`, 10 minutes) to the flow's `state`.
 - `GET /v1/auth/sso/callback?code&state` (or the provider's `error`/`error_description`) → `302` to the return
-  path with the session cookie, or `302 /login?ssoError=<code>` on failure: `401 sso_failed`,
+  path with the session cookie, only when `hyperion_sso_state` matches `state`, so a callback URL started in
+  another browser cannot sign this one in (login CSRF). The flow cookie is cleared either way. Otherwise
+  `302 /login?ssoError=<code>`: `401 sso_failed`,
   `403 sso_account_conflict`. No provider text is put in the URL.
 - A sign-in resolves to the user linked to `(connection, sub)`; else to an existing user with the same email
   who is already a member of the org (then links it); else creates a passwordless user with the connection's

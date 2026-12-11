@@ -5,6 +5,7 @@
 //! user with a membership. An email that belongs to someone outside the org is refused and never
 //! linked, so a provider cannot be used to take over an account.
 
+use axum::http::HeaderValue;
 use chrono::{TimeDelta, Utc};
 use hyperion_db::DbError;
 use hyperion_db::models::identity::SsoConnection;
@@ -20,6 +21,9 @@ use super::oidc::{self, ExchangeInput, IdTokenClaims, TokenInput};
 
 /// How long a flow may wait for the person at the identity provider.
 pub const ATTEMPT_MINUTES: i64 = 10;
+/// The cookie that ties a flow's `state` to the browser that started it, so a callback URL
+/// someone else started cannot sign this browser in to their account (login CSRF).
+pub const STATE_COOKIE: &str = "hyperion_sso_state";
 /// The scopes every sign-in asks for.
 const SCOPES: &str = "openid email profile";
 /// The longest return path accepted, in bytes.
@@ -49,6 +53,34 @@ pub enum CallbackOutcome {
     Failed {
         code: ErrorCode,
     },
+}
+
+/// A started flow: where to send the browser, and the `state` its cookie must hold.
+#[derive(Debug)]
+pub struct Started {
+    pub location: String,
+    pub state_token: String,
+}
+
+/// `Set-Cookie` holding a flow's `state` for the callback. `Lax` still sends it on the provider's
+/// top-level redirect back.
+#[must_use]
+pub fn state_cookie(state_token: &str, secure: bool) -> HeaderValue {
+    let secure = if secure { "; Secure" } else { "" };
+    let text = format!(
+        "{STATE_COOKIE}={state_token}; Path=/v1/auth/sso; HttpOnly; SameSite=Lax; Max-Age={}{secure}",
+        ATTEMPT_MINUTES * 60
+    );
+    HeaderValue::from_str(&text).unwrap_or_else(|_| HeaderValue::from_static(""))
+}
+
+/// `Set-Cookie` that removes the flow cookie once its callback has run.
+#[must_use]
+pub fn clear_state_cookie(secure: bool) -> HeaderValue {
+    let secure = if secure { "; Secure" } else { "" };
+    let text =
+        format!("{STATE_COOKIE}=; Path=/v1/auth/sso; HttpOnly; SameSite=Lax; Max-Age=0{secure}");
+    HeaderValue::from_str(&text).unwrap_or_else(|_| HeaderValue::from_static(""))
 }
 
 /// The callback URL to register at the identity provider.
@@ -110,7 +142,7 @@ pub async fn start(
     state: &AppState,
     org_slug: &str,
     return_to: Option<&str>,
-) -> crate::error::ApiResult<String> {
+) -> crate::error::ApiResult<Started> {
     let org = {
         let mut tx = state.db().system().await?;
         let org = org_repo::by_slug(&mut tx, org_slug).await?;
@@ -159,14 +191,18 @@ pub async fn start(
     .await?;
     tx.commit().await?;
 
-    Ok(authorize_url(
+    let location = authorize_url(
         &discovery.authorization_endpoint,
         &connection.client_id,
         &redirect_uri,
         &state_token,
         &nonce,
         &oidc::code_challenge(&verifier),
-    ))
+    );
+    Ok(Started {
+        location,
+        state_token,
+    })
 }
 
 /// The org's connection when it exists and is enabled.
@@ -212,12 +248,22 @@ fn authorize_url(
 pub async fn complete(
     state: &AppState,
     query: &CallbackQuery,
+    browser_state: Option<&str>,
     user_agent: &str,
 ) -> CallbackOutcome {
     let Some(state_token) = query.state.as_deref().filter(|value| !value.is_empty()) else {
         return failed(ErrorCode::SsoFailed, "state missing", "no state");
     };
     let state_hash = crate::crypto::sha256_hex(state_token.as_bytes());
+    // Hashes, not the raw values, so the comparison's timing says nothing about the token.
+    let browser_hash = browser_state.map(|value| crate::crypto::sha256_hex(value.as_bytes()));
+    if browser_hash.as_deref() != Some(state_hash.as_str()) {
+        return failed(
+            ErrorCode::SsoFailed,
+            "state cookie",
+            "the callback did not come from the browser that started this sign-in",
+        );
+    }
     let attempt = match attempt_for(state, &state_hash).await {
         Ok(Some(attempt)) => attempt,
         Ok(None) => {

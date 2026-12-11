@@ -13,7 +13,7 @@ mod common;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use axum::http::{StatusCode, header};
+use axum::http::{Method, StatusCode, header};
 use common::{Auth, Reply, TestApp, cookie_of};
 use hyperion_api::auth::password;
 use hyperion_db::repo::{memberships, users};
@@ -170,6 +170,8 @@ fn unsigned(claims: &Value) -> String {
 struct Flow {
     state: String,
     nonce: String,
+    /// The `Cookie` header the browser that started the flow sends back to the callback.
+    browser: String,
 }
 
 fn started(reply: &Reply) -> Flow {
@@ -180,9 +182,19 @@ fn started(reply: &Reply) -> Flow {
         reply.body
     );
     let location = reply.header(header::LOCATION).unwrap().to_owned();
+    let browser = reply
+        .headers
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .find(|value| value.starts_with("hyperion_sso_state="))
+        .and_then(|value| value.split(';').next())
+        .unwrap()
+        .to_owned();
     Flow {
         state: query_param(&location, "state"),
         nonce: query_param(&location, "nonce"),
+        browser,
     }
 }
 
@@ -236,12 +248,19 @@ async fn begin(app: &TestApp, slug: &str, return_to: Option<&str>) -> Flow {
     started(&reply)
 }
 
-async fn callback(app: &TestApp, code: &str, state: &str) -> Reply {
-    app.get(
-        &format!("/v1/auth/sso/callback?code={code}&state={state}"),
-        Auth::None,
-    )
-    .await
+/// The provider's redirect back, from the browser that started `flow`.
+async fn callback(app: &TestApp, code: &str, flow: &Flow) -> Reply {
+    callback_from(app, code, &flow.state, Some(&flow.browser)).await
+}
+
+async fn callback_from(app: &TestApp, code: &str, state: &str, cookie: Option<&str>) -> Reply {
+    let path = format!("/v1/auth/sso/callback?code={code}&state={state}");
+    let extra: Vec<(&str, &str)> = cookie
+        .map(|cookie| ("cookie", cookie))
+        .into_iter()
+        .collect();
+    app.send_with(Method::GET, &path, None, Auth::None, &extra)
+        .await
 }
 
 /// One complete sign-in: start, sign an ID token with the flow's nonce, call the callback.
@@ -255,7 +274,7 @@ async fn sign_in(
 ) -> Reply {
     let flow = begin(app, slug, return_to).await;
     idp.set_token(idp.sign(&flow.nonce, email, subject));
-    callback(app, "auth-code", &flow.state).await
+    callback(app, "auth-code", &flow).await
 }
 
 fn assert_redirected_to_login(reply: &Reply, code: &str) {
@@ -264,10 +283,16 @@ fn assert_redirected_to_login(reply: &Reply, code: &str) {
         reply.header(header::LOCATION),
         Some(format!("/login?ssoError={code}").as_str())
     );
-    assert!(
-        reply.header(header::SET_COOKIE).is_none(),
-        "a failed sign-in sets no session"
-    );
+    assert!(!sets_session(reply), "a failed sign-in sets no session");
+}
+
+fn sets_session(reply: &Reply) -> bool {
+    reply
+        .headers
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .any(|value| value.starts_with("hyperion_session="))
 }
 
 async fn row_counts(app: &TestApp, org_id: &str) -> (i64, i64) {
@@ -461,7 +486,7 @@ async fn an_id_token_with_a_wrong_nonce_is_refused() {
 
     let flow = begin(&app, &slug, None).await;
     idp.set_token(idp.sign("some-other-nonce", "newcomer@example.com", "subject-1"));
-    let reply = callback(&app, "code", &flow.state).await;
+    let reply = callback(&app, "code", &flow).await;
     assert_redirected_to_login(&reply, "sso_failed");
     app.shutdown().await;
 }
@@ -494,7 +519,7 @@ async fn an_id_token_with_another_audience_or_issuer_is_refused() {
         });
         claims[field] = value;
         idp.set_token(sign_claims(claims, "test-key"));
-        let reply = callback(&app, "code", &flow.state).await;
+        let reply = callback(&app, "code", &flow).await;
         assert_redirected_to_login(&reply, "sso_failed");
         assert_eq!(row_counts(&app, &org_id).await.1, 0, "{field} was accepted");
         app.shutdown().await;
@@ -529,7 +554,7 @@ async fn an_unsigned_token_is_refused() {
             jsonwebtoken::encode(&Header::new(Algorithm::HS256), &claims, &key).unwrap()
         };
         idp.set_token(token);
-        let reply = callback(&app, "code", &flow.state).await;
+        let reply = callback(&app, "code", &flow).await;
         assert_redirected_to_login(&reply, "sso_failed");
         assert_eq!(
             row_counts(&app, &org_id).await.1,
@@ -567,11 +592,11 @@ async fn a_replayed_state_is_refused() {
 
     let flow = begin(&app, &slug, None).await;
     idp.set_token(idp.sign(&flow.nonce, "newcomer@example.com", "subject-1"));
-    let first = callback(&app, "code", &flow.state).await;
+    let first = callback(&app, "code", &flow).await;
     assert_eq!(first.status, StatusCode::FOUND);
     assert!(first.header(header::SET_COOKIE).is_some());
 
-    let replay = callback(&app, "code", &flow.state).await;
+    let replay = callback(&app, "code", &flow).await;
     assert_redirected_to_login(&replay, "sso_failed");
     assert_eq!(row_counts(&app, &org_id).await, (2, 1));
     app.shutdown().await;
@@ -594,7 +619,7 @@ async fn an_expired_attempt_is_refused() {
         .unwrap();
     tx.commit().await.unwrap();
     idp.set_token(idp.sign(&flow.nonce, "newcomer@example.com", "subject-1"));
-    let reply = callback(&app, "code", &flow.state).await;
+    let reply = callback(&app, "code", &flow).await;
     assert_redirected_to_login(&reply, "sso_failed");
     app.shutdown().await;
 }
@@ -610,12 +635,15 @@ async fn an_identity_provider_error_callback_is_refused() {
 
     let flow = begin(&app, &slug, None).await;
     let reply = app
-        .get(
+        .send_with(
+            Method::GET,
             &format!(
                 "/v1/auth/sso/callback?error=access_denied&error_description=user%20said%20no&state={}",
                 flow.state
             ),
+            None,
             Auth::None,
+            &[("cookie", flow.browser.as_str())],
         )
         .await;
     assert_redirected_to_login(&reply, "sso_failed");
@@ -886,5 +914,29 @@ async fn a_disabled_connection_cannot_be_started() {
         .await;
     assert_eq!(reply.status, StatusCode::NOT_FOUND);
     assert_eq!(reply.code(), "not_found");
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_callback_from_another_browser_is_refused() {
+    let app = TestApp::with_sso().await;
+    let idp = Idp::start().await;
+    let (cookie, body) = app.signup("owner@example.com", "Acme").await;
+    let org_id = common::id_of(&body, "/org/id");
+    let slug = body["org"]["slug"].as_str().unwrap().to_owned();
+    connect(&app, &cookie, &org_id, &idp, json!({})).await;
+
+    // Someone starts a sign-in as themselves and hands the callback URL to another browser.
+    let attacker = begin(&app, &slug, None).await;
+    idp.set_token(idp.sign(&attacker.nonce, "owner@example.com", "subject-1"));
+    let other = begin(&app, &slug, None).await;
+    for cookie in [None, Some(other.browser.as_str())] {
+        let reply = callback_from(&app, "code", &attacker.state, cookie).await;
+        assert_redirected_to_login(&reply, "sso_failed");
+    }
+
+    // The browser that started it still completes, so the refusal did not spend the attempt.
+    let reply = callback(&app, "code", &attacker).await;
+    assert_eq!(reply.status, StatusCode::FOUND, "{}", reply.body);
     app.shutdown().await;
 }

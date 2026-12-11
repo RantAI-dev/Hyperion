@@ -248,8 +248,13 @@ async fn start(
     PathParams(path): PathParams<OrgSlugPath>,
     QueryParams(query): QueryParams<StartQuery>,
 ) -> ApiResult<Response> {
-    let location = flow::start(&state, &path.org_slug, query.return_to.as_deref()).await?;
-    Ok(redirect(&location))
+    let started = flow::start(&state, &path.org_slug, query.return_to.as_deref()).await?;
+    let mut response = redirect(&started.location);
+    response.headers_mut().append(
+        SET_COOKIE,
+        flow::state_cookie(&started.state_token, state.config().cookie_secure),
+    );
+    Ok(response)
 }
 
 async fn callback(
@@ -257,22 +262,28 @@ async fn callback(
     QueryParams(query): QueryParams<flow::CallbackQuery>,
     headers: HeaderMap,
 ) -> Response {
-    match flow::complete(&state, &query, user_agent(&headers)).await {
-        flow::CallbackOutcome::SignedIn {
-            return_to,
-            session_token,
-        } => {
-            let mut response = redirect(&return_to);
-            response.headers_mut().insert(
-                SET_COOKIE,
-                session::set_cookie(&session_token, state.config().cookie_secure),
-            );
-            response
-        }
-        flow::CallbackOutcome::Failed { code } => {
-            redirect(&format!("/login?ssoError={}", code.as_str()))
-        }
-    }
+    let secure = state.config().cookie_secure;
+    let browser_state = session::cookie_value(&headers, flow::STATE_COOKIE);
+    let mut response =
+        match flow::complete(&state, &query, browser_state, user_agent(&headers)).await {
+            flow::CallbackOutcome::SignedIn {
+                return_to,
+                session_token,
+            } => {
+                let mut response = redirect(&return_to);
+                response
+                    .headers_mut()
+                    .append(SET_COOKIE, session::set_cookie(&session_token, secure));
+                response
+            }
+            flow::CallbackOutcome::Failed { code } => {
+                redirect(&format!("/login?ssoError={}", code.as_str()))
+            }
+        };
+    response
+        .headers_mut()
+        .append(SET_COOKIE, flow::clear_state_cookie(secure));
+    response
 }
 
 async fn methods(
