@@ -49,10 +49,12 @@ Hyperion has 15 plugins and 10 strategies, Crescendo and iterative among them. S
   translated at run time, as promptfoo and DeepEval do for every language.
 
 ### Running it in production
-- Helm chart: Langfuse, Phoenix, LangSmith (paid), Confident AI (paid). A backup and upgrade guide:
-  Langfuse. Hyperion has a Dockerfile and a compose file.
+- Helm chart: Langfuse, Phoenix, LangSmith (paid), Confident AI (paid). Hyperion's chart
+  (`deploy/helm/hyperion`) has a backup, restore and upgrade guide that a kind smoke test runs end
+  to end, as Langfuse documents one. Still missing: a published chart repository.
 - Scheduled export of traces to S3-compatible storage: Langfuse (open source), LangSmith and
-  Braintrust (paid).
+  Braintrust (paid). Hyperion exports hourly or daily gzip JSON Lines to S3, R2, Google Cloud
+  Storage or MinIO. Still missing: STS session credentials and backfilling history.
 
 ## Not chasing now
 
