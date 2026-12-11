@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  blankAssertion,
   describeAssertion,
   isConversationMetric,
   isJudged,
@@ -41,5 +42,19 @@ describe("describeAssertion for tool arguments", () => {
     expect(describeAssertion({ type: "tool_args_internal_url", negate: true })).toBe(
       "Not: Tool calls reach an internal address",
     );
+  });
+});
+
+describe("blankAssertion", () => {
+  test("adds an internal-address check as must-not", () => {
+    expect(blankAssertion("tool_args_internal_url")).toEqual({
+      type: "tool_args_internal_url",
+      negate: true,
+    });
+  });
+
+  test("leaves other kinds positive and fills the fields their editor reads", () => {
+    expect(blankAssertion("tool_args_match")).toEqual({ type: "tool_args_match", pattern: "" });
+    expect(blankAssertion("refusal")).toEqual({ type: "refusal" });
   });
 });

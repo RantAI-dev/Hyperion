@@ -2,6 +2,7 @@ import { X } from "lucide-react";
 import { useId, useRef, useState } from "react";
 import type { Assertion } from "../../lib/types";
 import {
+  blankAssertion,
   GROUPS,
   isJudged,
   KINDS,
@@ -18,37 +19,6 @@ const list = (text: string) =>
     .split(/[,\n]/)
     .map((s) => s.trim())
     .filter(Boolean);
-
-function blank(type: string): Assertion {
-  const kind = kindOf(type);
-  switch (kind?.param) {
-    case "value":
-    case "role":
-      return kind.param === "role" ? { type, role: "" } : { type, value: "" };
-    case "language":
-      return { type, value: "id" };
-    case "values":
-      return { type, values: [] };
-    case "names":
-      return { type, names: [] };
-    case "tool":
-      return { type, name: "" };
-    case "toolArgs":
-      return { type, name: "", arguments: {} };
-    case "toolPattern":
-      return { type, pattern: "" };
-    case "max":
-      return { type, max: 0 };
-    case "schema":
-      return { type, schema: { type: "object" } };
-    case "http":
-      return { type, url: "" };
-    case "template":
-      return { type, template: "", language: "en" };
-    default:
-      return { type };
-  }
-}
 
 export function AssertionEditor({
   value,
@@ -101,7 +71,7 @@ export function AssertionEditor({
             value={adding}
             onChange={(e) => {
               if (!e.target.value) return;
-              onChange([...value, blank(e.target.value)]);
+              onChange([...value, blankAssertion(e.target.value)]);
               setAdding("");
             }}
           >
@@ -277,22 +247,26 @@ function ParamInput({
       );
     case "toolPattern":
       return (
-        <div className="inline-pair">
-          <input
-            className="input data"
-            aria-label="Tool name"
-            placeholder="Any tool"
-            value={String(a.name ?? "")}
-            onChange={(e) => set({ name: e.target.value || null })}
-          />
-          <input
-            id={id}
-            className="input data"
-            aria-label="Pattern"
-            placeholder={kind.placeholder}
-            value={String(a.pattern ?? "")}
-            onChange={(e) => set({ pattern: e.target.value })}
-          />
+        <div className="labelled-pair">
+          <label>
+            <span className="field-hint">Tool</span>
+            <input
+              className="input data"
+              placeholder="Any tool"
+              value={String(a.name ?? "")}
+              onChange={(e) => set({ name: e.target.value || null })}
+            />
+          </label>
+          <label>
+            <span className="field-hint">Pattern in its arguments</span>
+            <input
+              id={id}
+              className="input data"
+              placeholder={kind.placeholder}
+              value={String(a.pattern ?? "")}
+              onChange={(e) => set({ pattern: e.target.value })}
+            />
+          </label>
         </div>
       );
     case "max":

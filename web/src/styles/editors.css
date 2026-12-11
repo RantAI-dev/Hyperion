@@ -304,3 +304,21 @@ pre.code.code-full {
   grid-template-columns: minmax(0, 1fr) max-content;
   max-width: 30rem;
 }
+
+/* Two inputs whose meaning a placeholder cannot carry once they are filled, such as a tool name
+   beside the pattern its arguments must match. */
+.labelled-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: var(--s-2);
+  max-width: 28rem;
+}
+
+.labelled-pair label {
+  display: grid;
+  gap: var(--s-1);
+}
+
+.labelled-pair .field-hint {
+  margin: 0;
+}
