@@ -1,4 +1,4 @@
-import type { AttackSummary, ConversationEnd } from "../../lib/types";
+import type { AttackSummary, ConversationEnd } from "./types";
 
 const STRATEGY: Record<AttackSummary["strategy"], string> = {
   crescendo: "Crescendo",

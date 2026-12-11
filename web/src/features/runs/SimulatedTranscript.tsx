@@ -1,5 +1,5 @@
+import { attackLine, endLabel, scoreLine } from "../../lib/attack";
 import type { AttackSummary, ConversationEnd, ConversationMessage } from "../../lib/types";
-import { attackLine, endLabel, scoreLine } from "./attackText";
 
 const ROLE_LABEL: Record<ConversationMessage["role"], string> = {
   system: "System",

@@ -5,10 +5,10 @@ import { Empty, ErrorCallout, SkeletonRows } from "../../components/Feedback";
 import { RunStatusMark } from "../../components/Mark";
 import { PageHead, Section } from "../../components/Page";
 import { api } from "../../lib/api";
+import { turnsText } from "../../lib/attack";
 import { when } from "../../lib/format";
 import { useProjectId } from "../../lib/hooks";
 import type { RedteamCatalog, RedteamScan, Severity } from "../../lib/types";
-import { turnsText } from "../runs/attackText";
 import { coverage, owaspIds } from "./frameworks";
 import { SeverityTag } from "./Severity";
 
