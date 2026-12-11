@@ -14,8 +14,18 @@ import { ProjectForm } from "./ProjectForm";
 import { Provisioning } from "./Provisioning";
 import { Secrets } from "./Secrets";
 import { SingleSignOn } from "./SingleSignOn";
+import { TraceExports } from "./TraceExports";
 
-type Tab = "project" | "keys" | "secrets" | "members" | "sso" | "embed" | "audit" | "prices";
+type Tab =
+  | "project"
+  | "keys"
+  | "secrets"
+  | "members"
+  | "sso"
+  | "embed"
+  | "export"
+  | "audit"
+  | "prices";
 
 const TABS: [Tab, string][] = [
   ["project", "Project"],
@@ -24,6 +34,7 @@ const TABS: [Tab, string][] = [
   ["members", "Members"],
   ["sso", "Sign-in and provisioning"],
   ["embed", "Embedding"],
+  ["export", "Trace export"],
   ["audit", "Audit log"],
   ["prices", "Model prices"],
 ];
@@ -82,6 +93,7 @@ export function SettingsPage() {
         </>
       ) : null}
       {tab === "embed" ? <Embedding orgId={p.orgId} projectId={p.id} /> : null}
+      {tab === "export" ? <TraceExports projectId={p.id} canManage={isAdmin} /> : null}
       {tab === "audit" ? <AuditLog orgId={p.orgId} projectId={p.id} /> : null}
       {tab === "prices" ? <ModelPrices /> : null}
     </>

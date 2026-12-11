@@ -1,0 +1,78 @@
+# A production-like values file: external Postgres and an existing encryption Secret.
+#
+# Create the two Secrets first:
+#
+#   kubectl -n hyperion create secret generic hyperion-database \
+#     --from-literal=database-url='postgres://hyperion:…@db.example.com:5432/hyperion'
+#   kubectl -n hyperion create secret generic hyperion-encryption \
+#     --from-literal=encryption-key="$(openssl rand -hex 32)"
+#
+# Then: helm upgrade --install hyperion deploy/helm/hyperion -n hyperion -f values-production.yaml
+
+replicaCount: 3
+workerReplicaCount: 2
+
+database:
+  url: ""
+  existingSecret: hyperion-database
+  secretKey: database-url
+  bundled:
+    enabled: false
+
+encryption:
+  existingSecret: hyperion-encryption
+  secretKey: encryption-key
+
+ingress:
+  enabled: true
+  className: nginx
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt
+  hosts:
+    - host: hyperion.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    - secretName: hyperion-tls
+      hosts:
+        - hyperion.example.com
+
+config:
+  publicUrl: https://hyperion.example.com
+  cookieSecure: true
+  openSignup: false
+  trustProxy: true
+  maxBodyBytes: 10485760
+  allowPrivateNetworks: false
+  allowInsecureWebhooks: false
+  worker:
+    concurrency: 8
+    retentionDays: 30
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+  limits:
+    cpu: "2"
+    memory: 2Gi
+
+workerResources:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+  limits:
+    cpu: "2"
+    memory: 2Gi
+
+pdb:
+  api:
+    enabled: true
+    minAvailable: 2
+  worker:
+    enabled: true
+    maxUnavailable: 1
+
+networkPolicy:
+  enabled: true

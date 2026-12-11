@@ -1,0 +1,20 @@
+apiVersion: v2
+name: hyperion
+description: "Trace, evaluate and gate AI agents: the API, the background worker and an optional evaluation database."
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+home: https://github.com/RantAI-dev/Hyperion
+sources:
+  - https://github.com/RantAI-dev/Hyperion
+keywords:
+  - llm
+  - observability
+  - evaluation
+  - tracing
+  - agents
+maintainers:
+  - name: RantAI
+    url: https://github.com/RantAI-dev
+annotations:
+  category: AI

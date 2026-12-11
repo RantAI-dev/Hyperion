@@ -44,12 +44,13 @@ Read by the server, the worker or both.
 |---|---|---|
 | `HYPERION_WORKER_ID` | `<hostname>-<pid>` | The lease name stored on a claimed job. Two processes must not share one. The hostname comes from `HOSTNAME`, then `/etc/hostname`, then the word `worker`. |
 | `HYPERION_WORKER_CONCURRENCY` | `4` | Handlers in flight at once (1–64). |
-| `HYPERION_WORKER_KINDS` | all kinds | Comma-separated subset of `eval_run`, `redteam_scan`, `online_eval`, `webhook`, `alert_delivery`, `judge_calibrate`. Empty or unset means every kind. A worker without `alert_delivery` claims nothing else in its place: Slack and PagerDuty events wait until a worker with that kind runs. |
+| `HYPERION_WORKER_KINDS` | all kinds | Comma-separated subset of `eval_run`, `redteam_scan`, `online_eval`, `webhook`, `alert_delivery`, `judge_calibrate`, `trace_export`. Empty or unset means every kind. A worker without `alert_delivery` claims nothing else in its place: Slack and PagerDuty events wait until a worker with that kind runs. |
 | `HYPERION_WORKER_POLL_MS` | `1000` | How long to wait before claiming again when the queue is empty (10–60000). |
 | `HYPERION_WORKER_STALE_SECONDS` | `300` | A running job whose lease is older than this is requeued (30–86400). It must be more than twice `HYPERION_WORKER_HEARTBEAT_SECONDS`, or a live job is requeued while it runs. |
 | `HYPERION_WORKER_HEARTBEAT_SECONDS` | `30` | How often a running job extends its lease (5–3600). |
 | `HYPERION_WORKER_STOP_TIMEOUT_SECONDS` | `30` | On SIGINT or SIGTERM, how long running handlers may finish before they are aborted and their jobs returned to `queued` (1–600). |
 | `HYPERION_WORKER_RETENTION_DAYS` | `30` | Traces and spans older than this are deleted hourly. `0` keeps everything. A project's `settings.retentionDays` overrides it. |
+| `HYPERION_TRACE_EXPORT_LAG_SECONDS` | `900` | How long after an export window ends before it is queued, so a transaction that started inside the window can still commit and be seen. Accepts `0` to `86400`. A transaction open longer than this can still be missed; see `docs/api.md`. |
 | `HYPERION_STRICT_EGRESS` | — (unset) | Deprecated: use `HYPERION_ALLOW_PRIVATE_NETWORKS` instead. It keeps working for existing installs: when it is set and the new variable is not, `true` means private networks are refused and `false` means they are allowed, with one deprecation warning at startup. Setting both to disagreeing values stops the worker before it claims any job. Link-local and cloud-metadata addresses are always refused. |
 
 `hyperion worker` refuses to start without a key: it reads `HYPERION_ENCRYPTION_KEY` or the file the
@@ -90,6 +91,16 @@ A project secret of the same name takes precedence over the process environment 
   credentials.
 - **Exit codes** are `0` success, `1` a failed gate or health check, `2` a configuration problem,
   `3` a run, database or server failure.
+- **Trace export** is configured per project, not by an environment variable. An org admin stores
+  an S3-compatible endpoint, region, bucket, prefix, an access key and a secret (both encrypted with
+  `HYPERION_ENCRYPTION_KEY`), `pathStyle` for MinIO, a `schedule` of `hourly` or `daily`, and
+  `isEnabled`. The worker writes one gzip JSON Lines object per window and kind at
+  `{prefix}/traces/dt=YYYY-MM-DD/hour=HH/{window}.jsonl.gz` and the same for `spans`, then advances
+  the destination's watermark. A window that fails keeps the watermark and is retried; after the
+  queue gives up, `lastError` is set. The stored traces are already redacted by the ingest rules, so
+  the export writes exactly what the trace API serves. Requests use the worker's egress rules, so a
+  MinIO on a private network needs `HYPERION_ALLOW_PRIVATE_NETWORKS=true`. An `http://` endpoint is
+  accepted only with that switch; otherwise use `https://`.
 - **Telemetry** is off, and there is no setting to turn it on: Hyperion sends nothing anywhere.
 
 ## Starting a new instance
@@ -126,6 +137,9 @@ export HYPERION_ENCRYPTION_KEY="$(openssl rand -hex 32)"   # or let migrate crea
 hyperion migrate
 hyperion serve --with-worker
 ```
+
+For a Kubernetes install, the Helm chart and its backup, restore and upgrade procedure are in
+`docs/deploy.md`.
 
 `hyperion migrate` applies `migrations/*.sql` in order and prints the schema version it reached;
 it also creates the `hyperion_app` role the server switches to. Set `HYPERION_ENCRYPTION_KEY`

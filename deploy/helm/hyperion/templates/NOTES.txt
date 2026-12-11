@@ -1,0 +1,33 @@
+Hyperion is installing.
+
+{{- if and (not .Values.database.existingSecret) (not .Values.database.bundled.enabled) }}
+
+WARNING: database.url is the value in values.yaml. If it still says replace-me, no pod can reach
+Postgres. Set database.url, or set database.existingSecret to a Secret that carries the URL.
+{{- end }}
+{{- if .Values.database.bundled.enabled }}
+
+WARNING: database.bundled.enabled=true runs a single-instance Postgres for evaluation. It has no
+replica, no backup and no failover. Do not run the production chart this way.
+{{- end }}
+
+The API is reachable inside the cluster at:
+  http://{{ include "hyperion.fullname" . }}.{{ .Release.Namespace }}.svc:{{ .Values.service.port }}
+
+Port-forward it to your machine:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "hyperion.fullname" . }} 8080:{{ .Values.service.port }}
+
+Then open http://localhost:8080 and create the first account.
+
+{{- if not .Values.config.publicUrl }}
+
+WARNING: config.publicUrl is empty. SSO callbacks and sign-in links need the address people actually
+use, for example https://hyperion.example.com.
+{{- end }}
+
+KEEP THE ENCRYPTION KEY. It lives in Secret {{ include "hyperion.encryptionSecretName" . }} (key
+{{ .Values.encryption.secretKey }}). Back it up with the database: losing it makes every stored
+project secret, embed key and webhook secret unreadable. See docs/deploy.md.
+
+Migrations run in Job {{ include "hyperion.fullname" . }}-migrate. Migrations are forward-only; take a
+backup before every upgrade. See docs/deploy.md for backup, restore and upgrade.
