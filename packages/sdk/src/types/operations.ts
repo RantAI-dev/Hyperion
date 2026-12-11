@@ -139,6 +139,8 @@ export interface TraceExportDestination {
   region: string;
   bucket: string;
   prefix: string;
+  /** The access key id's last four characters, as `"…WXYZ"`; never the full key. */
+  credentialHint: string;
   pathStyle: boolean;
   schedule: TraceExportSchedule;
   isEnabled: boolean;

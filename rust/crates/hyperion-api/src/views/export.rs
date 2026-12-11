@@ -14,6 +14,8 @@ pub struct TraceExportDestinationView {
     pub region: String,
     pub bucket: String,
     pub prefix: String,
+    /// The access key id's last four characters, as `"…WXYZ"`; never the full key.
+    pub credential_hint: String,
     pub path_style: bool,
     pub schedule: String,
     pub is_enabled: bool,
@@ -39,6 +41,7 @@ impl From<TraceExportDestination> for TraceExportDestinationView {
             region: destination.region,
             bucket: destination.bucket,
             prefix: destination.prefix,
+            credential_hint: destination.credential_hint,
             path_style: destination.path_style,
             schedule: destination.schedule,
             is_enabled: destination.is_enabled,

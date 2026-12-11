@@ -184,42 +184,83 @@ impl S3Client {
         let mut parts: Vec<(usize, String)> = Vec::new();
         for (index, chunk) in body.chunks(part_size).enumerate() {
             let number = index.saturating_add(1);
-            let query = vec![
-                ("partNumber".to_owned(), number.to_string()),
-                ("uploadId".to_owned(), upload_id.clone()),
-            ];
-            let (status, headers, _) = match self
-                .send(
-                    "PUT",
-                    key,
-                    &query,
-                    chunk.to_vec(),
-                    Some("application/octet-stream"),
-                )
-                .await
-            {
-                Ok(response) => response,
+            match self.upload_part(key, &upload_id, number, chunk).await {
+                Ok(etag) => parts.push((number, etag)),
                 Err(error) => {
-                    self.abort_multipart(key, &upload_id).await;
+                    self.abort_after_failure(key, &upload_id).await;
                     return Err(error);
                 }
-            };
-            let etag = headers
-                .get("etag")
-                .and_then(|value| value.to_str().ok())
-                .map(|value| value.trim_matches('"').to_owned());
-            let Some(etag) = etag else {
-                self.abort_multipart(key, &upload_id).await;
-                return Err(S3Error::Status {
-                    status,
-                    code: Some("MissingETag".to_owned()),
-                });
-            };
-            parts.push((number, etag));
+            }
         }
-        let xml = complete_xml(&parts);
-        let query = vec![("uploadId".to_owned(), upload_id.clone())];
-        let result = self
+        match self.complete_multipart(key, &upload_id, &parts).await {
+            Ok(status) => Ok(status),
+            Err(error) => {
+                self.abort_after_failure(key, &upload_id).await;
+                Err(error)
+            }
+        }
+    }
+
+    /// Starts a multipart upload and returns its id. The caller owns the parts from here on and
+    /// must complete or abort it.
+    ///
+    /// # Errors
+    /// [`S3Error`] when the provider refuses to start the upload or omits the id.
+    pub async fn begin_multipart(&self, key: &str) -> Result<String, S3Error> {
+        let query = vec![("uploads".to_owned(), String::new())];
+        let (_, _, body) = self.send("POST", key, &query, Vec::new(), None).await?;
+        element(&body, "UploadId")
+            .ok_or_else(|| S3Error::Config("the provider did not return an upload id".to_owned()))
+    }
+
+    /// Uploads one part and returns its ETag with the surrounding quotes removed.
+    ///
+    /// # Errors
+    /// [`S3Error`] when the provider refuses the part or returns no ETag.
+    pub async fn upload_part(
+        &self,
+        key: &str,
+        upload_id: &str,
+        number: usize,
+        body: &[u8],
+    ) -> Result<String, S3Error> {
+        let query = vec![
+            ("partNumber".to_owned(), number.to_string()),
+            ("uploadId".to_owned(), upload_id.to_owned()),
+        ];
+        let (status, headers, _) = self
+            .send(
+                "PUT",
+                key,
+                &query,
+                body.to_vec(),
+                Some("application/octet-stream"),
+            )
+            .await?;
+        headers
+            .get("etag")
+            .and_then(|value| value.to_str().ok())
+            .map(|value| value.trim_matches('"').to_owned())
+            .ok_or(S3Error::Status {
+                status,
+                code: Some("MissingETag".to_owned()),
+            })
+    }
+
+    /// Completes a multipart upload. A provider that answers 200 with an `<Error>` body is still a
+    /// failure.
+    ///
+    /// # Errors
+    /// [`S3Error`] when the provider refuses the completion.
+    pub async fn complete_multipart(
+        &self,
+        key: &str,
+        upload_id: &str,
+        parts: &[(usize, String)],
+    ) -> Result<u16, S3Error> {
+        let xml = complete_xml(parts);
+        let query = vec![("uploadId".to_owned(), upload_id.to_owned())];
+        let (status, _, body) = self
             .send(
                 "POST",
                 key,
@@ -227,34 +268,38 @@ impl S3Client {
                 xml.into_bytes(),
                 Some("application/xml"),
             )
-            .await;
-        match result {
-            Ok((status, _, response)) if element(&response, "Error").is_none() => Ok(status),
-            Ok((status, _, response)) => {
-                self.abort_multipart(key, &upload_id).await;
-                Err(S3Error::Status {
-                    status,
-                    code: element(&response, "Code"),
-                })
-            }
-            Err(error) => {
-                self.abort_multipart(key, &upload_id).await;
-                Err(error)
-            }
+            .await?;
+        if element(&body, "Error").is_some() {
+            return Err(S3Error::Status {
+                status,
+                code: element(&body, "Code"),
+            });
         }
+        Ok(status)
     }
 
-    async fn begin_multipart(&self, key: &str) -> Result<String, S3Error> {
-        let query = vec![("uploads".to_owned(), String::new())];
-        let (_, _, body) = self.send("POST", key, &query, Vec::new(), None).await?;
-        element(&body, "UploadId")
-            .ok_or_else(|| S3Error::Config("the provider did not return an upload id".to_owned()))
-    }
-
-    async fn abort_multipart(&self, key: &str, upload_id: &str) {
+    /// Aborts a multipart upload. The caller sees a failure so it can log it with its own context
+    /// (the destination, key and upload id) rather than swallowing it.
+    ///
+    /// # Errors
+    /// [`S3Error`] when the provider refuses the abort.
+    pub async fn abort_multipart(&self, key: &str, upload_id: &str) -> Result<(), S3Error> {
         let query = vec![("uploadId".to_owned(), upload_id.to_owned())];
-        // Best effort: a failed abort must not hide the failure that caused it.
-        let _ = self.send("DELETE", key, &query, Vec::new(), None).await;
+        self.send("DELETE", key, &query, Vec::new(), None).await?;
+        Ok(())
+    }
+
+    /// Best-effort abort for the provider-level helper: a failed abort is logged, never hidden.
+    async fn abort_after_failure(&self, key: &str, upload_id: &str) {
+        if let Err(error) = self.abort_multipart(key, upload_id).await {
+            tracing::warn!(
+                bucket = %self.config.bucket,
+                key = %key,
+                upload_id = %upload_id,
+                error = %error,
+                "could not abort an incomplete multipart upload"
+            );
+        }
     }
 
     /// Signs and sends one request. The URL and the signed host are built from the same values.
@@ -520,7 +565,7 @@ fn escape(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, reason = "tests")]
-    use super::{normalize_endpoint, utc_stamps};
+    use super::{Credentials, S3Client, S3Config, normalize_endpoint, utc_stamps};
 
     #[test]
     fn utc_stamps_match_known_epochs() {
@@ -552,5 +597,37 @@ mod tests {
         assert!(normalize_endpoint("https://s3.example.com/base", false).is_err());
         assert!(normalize_endpoint("ftp://s3.example.com", false).is_err());
         assert!(normalize_endpoint("https://169.254.169.254", false).is_err());
+    }
+
+    fn client(path_style: bool) -> S3Client {
+        S3Client::new(
+            reqwest::Client::new(),
+            S3Config {
+                endpoint: "https://s3.example.com".to_owned(),
+                region: "us-east-1".to_owned(),
+                bucket: "bucket".to_owned(),
+                prefix: String::new(),
+                path_style,
+                credentials: Credentials::new("test-access-key", "test-secret-key"),
+            },
+        )
+    }
+
+    #[test]
+    fn target_covers_path_style_and_virtual_host_canonical_uris() {
+        let (url, host, canonical_uri) = client(true).target("a=1/x.jsonl.gz", &[]).unwrap();
+        assert_eq!(url, "https://s3.example.com/bucket/a%3D1/x.jsonl.gz");
+        assert_eq!(host, "s3.example.com");
+        assert_eq!(canonical_uri, "/bucket/a%3D1/x.jsonl.gz");
+
+        let (url, host, canonical_uri) = client(false)
+            .target("a=1/x.jsonl.gz", &[("uploads".to_owned(), String::new())])
+            .unwrap();
+        assert_eq!(
+            url,
+            "https://bucket.s3.example.com/a%3D1/x.jsonl.gz?uploads="
+        );
+        assert_eq!(host, "bucket.s3.example.com");
+        assert_eq!(canonical_uri, "/a%3D1/x.jsonl.gz");
     }
 }

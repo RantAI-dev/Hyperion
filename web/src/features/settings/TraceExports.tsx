@@ -81,7 +81,9 @@ export function TraceExports({ projectId, canManage }: { projectId: string; canM
                   <td>
                     <div className="export-name">
                       <span className="data">{location(d)}</span>
-                      <span className="faint">{providerName(d)}</span>
+                      <span className="faint">
+                        {providerName(d)}, key {d.credentialHint}
+                      </span>
                     </div>
                   </td>
                   <td>

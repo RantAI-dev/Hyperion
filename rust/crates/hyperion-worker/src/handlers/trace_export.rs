@@ -5,18 +5,23 @@
 //! Redaction happens at ingest, before a row is stored. This handler reads stored rows only, so the
 //! bytes it exports can never be less redacted than the trace API serves.
 use chrono::{DateTime, Utc};
+use hyperion_db::models::export::TraceExportDestination;
 use hyperion_db::models::ops::ClaimedJob;
 use hyperion_db::models::trace::{Span, Trace};
 use hyperion_db::repo::trace_exports;
-use hyperion_providers::s3::{S3Client, S3Config, S3Error};
+use hyperion_providers::s3::{MIN_PART_SIZE, S3Client, S3Config, S3Error};
 use serde::Serialize;
 use serde_json::Value;
 use uuid::Uuid;
 
 use crate::error::JobError;
-use crate::gzip::gzip;
+use crate::gzip::GzipWriter;
 use crate::payloads;
 use crate::worker::Worker;
+
+/// Rows read per page while an object is streamed. A page is bounded by the row size, and the
+/// ingest limits keep a row small; a window of any length is never held in memory at once.
+const PAGE_SIZE: i64 = 100;
 
 /// Handles one export window.
 ///
@@ -45,30 +50,6 @@ pub async fn handle(worker: &Worker, job: &ClaimedJob) -> Result<(), JobError> {
         return Ok(());
     }
 
-    let rows = {
-        let mut tx = worker.db.tenant(job.org_id).await.map_err(JobError::from)?;
-        let traces = trace_exports::traces_in_window(
-            &mut tx,
-            job.org_id,
-            destination.project_id,
-            payload.window_start,
-            payload.window_end,
-        )
-        .await
-        .map_err(JobError::from)?;
-        let spans = trace_exports::spans_in_window(
-            &mut tx,
-            job.org_id,
-            destination.project_id,
-            payload.window_start,
-            payload.window_end,
-        )
-        .await
-        .map_err(JobError::from)?;
-        tx.commit().await.map_err(JobError::from)?;
-        (traces, spans)
-    };
-
     let config = config_for(worker, &destination)?;
     worker
         .config
@@ -84,23 +65,26 @@ pub async fn handle(worker: &Worker, job: &ClaimedJob) -> Result<(), JobError> {
     let trace_key = format!("traces/dt={day}/hour={hour}/{window}.jsonl.gz");
     let span_key = format!("spans/dt={day}/hour={hour}/{window}.jsonl.gz");
 
-    let trace_rows = rows
-        .0
-        .into_iter()
-        .map(TraceRecord::from)
-        .collect::<Vec<_>>();
-    let span_rows = rows.1.into_iter().map(SpanRecord::from).collect::<Vec<_>>();
-    let trace_object = gzip(&json_lines(&trace_rows)?);
-    let span_object = gzip(&json_lines(&span_rows)?);
-
-    client
-        .put_object_auto(&trace_key, &trace_object, "application/gzip")
-        .await
-        .map_err(upload_error)?;
-    client
-        .put_object_auto(&span_key, &span_object, "application/gzip")
-        .await
-        .map_err(upload_error)?;
+    stream_traces(
+        worker,
+        job.org_id,
+        &destination,
+        &client,
+        &trace_key,
+        payload.window_start,
+        payload.window_end,
+    )
+    .await?;
+    stream_spans(
+        worker,
+        job.org_id,
+        &destination,
+        &client,
+        &span_key,
+        payload.window_start,
+        payload.window_end,
+    )
+    .await?;
 
     let mut tx = worker.db.tenant(job.org_id).await.map_err(JobError::from)?;
     let moved = trace_exports::mark_exported(
@@ -130,7 +114,7 @@ async fn current_destination(
     worker: &Worker,
     job: &ClaimedJob,
     id: Uuid,
-) -> Result<Option<hyperion_db::models::export::TraceExportDestination>, JobError> {
+) -> Result<Option<TraceExportDestination>, JobError> {
     let mut tx = worker.db.tenant(job.org_id).await.map_err(JobError::from)?;
     let destination = trace_exports::get(&mut tx, job.org_id, id)
         .await
@@ -139,10 +123,7 @@ async fn current_destination(
     Ok(destination)
 }
 
-fn config_for(
-    worker: &Worker,
-    destination: &hyperion_db::models::export::TraceExportDestination,
-) -> Result<S3Config, JobError> {
+fn config_for(worker: &Worker, destination: &TraceExportDestination) -> Result<S3Config, JobError> {
     let cipher = worker.cipher()?;
     let access_key_id = cipher
         .decrypt(&destination.access_key_id_ciphertext)
@@ -174,15 +155,258 @@ fn window_parts(start: DateTime<Utc>) -> (String, String, String) {
     )
 }
 
-fn json_lines<T: Serialize>(rows: &[T]) -> Result<Vec<u8>, JobError> {
-    let mut out = Vec::new();
-    for row in rows {
-        serde_json::to_writer(&mut out, row).map_err(|error| {
-            JobError::broken(format!("an export row could not be serialized: {error}"))
-        })?;
-        out.push(b'\n');
+/// Streams one traces object: pages the rows, feeds each JSON line into the gzip writer, and
+/// uploads a part as soon as the writer has one. Only a page and a part are held in memory.
+async fn stream_traces(
+    worker: &Worker,
+    org_id: Uuid,
+    destination: &TraceExportDestination,
+    client: &S3Client,
+    key: &str,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+) -> Result<u16, JobError> {
+    let mut writer = GzipWriter::new();
+    let mut uploader = ObjectUploader::new(client, destination.id, key, MIN_PART_SIZE);
+    let mut after: Option<(DateTime<Utc>, Uuid)> = None;
+    loop {
+        let page = match traces_page(worker, org_id, destination.project_id, from, to, after).await
+        {
+            Ok(page) => page,
+            Err(error) => {
+                uploader.abort().await;
+                return Err(error);
+            }
+        };
+        if page.is_empty() {
+            break;
+        }
+        let count = page.len();
+        let next = page.last().map(|row| (row.created_at, row.id));
+        for row in page {
+            let line = match serde_json::to_vec(&TraceRecord::from(row)) {
+                Ok(line) => line,
+                Err(error) => {
+                    uploader.abort().await;
+                    return Err(JobError::broken(format!(
+                        "an export row could not be serialized: {error}"
+                    )));
+                }
+            };
+            writer.write(&line);
+            writer.write(b"\n");
+            while let Some(part) = writer.take_part(MIN_PART_SIZE) {
+                if let Err(error) = uploader.push(&part).await {
+                    return Err(upload_error(error));
+                }
+            }
+        }
+        after = next;
+        if count < usize::try_from(PAGE_SIZE).unwrap_or(usize::MAX) {
+            break;
+        }
     }
-    Ok(out)
+    uploader
+        .push(&writer.finish())
+        .await
+        .map_err(upload_error)?;
+    uploader.finish().await.map_err(upload_error)
+}
+
+/// Streams one spans object, with the same paging and part policy as the traces object.
+async fn stream_spans(
+    worker: &Worker,
+    org_id: Uuid,
+    destination: &TraceExportDestination,
+    client: &S3Client,
+    key: &str,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+) -> Result<u16, JobError> {
+    let mut writer = GzipWriter::new();
+    let mut uploader = ObjectUploader::new(client, destination.id, key, MIN_PART_SIZE);
+    let mut after: Option<(DateTime<Utc>, Uuid)> = None;
+    loop {
+        let page = match spans_page(worker, org_id, destination.project_id, from, to, after).await {
+            Ok(page) => page,
+            Err(error) => {
+                uploader.abort().await;
+                return Err(error);
+            }
+        };
+        if page.is_empty() {
+            break;
+        }
+        let count = page.len();
+        let next = page.last().map(|row| (row.created_at, row.id));
+        for row in page {
+            let line = match serde_json::to_vec(&SpanRecord::from(row)) {
+                Ok(line) => line,
+                Err(error) => {
+                    uploader.abort().await;
+                    return Err(JobError::broken(format!(
+                        "an export row could not be serialized: {error}"
+                    )));
+                }
+            };
+            writer.write(&line);
+            writer.write(b"\n");
+            while let Some(part) = writer.take_part(MIN_PART_SIZE) {
+                if let Err(error) = uploader.push(&part).await {
+                    return Err(upload_error(error));
+                }
+            }
+        }
+        after = next;
+        if count < usize::try_from(PAGE_SIZE).unwrap_or(usize::MAX) {
+            break;
+        }
+    }
+    uploader
+        .push(&writer.finish())
+        .await
+        .map_err(upload_error)?;
+    uploader.finish().await.map_err(upload_error)
+}
+
+async fn traces_page(
+    worker: &Worker,
+    org_id: Uuid,
+    project_id: Uuid,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+    after: Option<(DateTime<Utc>, Uuid)>,
+) -> Result<Vec<Trace>, JobError> {
+    let mut tx = worker.db.tenant(org_id).await.map_err(JobError::from)?;
+    let page = trace_exports::traces_page(&mut tx, org_id, project_id, from, to, after, PAGE_SIZE)
+        .await
+        .map_err(JobError::from)?;
+    tx.commit().await.map_err(JobError::from)?;
+    Ok(page)
+}
+
+async fn spans_page(
+    worker: &Worker,
+    org_id: Uuid,
+    project_id: Uuid,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+    after: Option<(DateTime<Utc>, Uuid)>,
+) -> Result<Vec<Span>, JobError> {
+    let mut tx = worker.db.tenant(org_id).await.map_err(JobError::from)?;
+    let page = trace_exports::spans_page(&mut tx, org_id, project_id, from, to, after, PAGE_SIZE)
+        .await
+        .map_err(JobError::from)?;
+    tx.commit().await.map_err(JobError::from)?;
+    Ok(page)
+}
+
+/// Writes one object through the S3 client, starting a multipart upload only when the first full
+/// part exists. A failure aborts the upload; the abort is logged with the destination, bucket, key
+/// and upload id, because a lingering upload is an operator problem.
+struct ObjectUploader<'a> {
+    client: &'a S3Client,
+    destination_id: Uuid,
+    key: String,
+    part_size: usize,
+    buffer: Vec<u8>,
+    upload_id: Option<String>,
+    parts: Vec<(usize, String)>,
+}
+
+impl<'a> ObjectUploader<'a> {
+    fn new(client: &'a S3Client, destination_id: Uuid, key: &str, part_size: usize) -> Self {
+        Self {
+            client,
+            destination_id,
+            key: key.to_owned(),
+            part_size,
+            buffer: Vec::new(),
+            upload_id: None,
+            parts: Vec::new(),
+        }
+    }
+
+    async fn push(&mut self, bytes: &[u8]) -> Result<(), S3Error> {
+        self.buffer.extend_from_slice(bytes);
+        while self.buffer.len() >= self.part_size {
+            let part: Vec<u8> = self.buffer.drain(..self.part_size).collect();
+            if let Err(error) = self.send_part(&part).await {
+                self.abort().await;
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    async fn send_part(&mut self, part: &[u8]) -> Result<(), S3Error> {
+        let upload_id = match self.upload_id.clone() {
+            Some(upload_id) => upload_id,
+            None => {
+                let upload_id = self.client.begin_multipart(&self.key).await?;
+                self.upload_id = Some(upload_id.clone());
+                upload_id
+            }
+        };
+        let number = self.parts.len() + 1;
+        let etag = self
+            .client
+            .upload_part(&self.key, &upload_id, number, part)
+            .await?;
+        self.parts.push((number, etag));
+        Ok(())
+    }
+
+    async fn abort(&mut self) {
+        if let Some(upload_id) = self.upload_id.take()
+            && let Err(error) = self.client.abort_multipart(&self.key, &upload_id).await
+        {
+            tracing::warn!(
+                destination_id = %self.destination_id,
+                bucket = %self.client.config().bucket,
+                key = %self.key,
+                upload_id = %upload_id,
+                error = %error,
+                "could not abort an incomplete multipart upload"
+            );
+        }
+    }
+
+    async fn finish(mut self) -> Result<u16, S3Error> {
+        let Some(upload_id) = self.upload_id.take() else {
+            return self
+                .client
+                .put_object(&self.key, &self.buffer, "application/gzip")
+                .await;
+        };
+        if !self.buffer.is_empty() {
+            let number = self.parts.len() + 1;
+            match self
+                .client
+                .upload_part(&self.key, &upload_id, number, &self.buffer)
+                .await
+            {
+                Ok(etag) => self.parts.push((number, etag)),
+                Err(error) => {
+                    self.upload_id = Some(upload_id);
+                    self.abort().await;
+                    return Err(error);
+                }
+            }
+        }
+        match self
+            .client
+            .complete_multipart(&self.key, &upload_id, &self.parts)
+            .await
+        {
+            Ok(status) => Ok(status),
+            Err(error) => {
+                self.upload_id = Some(upload_id);
+                self.abort().await;
+                Err(error)
+            }
+        }
+    }
 }
 
 fn upload_error(error: S3Error) -> JobError {

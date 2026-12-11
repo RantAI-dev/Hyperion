@@ -321,6 +321,7 @@ impl Fixture {
                 prefix,
                 access_key_id_ciphertext: &access,
                 secret_access_key_ciphertext: &secret,
+                credential_hint: "…-key",
                 path_style: true,
                 schedule,
                 is_enabled: true,
@@ -357,6 +358,34 @@ impl Fixture {
         .bind(self.org)
         .bind(self.project)
         .bind(trace_id)
+        .bind(created_at)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        id
+    }
+
+    /// A trace with a large explicit input, for the streaming-upload test.
+    pub async fn trace_at_with_input(
+        &self,
+        trace_id: &str,
+        created_at: DateTime<Utc>,
+        input_bytes: i32,
+    ) -> Uuid {
+        let id = Uuid::now_v7();
+        let mut tx = self.db().tenant(self.org).await.unwrap();
+        sqlx::query(
+            "insert into traces
+               (id, org_id, project_id, trace_id, name, status, input, output, started_at,
+                created_at)
+             values ($1, $2, $3, $4, 'trace', 'ok', repeat('x', $5), 'answer', $6, $6)",
+        )
+        .bind(id)
+        .bind(self.org)
+        .bind(self.project)
+        .bind(trace_id)
+        .bind(input_bytes)
         .bind(created_at)
         .execute(&mut *tx)
         .await

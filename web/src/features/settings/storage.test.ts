@@ -16,6 +16,7 @@ const stored = (over: Partial<TraceExportDestination>): TraceExportDestination =
   region: "ap-southeast-3",
   bucket: "traces",
   prefix: "",
+  credentialHint: "…WXYZ",
   pathStyle: false,
   schedule: "hourly",
   isEnabled: true,

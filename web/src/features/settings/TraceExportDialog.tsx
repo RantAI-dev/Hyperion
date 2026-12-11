@@ -271,7 +271,11 @@ export function TraceExportDialog({
         <div className="form-row">
           <Field
             label="Access key ID"
-            hint={isEdit ? "Stored encrypted. Leave both keys empty to keep them." : undefined}
+            hint={
+              isEdit
+                ? `Stored encrypted (${destination.credentialHint}). Leave both keys empty to keep them.`
+                : undefined
+            }
             error={
               err?.fieldError("accessKeyId") ?? (pairError && !hasAccess ? pairError : undefined)
             }

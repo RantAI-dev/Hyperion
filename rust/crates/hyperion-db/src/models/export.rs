@@ -20,6 +20,8 @@ pub struct TraceExportDestination {
     /// AES-256-GCM `nonce || ciphertext`; never leaves the server, so it is never serialized.
     #[serde(skip_serializing)]
     pub secret_access_key_ciphertext: Vec<u8>,
+    /// The access key id's last four characters as `"…WXYZ"`, written at save time.
+    pub credential_hint: String,
     pub path_style: bool,
     /// `hourly` or `daily`; validated by the table's check constraint.
     pub schedule: String,

@@ -167,6 +167,7 @@ async fn create_destination(
 
     let access_ciphertext = encrypt(&state, request.access_key_id.as_bytes())?;
     let secret_ciphertext = encrypt(&state, request.secret_access_key.as_bytes())?;
+    let credential_hint = credential_hint(&request.access_key_id);
     let watermark = first_window(request.schedule.as_str(), Utc::now());
     let mut tx = state.db().tenant(access.org_id).await?;
     let destination = trace_exports::create(
@@ -180,6 +181,7 @@ async fn create_destination(
             prefix: &prefix,
             access_key_id_ciphertext: &access_ciphertext,
             secret_access_key_ciphertext: &secret_ciphertext,
+            credential_hint: &credential_hint,
             path_style: request.path_style.unwrap_or(false),
             schedule: &request.schedule,
             is_enabled: request.is_enabled.unwrap_or(true),
@@ -255,7 +257,7 @@ async fn update_destination(
     check_prefix(&mut check, &prefix);
     check.one_of("/schedule", &schedule, &SCHEDULES);
 
-    let (access_ciphertext, secret_ciphertext) = match (
+    let (access_ciphertext, secret_ciphertext, credential_hint) = match (
         request.access_key_id.as_deref(),
         request.secret_access_key.as_deref(),
     ) {
@@ -270,25 +272,27 @@ async fn update_destination(
             (
                 encrypt(&state, access_key_id.as_bytes())?,
                 encrypt(&state, secret_access_key.as_bytes())?,
+                credential_hint(access_key_id),
             )
         }
         (None, None) => (
             existing.access_key_id_ciphertext.clone(),
             existing.secret_access_key_ciphertext.clone(),
+            existing.credential_hint.clone(),
         ),
         (Some(_), None) => {
             check.push(
                 "/secretAccessKey",
                 "Provide both accessKeyId and secretAccessKey, or neither.",
             );
-            (Vec::new(), Vec::new())
+            (Vec::new(), Vec::new(), String::new())
         }
         (None, Some(_)) => {
             check.push(
                 "/accessKeyId",
                 "Provide both accessKeyId and secretAccessKey, or neither.",
             );
-            (Vec::new(), Vec::new())
+            (Vec::new(), Vec::new(), String::new())
         }
     };
     check.finish()?;
@@ -305,6 +309,7 @@ async fn update_destination(
             prefix: &prefix,
             access_key_id_ciphertext: &access_ciphertext,
             secret_access_key_ciphertext: &secret_ciphertext,
+            credential_hint: &credential_hint,
             path_style: request.path_style.unwrap_or(existing.path_style),
             schedule: &schedule,
             is_enabled: request.is_enabled.unwrap_or(existing.is_enabled),
@@ -548,6 +553,17 @@ fn check_credential(check: &mut Validation, field: &str, value: &str, max: usize
             &format!("Use 1 to {max} visible characters, with no spaces."),
         );
     }
+}
+
+/// The access key id's last four characters as `"…WXYZ"`, written at save time so a read path
+/// never decrypts the ciphertext to show which pair is stored.
+fn credential_hint(access_key_id: &str) -> String {
+    let count = access_key_id.chars().count();
+    let tail: String = access_key_id
+        .chars()
+        .skip(count.saturating_sub(4))
+        .collect();
+    format!("…{tail}")
 }
 
 /// The start of the first window: the current hour or day, so a destination never asks for the

@@ -26,8 +26,11 @@ Embed token claims: `{ "iss": "<embedKeyId>", "org": "<orgId>", "project": "<pro
 
 ## Health
 
-- `GET /health` → `200 {"status":"ok"}`
+All four are unversioned and need no credentials.
+
+- `GET /health` and `GET /healthz` → `200 {"status":"ok"}` (liveness; checks nothing)
 - `GET /ready` → `200 {"status":"ok","checks":{"postgres":"ok"}}` or `503 {"status":"degraded",…}`
+- `GET /readyz` → `200 {"status":"ok"}`, or `503 unavailable` in the standard error body while Postgres is unreachable
 
 ## Auth and identity
 
@@ -290,19 +293,28 @@ exports each completed window as gzip JSON Lines. The credentials are encrypted 
   address goes through the same egress rule as targets and webhooks. `bucket` follows the S3 rules
   (3–63 lower-case letters, digits, dots or hyphens); `prefix` is a path of letters, digits, `.`,
   `-`, `_` and single slashes, without `.` or `..` segments.
-- Destination: `{id, projectId, endpoint, region, bucket, prefix, pathStyle, schedule, isEnabled,
-  watermark, lastExportedAt, lastError, createdAt, updatedAt}`. `watermark` is the start of the next
-  window; `lastError` is a short fixed sentence set when the queue gave up, `null` after a success.
-  No response ever carries `accessKeyId`, `secretAccessKey` or their ciphertext.
+- Destination: `{id, projectId, endpoint, region, bucket, prefix, credentialHint, pathStyle,
+  schedule, isEnabled, watermark, lastExportedAt, lastError, createdAt, updatedAt}`. `watermark` is
+  the start of the next window; `lastError` is a short fixed sentence set when the queue gave up,
+  `null` after a success. `credentialHint` is the access key id's last four characters as `"…WXYZ"`,
+  written when the pair is saved so a read never decrypts it. No response ever carries
+  `accessKeyId`, `secretAccessKey` or their ciphertext.
+- Changing `endpoint`, `bucket` or `prefix` keeps `watermark`. The new location receives windows from
+  that point on, never the project's history; change the destination deliberately.
 - `POST …/trace-exports/{id}/test` writes a tiny object under `{prefix}/_hyperion-test/` and deletes
   it → `200 {isOk: true, status}` with the provider's write status. A refusal is
   `502 upstream_failed` with `details.providerStatus`; a provider timeout is `504 timeout`.
-- A due window is `[watermark, watermark + 1h|24h)`, exported once it has fully elapsed. The objects
-  are `{prefix}/traces/dt=YYYY-MM-DD/hour=HH/{window}.jsonl.gz` and the same under `spans/`, where
+- A due window is `[watermark, next boundary)`: the next full hour for `hourly`, the next midnight UTC
+  for `daily`. A misaligned watermark (a schedule change) exports one partial window to that boundary
+  and is aligned from then on. The window is queued only after the boundary plus
+  `HYPERION_TRACE_EXPORT_LAG_SECONDS` (default 15 minutes), so a transaction that started inside the
+  window can still commit and be seen. **Remaining limit:** a transaction open longer than the lag
+  can still be missed; the watermark never moves backwards to recover it. The objects are
+  `{prefix}/traces/dt=YYYY-MM-DD/hour=HH/{window}.jsonl.gz` and the same under `spans/`, where
   `{window}` is `YYYYMMDDTHH`. Each line has exactly the Trace or Span JSON above. `createdAt`
   selects the window for both kinds. The watermark moves only after both objects upload; a failed
-  window keeps it, and the fixed object keys make a retry overwrite rather than duplicate. Uploads
-  above 5 MiB use S3 multipart.
+  window keeps it, and the fixed object keys make a retry overwrite rather than duplicate. Rows are
+  paged and uploaded as they stream; objects above 5 MiB use S3 multipart.
 - Redaction runs at ingest before the row is stored, so the export writes the same bytes the trace
   API serves.
 
