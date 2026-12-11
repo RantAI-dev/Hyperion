@@ -2,45 +2,14 @@
 //!
 //! Every variable is documented in `docs/configuration.md`. An invalid value stops the process
 //! with a message naming the variable, never echoing its value.
-use std::borrow::Cow;
-use std::fmt;
-use std::path::PathBuf;
+
 use std::time::Duration;
 
+use hyperion_core::config::{self, Lookup};
 use hyperion_db::crypto::{KeyError, load_key};
 use hyperion_providers::EgressPolicy;
 
-/// Something the environment got wrong.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConfigError {
-    pub variable: &'static str,
-    pub reason: Cow<'static, str>,
-}
-
-impl ConfigError {
-    const fn new(variable: &'static str, reason: &'static str) -> Self {
-        Self {
-            variable,
-            reason: Cow::Borrowed(reason),
-        }
-    }
-
-    /// A reason built at runtime, such as the path a key file was expected at.
-    fn with(variable: &'static str, reason: impl Into<Cow<'static, str>>) -> Self {
-        Self {
-            variable,
-            reason: reason.into(),
-        }
-    }
-}
-
-impl fmt::Display for ConfigError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} {}", self.variable, self.reason)
-    }
-}
-
-impl std::error::Error for ConfigError {}
+pub use hyperion_core::config::ConfigError;
 
 /// The job kinds the worker knows. `kinds` in the config narrows this list.
 pub const ALL_KINDS: [&str; 5] = [
@@ -72,7 +41,8 @@ pub struct WorkerConfig {
     pub stop_timeout_seconds: u64,
     /// `HYPERION_WORKER_RETENTION_DAYS`: trace retention; 0 keeps everything. Default 30.
     pub retention_days: u64,
-    /// `HYPERION_STRICT_EGRESS`: block private networks for targets, judges and webhooks.
+    /// `HYPERION_ALLOW_PRIVATE_NETWORKS`: whether targets, judges and webhooks may reach private
+    /// addresses. `HYPERION_STRICT_EGRESS` is the deprecated inverse.
     pub egress: EgressPolicy,
     /// `HYPERION_ENCRYPTION_KEY`, or `HYPERION_DATA_DIR/encryption.key`. A worker never creates a
     /// key: it must read the one the server wrote, or it decrypts nothing.
@@ -102,7 +72,6 @@ impl std::fmt::Debug for WorkerConfig {
 }
 
 const DEFAULT_CONCURRENCY: usize = 4;
-const DEFAULT_DATA_DIR: &str = "./.hyperion";
 const DEFAULT_POLL_MS: u64 = 1_000;
 const DEFAULT_STALE_SECONDS: i32 = 300;
 const DEFAULT_HEARTBEAT_SECONDS: u64 = 30;
@@ -116,51 +85,64 @@ impl WorkerConfig {
     /// # Errors
     /// [`ConfigError`] naming the first variable that is missing or invalid.
     pub fn from_env() -> Result<Self, ConfigError> {
-        let database_url = match required("HYPERION_DATABASE_URL") {
+        Self::from_lookup(&process_environment)
+    }
+
+    /// Reads the configuration from an injected source. `from_env` is the thin wrapper over the
+    /// process environment; a test supplies a map and never touches `std::env`.
+    ///
+    /// # Errors
+    /// [`ConfigError`] naming the first variable that is missing or invalid.
+    pub fn from_lookup(lookup: Lookup<'_>) -> Result<Self, ConfigError> {
+        let database_url = match config::required(lookup, "HYPERION_DATABASE_URL") {
             Ok(url) => url,
-            Err(_) => required("DATABASE_URL")?,
+            Err(_) => config::required(lookup, "DATABASE_URL")?,
         };
-        let worker_id = optional("HYPERION_WORKER_ID")?.unwrap_or_else(default_worker_id);
-        let concurrency = match optional("HYPERION_WORKER_CONCURRENCY")? {
-            Some(value) => usize::try_from(bounded("HYPERION_WORKER_CONCURRENCY", &value, 1, 64)?)
-                .unwrap_or(DEFAULT_CONCURRENCY),
-            None => DEFAULT_CONCURRENCY,
-        };
-        let kinds = match optional("HYPERION_WORKER_KINDS")? {
+        let worker_id = config::optional(lookup, "HYPERION_WORKER_ID")?
+            .unwrap_or_else(|| default_worker_id(lookup));
+        let concurrency =
+            config::bounded(lookup, "HYPERION_WORKER_CONCURRENCY", 1_usize, 64_usize)?
+                .unwrap_or(DEFAULT_CONCURRENCY);
+        let kinds = match config::optional(lookup, "HYPERION_WORKER_KINDS")? {
             None => ALL_KINDS.iter().map(|kind| (*kind).to_owned()).collect(),
             Some(value) => parse_kinds(&value)?,
         };
-        let poll_interval = Duration::from_millis(match optional("HYPERION_WORKER_POLL_MS")? {
-            Some(value) => bounded("HYPERION_WORKER_POLL_MS", &value, 10, 60_000)? as u64,
-            None => DEFAULT_POLL_MS,
-        });
-        let stale_seconds = match optional("HYPERION_WORKER_STALE_SECONDS")? {
-            Some(value) => bounded("HYPERION_WORKER_STALE_SECONDS", &value, 30, 86_400)?,
-            None => DEFAULT_STALE_SECONDS,
-        };
-        let heartbeat_seconds = match optional("HYPERION_WORKER_HEARTBEAT_SECONDS")? {
-            Some(value) => bounded("HYPERION_WORKER_HEARTBEAT_SECONDS", &value, 5, 3_600)? as u64,
-            None => DEFAULT_HEARTBEAT_SECONDS,
-        };
-        let stop_timeout_seconds = match optional("HYPERION_WORKER_STOP_TIMEOUT_SECONDS")? {
-            Some(value) => bounded("HYPERION_WORKER_STOP_TIMEOUT_SECONDS", &value, 1, 600)? as u64,
-            None => DEFAULT_STOP_TIMEOUT_SECONDS,
-        };
-        let retention_days = match optional("HYPERION_WORKER_RETENTION_DAYS")? {
-            Some(value) => bounded("HYPERION_WORKER_RETENTION_DAYS", &value, 0, 3_650)? as u64,
-            None => DEFAULT_RETENTION_DAYS,
-        };
+        let poll_interval = Duration::from_millis(
+            config::bounded(lookup, "HYPERION_WORKER_POLL_MS", 10_u64, 60_000_u64)?
+                .unwrap_or(DEFAULT_POLL_MS),
+        );
+        let stale_seconds =
+            config::bounded(lookup, "HYPERION_WORKER_STALE_SECONDS", 30_i32, 86_400_i32)?
+                .unwrap_or(DEFAULT_STALE_SECONDS);
+        let heartbeat_seconds = config::bounded(
+            lookup,
+            "HYPERION_WORKER_HEARTBEAT_SECONDS",
+            5_u64,
+            3_600_u64,
+        )?
+        .unwrap_or(DEFAULT_HEARTBEAT_SECONDS);
+        let stop_timeout_seconds = config::bounded(
+            lookup,
+            "HYPERION_WORKER_STOP_TIMEOUT_SECONDS",
+            1_u64,
+            600_u64,
+        )?
+        .unwrap_or(DEFAULT_STOP_TIMEOUT_SECONDS);
+        let retention_days =
+            config::bounded(lookup, "HYPERION_WORKER_RETENTION_DAYS", 0_u64, 3_650_u64)?
+                .unwrap_or(DEFAULT_RETENTION_DAYS);
         check_lease_timing(heartbeat_seconds, stale_seconds)?;
-        let strict_egress = boolean("HYPERION_STRICT_EGRESS")?.unwrap_or(false);
-        let max_body_bytes = match optional("HYPERION_MAX_BODY_BYTES")? {
-            Some(value) => {
-                bounded("HYPERION_MAX_BODY_BYTES", &value, 1_024, 1_073_741_824)? as usize
-            }
-            None => DEFAULT_MAX_BODY_BYTES,
-        };
+        let allow_private_networks = egress_setting(lookup)?;
+        let max_body_bytes = config::bounded(
+            lookup,
+            "HYPERION_MAX_BODY_BYTES",
+            1_024_usize,
+            1_073_741_824_usize,
+        )?
+        .unwrap_or(DEFAULT_MAX_BODY_BYTES);
         let encryption_key = load_key(
-            optional("HYPERION_ENCRYPTION_KEY")?.as_deref(),
-            &data_directory()?,
+            config::optional(lookup, "HYPERION_ENCRYPTION_KEY")?.as_deref(),
+            &config::data_directory(lookup)?,
             false,
         )
         .map_err(key_error)?;
@@ -175,7 +157,7 @@ impl WorkerConfig {
             stop_timeout_seconds,
             retention_days,
             egress: EgressPolicy {
-                allow_private_networks: !strict_egress,
+                allow_private_networks,
                 max_body_bytes,
             },
             encryption_key,
@@ -201,6 +183,34 @@ impl WorkerConfig {
     }
 }
 
+/// `HYPERION_ALLOW_PRIVATE_NETWORKS` is the setting; `HYPERION_STRICT_EGRESS` is the inverse an
+/// existing install may still set. The two must agree, and the deprecated one warns once.
+fn egress_setting(lookup: Lookup<'_>) -> Result<bool, ConfigError> {
+    let strict = config::boolean(lookup, "HYPERION_STRICT_EGRESS")?;
+    let allow = config::boolean(lookup, "HYPERION_ALLOW_PRIVATE_NETWORKS")?;
+    match (allow, strict) {
+        (Some(allow), Some(strict)) => {
+            if allow == strict {
+                return Err(ConfigError::with(
+                    "HYPERION_STRICT_EGRESS",
+                    "must be the inverse of HYPERION_ALLOW_PRIVATE_NETWORKS when both are set",
+                ));
+            }
+            Ok(allow)
+        }
+        (Some(allow), None) => Ok(allow),
+        (None, Some(strict)) => {
+            tracing::warn!(
+                variable = "HYPERION_STRICT_EGRESS",
+                replacement = "HYPERION_ALLOW_PRIVATE_NETWORKS",
+                "deprecated variable; set its replacement instead"
+            );
+            Ok(!strict)
+        }
+        (None, None) => Ok(false),
+    }
+}
+
 /// A beat slower than half the stale window would let the requeue take a job from a worker that is
 /// still running it. The queue stores how many attempts a job gets; there is no second setting.
 fn check_lease_timing(heartbeat_seconds: u64, stale_seconds: i32) -> Result<(), ConfigError> {
@@ -214,8 +224,8 @@ fn check_lease_timing(heartbeat_seconds: u64, stale_seconds: i32) -> Result<(), 
     ))
 }
 
-fn default_worker_id() -> String {
-    let host = optional("HOSTNAME")
+fn default_worker_id(lookup: Lookup<'_>) -> String {
+    let host = config::optional(lookup, "HOSTNAME")
         .ok()
         .flatten()
         .or_else(|| std::fs::read_to_string("/etc/hostname").ok())
@@ -251,87 +261,17 @@ fn parse_kinds(value: &str) -> Result<Vec<String>, ConfigError> {
     Ok(kinds)
 }
 
-fn data_directory() -> Result<PathBuf, ConfigError> {
-    Ok(match optional("HYPERION_DATA_DIR")? {
-        Some(value) => PathBuf::from(value),
-        None => PathBuf::from(DEFAULT_DATA_DIR),
-    })
-}
-
-fn key_error(error: KeyError) -> ConfigError {
-    ConfigError::with("HYPERION_ENCRYPTION_KEY", error.to_string())
-}
-
-fn required(name: &'static str) -> Result<String, ConfigError> {
+fn process_environment(name: &'static str) -> Result<Option<String>, ConfigError> {
     match std::env::var(name) {
-        Ok(value) if !value.trim().is_empty() => Ok(value),
-        Ok(_) => Err(ConfigError::new(name, "must not be empty")),
-        Err(std::env::VarError::NotPresent) => Err(ConfigError::new(name, "is required")),
-        Err(std::env::VarError::NotUnicode(_)) => Err(ConfigError::new(name, "is not valid UTF-8")),
-    }
-}
-
-fn optional(name: &'static str) -> Result<Option<String>, ConfigError> {
-    match std::env::var(name) {
-        Ok(value) if value.trim().is_empty() => Ok(None),
         Ok(value) => Ok(Some(value)),
         Err(std::env::VarError::NotPresent) => Ok(None),
         Err(std::env::VarError::NotUnicode(_)) => Err(ConfigError::new(name, "is not valid UTF-8")),
     }
 }
 
-fn boolean(name: &'static str) -> Result<Option<bool>, ConfigError> {
-    match optional(name)?.as_deref() {
-        None => Ok(None),
-        Some("true") => Ok(Some(true)),
-        Some("false") => Ok(Some(false)),
-        Some(_) => Err(ConfigError::new(name, "must be `true` or `false`")),
-    }
-}
-
-fn bounded(name: &'static str, value: &str, min: i32, max: i32) -> Result<i32, ConfigError> {
-    let parsed = value
-        .parse::<i32>()
-        .map_err(|_| ConfigError::new(name, "is not a whole number"))?;
-    if parsed < min || parsed > max {
-        return Err(ConfigError::new(name, "is outside its allowed range"));
-    }
-    Ok(parsed)
+fn key_error(error: KeyError) -> ConfigError {
+    ConfigError::with("HYPERION_ENCRYPTION_KEY", error.to_string())
 }
 
 #[cfg(test)]
-mod tests {
-    #![allow(clippy::unwrap_used, reason = "tests")]
-    use super::*;
-
-    #[test]
-    fn debug_output_hides_the_key_and_the_database_password() {
-        let mut config = WorkerConfig::for_test("postgres://app:s3cret@db:5432/hyperion");
-        config.encryption_key = b"0123456789abcdef0123456789abcdef".to_vec();
-        let text = format!("{config:?}");
-        assert!(!text.contains("s3cret"), "{text}");
-        assert!(!text.contains("0123456789abcdef"), "{text}");
-        assert!(!text.contains("48, 49, 50"), "{text}");
-        assert!(
-            text.contains("postgres://app:***@db:5432/hyperion"),
-            "{text}"
-        );
-    }
-
-    #[test]
-    fn a_heartbeat_too_slow_for_the_stale_window_is_refused() {
-        assert!(check_lease_timing(30, 300).is_ok());
-        assert!(
-            check_lease_timing(150, 300).is_err(),
-            "half of it is not enough"
-        );
-        assert!(check_lease_timing(200, 300).is_err());
-    }
-
-    #[test]
-    fn kinds_must_be_known_and_not_empty() {
-        assert_eq!(parse_kinds("eval_run, webhook").unwrap().len(), 2);
-        assert!(parse_kinds("eval_run,nope").is_err());
-        assert!(parse_kinds(" , ").is_err());
-    }
-}
+mod tests;

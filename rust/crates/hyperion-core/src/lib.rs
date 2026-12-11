@@ -4,6 +4,7 @@
 pub mod aggregate;
 pub mod assertion;
 pub mod compare;
+pub mod config;
 pub mod gate;
 pub mod import;
 pub mod inherit;

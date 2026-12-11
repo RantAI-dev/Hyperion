@@ -94,6 +94,17 @@ impl TestDb {
         Self { db, name, base }
     }
 
+    /// The URL of this test's database, for a test that starts the binary with only environment
+    /// variables.
+    #[must_use]
+    pub fn url(&self) -> String {
+        self.base
+            .clone()
+            .database(&self.name)
+            .to_url_lossy()
+            .to_string()
+    }
+
     /// Drops the database, closing whatever pools still point at it.
     pub async fn drop_db(&self) {
         drop_database(&self.base, &self.name).await;

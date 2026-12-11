@@ -16,10 +16,9 @@ use tokio::task::JoinSet;
 /// Why the process could not start, or had to stop non-zero.
 #[derive(Debug, thiserror::Error)]
 pub enum ServeError {
+    // The server and the worker share one parsed-error type, so one variant covers both halves.
     #[error("configuration: {0}")]
-    ApiConfig(#[from] hyperion_api::ConfigError),
-    #[error("configuration: {0}")]
-    WorkerConfig(#[from] hyperion_worker::ConfigError),
+    Config(#[from] hyperion_api::ConfigError),
     #[error("database: {0}")]
     Database(#[from] hyperion_db::DbError),
     #[error("server: {0}")]
@@ -35,7 +34,7 @@ impl ServeError {
     #[must_use]
     pub const fn exit_code(&self) -> u8 {
         match self {
-            Self::ApiConfig(_) | Self::WorkerConfig(_) => crate::exit::USAGE,
+            Self::Config(_) => crate::exit::USAGE,
             Self::Api(ApiStartError::Config(_)) => crate::exit::USAGE,
             Self::Database(_) | Self::Api(_) | Self::Worker(_) | Self::Task(_) => {
                 crate::exit::RUN_ERROR

@@ -18,6 +18,7 @@ Read by the server, the worker or both.
 | `HYPERION_ENCRYPTION_KEY` | — (unset) | The AES-256-GCM key for project secrets, embed key secrets and webhook secrets. 64 hex characters (`openssl rand -hex 32`), or base64 of exactly 32 bytes (`openssl rand -base64 32`), standard or URL-safe alphabet, padding optional. When unset or empty, the key is read from `HYPERION_DATA_DIR/encryption.key`. |
 | `HYPERION_DATA_DIR` | `./.hyperion` | Where generated local state lives: the encryption key and the response cache. `hyperion serve` and `hyperion migrate` create `encryption.key` here when no key is configured anywhere: 32 random bytes, base64, mode `0600`, written atomically so two processes starting together agree on one key. `hyperion worker` never creates one. Losing the file makes every stored secret unreadable. |
 | `HYPERION_MAX_BODY_BYTES` | `10485760` (10 MiB) | The server's largest accepted request body, in bytes: a larger body is `413 payload_too_large` (accepts `1` to `1073741824`). The worker uses the same number as the largest upstream response it reads. |
+| `HYPERION_ALLOW_PRIVATE_NETWORKS` | `false` | `true` lets a target, judge or playground call, and a webhook or judge base URL, resolve to a private, loopback or link-local address, including the names `localhost`, `*.localhost`, `*.local` and `*.internal`. Both the server, which refuses such a URL when it is saved, and the worker, which makes the call, read it, so one value governs both. Keep it `false` for hosted instances; a self-hosted instance whose agents live on its own network sets it. Metadata and link-local addresses stay blocked either way. |
 | `RUST_LOG` | `info` | `tracing` filter for the server, the worker and `migrate`. One JSON object per line on stdout. |
 
 ## Server
@@ -33,7 +34,6 @@ Read by the server, the worker or both.
 | `HYPERION_EMBED_DIR` | — (unset) | Directory holding the built embed bundle (`packages/embed/dist`). `GET /embed/hyperion.js` serves `hyperion.js` from it with `Cache-Control: public, max-age=300` and an ETag. Unset means that route is a JSON `404`. |
 | `HYPERION_GUARD_MAX_TEXT_BYTES` | `65536` | The longest `text` the guard routes accept, in bytes; a longer one is `400 invalid_request` at `/text`. Accepts `1` to `104857600`. |
 | `HYPERION_ALLOW_INSECURE_WEBHOOKS` | `false` | `true` lets a webhook use `http://` as well as `https://`. Keep it `false` on an instance reachable from the internet: a signing secret would travel in clear text. |
-| `HYPERION_ALLOW_PRIVATE_NETWORKS` | `false` | `true` lets a target, judge or playground call, and a webhook or judge base URL, resolve to a private, loopback or link-local address, including the names `localhost`, `*.localhost`, `*.local` and `*.internal`. Keep it `false` for hosted instances; a self-hosted instance whose agents live on its own network sets it. Metadata and link-local addresses stay blocked either way. |
 
 ## Worker
 
@@ -47,7 +47,7 @@ Read by the server, the worker or both.
 | `HYPERION_WORKER_HEARTBEAT_SECONDS` | `30` | How often a running job extends its lease (5–3600). |
 | `HYPERION_WORKER_STOP_TIMEOUT_SECONDS` | `30` | On SIGINT or SIGTERM, how long running handlers may finish before they are aborted and their jobs returned to `queued` (1–600). |
 | `HYPERION_WORKER_RETENTION_DAYS` | `30` | Traces and spans older than this are deleted hourly. `0` keeps everything. A project's `settings.retentionDays` overrides it. |
-| `HYPERION_STRICT_EGRESS` | `false` | When `true`, target, judge and webhook calls may not reach loopback, private, CGNAT, unique-local or multicast addresses. Link-local and cloud-metadata addresses are always refused. |
+| `HYPERION_STRICT_EGRESS` | — (unset) | Deprecated: use `HYPERION_ALLOW_PRIVATE_NETWORKS` instead. It keeps working for existing installs: when it is set and the new variable is not, `true` means private networks are refused and `false` means they are allowed, with one deprecation warning at startup. Setting both to disagreeing values stops the worker before it claims any job. Link-local and cloud-metadata addresses are always refused. |
 
 `hyperion worker` refuses to start without a key: it reads `HYPERION_ENCRYPTION_KEY` or the file the
 server wrote, and never invents one, because a key of its own would decrypt nothing.
