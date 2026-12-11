@@ -79,7 +79,21 @@ with tracer.start_as_current_span("get_order_status") as tool:
 
 ## In Hyperion
 
-A root `support-agent` span with the question and final answer, two client `chat gpt-4o-mini`
-spans (provider `openai`, 42/7 tokens each, message text), and a `get_order_status` child with the
-arguments and result. The trace totals 84 input and 14 output tokens; a price for
-`gpt-4o-mini` in the model price table turns that into `costMicroUsd`.
+Two client `chat gpt-4o-mini` spans (provider `openai`, 42/7 tokens each, message text) and a
+`get_order_status` child with the arguments and result. Hyperion derives the question from the
+first chat span and the answer from the second. The trace totals 84 input and 14 output tokens; a
+price for `gpt-4o-mini` in the model price table turns that into `costMicroUsd`.
+
+## Optional: name the turn
+
+The program uses a non-recording context so the two chat calls share one trace without a wrapper
+span. For a named root with explicit text, use a real span instead:
+
+```python
+with tracer.start_as_current_span("support-turn") as turn:
+    turn.set_attribute("hyperion.input", question)
+    # … the calls …
+    turn.set_attribute("hyperion.output", answer)
+```
+
+The explicit values then win over anything derived.

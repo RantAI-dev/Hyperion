@@ -10,7 +10,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::attributes::Mapper;
-use crate::text::{choice_event_text, message_text, user_event_text};
+use crate::text::{choice_event_text, message_text, readable_message_text, user_event_text};
 
 /// Keys that fill a column. They are not repeated in `attributes`, so the large prompt and
 /// completion text is stored once.
@@ -62,6 +62,8 @@ const MAPPED_KEYS: &[&str] = &[
     "ai.toolCall.name",
     "ai.toolCall.args",
     "ai.toolCall.result",
+    "ai.telemetry.metadata.sessionId",
+    "ai.telemetry.metadata.userId",
     "session.id",
     "user.id",
     "enduser.id",
@@ -182,8 +184,11 @@ pub(crate) fn tokens_output(mapper: &Mapper<'_>) -> Option<i64> {
 }
 
 /// The prompt, as the one text a person would read.
+///
+/// `is_tool` keeps a tool span's `input.value`, which is its argument document rather than a
+/// message dump; on a model or agent span the same value is parsed and never returned raw.
 #[must_use]
-pub(crate) fn input(mapper: &Mapper<'_>, events: &[Event]) -> Option<String> {
+pub(crate) fn input(mapper: &Mapper<'_>, events: &[Event], is_tool: bool) -> Option<String> {
     if let Some(text) = mapper.text(&["hyperion.input"]) {
         return Some(text);
     }
@@ -203,16 +208,21 @@ pub(crate) fn input(mapper: &Mapper<'_>, events: &[Event]) -> Option<String> {
     if let Some(text) = mapper.indexed_text("gen_ai.prompt.", ".content") {
         return Some(text);
     }
-    if let Some(text) = mapper.text(&["input.value"]) {
-        return Some(text);
+    if let Some(input) = mapper.value(&["input.value"]) {
+        if is_tool {
+            return mapper.text(&["input.value"]);
+        }
+        if let Some(text) = readable_message_text(input, "user") {
+            return Some(text);
+        }
     }
     if let Some(messages) = mapper.value(&["ai.prompt.messages"])
-        && let Some(text) = message_text(messages, "user")
+        && let Some(text) = readable_message_text(messages, "user")
     {
         return Some(text);
     }
     if let Some(prompt) = mapper.value(&["ai.prompt"])
-        && let Some(text) = message_text(prompt, "user")
+        && let Some(text) = readable_message_text(prompt, "user")
     {
         return Some(text);
     }
@@ -221,7 +231,7 @@ pub(crate) fn input(mapper: &Mapper<'_>, events: &[Event]) -> Option<String> {
 
 /// The completion, or a tool's result when the span is a tool call.
 #[must_use]
-pub(crate) fn output(mapper: &Mapper<'_>, events: &[Event]) -> Option<String> {
+pub(crate) fn output(mapper: &Mapper<'_>, events: &[Event], is_tool: bool) -> Option<String> {
     if let Some(text) = mapper.text(&["hyperion.output"]) {
         return Some(text);
     }
@@ -239,14 +249,24 @@ pub(crate) fn output(mapper: &Mapper<'_>, events: &[Event]) -> Option<String> {
     if let Some(text) = mapper.indexed_text("gen_ai.completion.", ".content") {
         return Some(text);
     }
-    if let Some(text) = mapper.text(&["output.value"]) {
-        return Some(text);
+    if let Some(output) = mapper.value(&["output.value"]) {
+        if is_tool {
+            if let Some(text) = readable_message_text(output, "tool")
+                .or_else(|| readable_message_text(output, "assistant"))
+            {
+                return Some(text);
+            }
+            return mapper.text(&["output.value"]);
+        }
+        if let Some(text) = readable_message_text(output, "assistant") {
+            return Some(text);
+        }
     }
     if let Some(text) = mapper.text(&["ai.response.text"]) {
         return Some(text);
     }
     if let Some(text) = mapper.string(&["gen_ai.tool.call.result"]) {
-        return Some(text);
+        return Some(unquote_json_string(text));
     }
     // The AI SDK stores a tool's result as `JSON.stringify(result)`, so a string arrives with its
     // quotes; the column wants the text a person reads.
@@ -275,6 +295,7 @@ pub(crate) fn session_id(mapper: &Mapper<'_>) -> Option<String> {
         "hyperion.session.id",
         "gen_ai.conversation.id",
         "session.id",
+        "ai.telemetry.metadata.sessionId",
         "langfuse.session.id",
     ])
 }
@@ -286,6 +307,7 @@ pub(crate) fn external_user_id(mapper: &Mapper<'_>) -> Option<String> {
         "hyperion.user.id",
         "enduser.id",
         "user.id",
+        "ai.telemetry.metadata.userId",
         "langfuse.user.id",
     ])
 }
@@ -511,11 +533,11 @@ mod tests {
             ("gen_ai.input.messages", json!("ignored")),
         ]);
         assert_eq!(
-            read(&span, |m| input(m, &[])).as_deref(),
+            read(&span, |m| input(m, &[], false)).as_deref(),
             Some("override in")
         );
         assert_eq!(
-            read(&span, |m| output(m, &[])).as_deref(),
+            read(&span, |m| output(m, &[], false)).as_deref(),
             Some("override out")
         );
     }
@@ -526,7 +548,10 @@ mod tests {
             "gen_ai.input.messages",
             json!([{"role": "user", "parts": [{"type": "text", "content": "question"}]}]),
         )]);
-        assert_eq!(read(&span, |m| input(m, &[])).as_deref(), Some("question"));
+        assert_eq!(
+            read(&span, |m| input(m, &[], false)).as_deref(),
+            Some("question")
+        );
     }
 
     #[test]
@@ -535,7 +560,10 @@ mod tests {
             "gen_ai.output.messages",
             json!([{"role": "assistant", "parts": [{"type": "text", "content": "answer"}]}]),
         )]);
-        assert_eq!(read(&span, |m| output(m, &[])).as_deref(), Some("answer"));
+        assert_eq!(
+            read(&span, |m| output(m, &[], false)).as_deref(),
+            Some("answer")
+        );
     }
 
     #[test]
@@ -545,15 +573,24 @@ mod tests {
             ("gen_ai.prompt.1.content", json!("last")),
             ("gen_ai.completion.0.content", json!("reply")),
         ]);
-        assert_eq!(read(&span, |m| input(m, &[])).as_deref(), Some("last"));
-        assert_eq!(read(&span, |m| output(m, &[])).as_deref(), Some("reply"));
+        assert_eq!(
+            read(&span, |m| input(m, &[], false)).as_deref(),
+            Some("last")
+        );
+        assert_eq!(
+            read(&span, |m| output(m, &[], false)).as_deref(),
+            Some("reply")
+        );
     }
 
     #[test]
     fn openinference_values_are_used() {
         let span = with(&[("input.value", json!("in")), ("output.value", json!("out"))]);
-        assert_eq!(read(&span, |m| input(m, &[])).as_deref(), Some("in"));
-        assert_eq!(read(&span, |m| output(m, &[])).as_deref(), Some("out"));
+        assert_eq!(read(&span, |m| input(m, &[], false)).as_deref(), Some("in"));
+        assert_eq!(
+            read(&span, |m| output(m, &[], false)).as_deref(),
+            Some("out")
+        );
     }
 
     #[test]
@@ -569,11 +606,11 @@ mod tests {
             ("llm.output_messages.0.message.content", json!("the answer")),
         ]);
         assert_eq!(
-            read(&span, |m| input(m, &[])).as_deref(),
+            read(&span, |m| input(m, &[], false)).as_deref(),
             Some("the question")
         );
         assert_eq!(
-            read(&span, |m| output(m, &[])).as_deref(),
+            read(&span, |m| output(m, &[], false)).as_deref(),
             Some("the answer")
         );
     }
@@ -584,7 +621,10 @@ mod tests {
             "ai.prompt.messages",
             json!([{"role": "user", "content": [{"type": "text", "text": "ask"}]}]),
         )]);
-        assert_eq!(read(&span, |m| input(m, &[])).as_deref(), Some("ask"));
+        assert_eq!(
+            read(&span, |m| input(m, &[], false)).as_deref(),
+            Some("ask")
+        );
 
         let tool = with(&[
             ("ai.toolCall.name", json!("get_order_status")),
@@ -593,11 +633,11 @@ mod tests {
         ]);
         assert_eq!(read(&tool, tool_name).as_deref(), Some("get_order_status"));
         assert_eq!(
-            read(&tool, |m| input(m, &[])).as_deref(),
+            read(&tool, |m| input(m, &[], false)).as_deref(),
             Some(r#"{"orderId":"A-1001"}"#)
         );
         assert_eq!(
-            read(&tool, |m| output(m, &[])).as_deref(),
+            read(&tool, |m| output(m, &[], false)).as_deref(),
             Some("done"),
             "a JSON string result loses its quotes"
         );
@@ -610,13 +650,33 @@ mod tests {
     }
 
     #[test]
+    fn a_structured_value_is_not_returned_raw_for_a_model_or_agent_span() {
+        let span = with(&[(
+            "input.value",
+            json!(r#"{"ctx": "<workflows.context.context.Context object at 0x10a2b3c>"}"#),
+        )]);
+        assert_eq!(read(&span, |m| input(m, &[], false)), None);
+        assert_eq!(
+            read(&span, |m| input(m, &[], true)).as_deref(),
+            Some(r#"{"ctx": "<workflows.context.context.Context object at 0x10a2b3c>"}"#),
+            "a tool's argument document is still its input"
+        );
+    }
+
+    #[test]
     fn vercel_prompt_and_response_are_used() {
         let span = with(&[
             ("ai.prompt", json!([{"role": "user", "content": "ask"}])),
             ("ai.response.text", json!("tell")),
         ]);
-        assert_eq!(read(&span, |m| input(m, &[])).as_deref(), Some("ask"));
-        assert_eq!(read(&span, |m| output(m, &[])).as_deref(), Some("tell"));
+        assert_eq!(
+            read(&span, |m| input(m, &[], false)).as_deref(),
+            Some("ask")
+        );
+        assert_eq!(
+            read(&span, |m| output(m, &[], false)).as_deref(),
+            Some("tell")
+        );
     }
 
     #[test]
@@ -628,11 +688,11 @@ mod tests {
         ]);
         assert_eq!(read(&span, tool_name).as_deref(), Some("get_weather"));
         assert_eq!(
-            read(&span, |m| input(m, &[])).as_deref(),
+            read(&span, |m| input(m, &[], false)).as_deref(),
             Some(r#"{"city":"Jakarta"}"#)
         );
         assert_eq!(
-            read(&span, |m| output(m, &[])).as_deref(),
+            read(&span, |m| output(m, &[], false)).as_deref(),
             Some(r#"{"temp":31}"#)
         );
     }
@@ -653,7 +713,7 @@ mod tests {
             dropped_attributes_count: 0,
         }];
         assert_eq!(
-            read(&span, |m| input(m, &events)).as_deref(),
+            read(&span, |m| input(m, &events, false)).as_deref(),
             Some("evented")
         );
     }

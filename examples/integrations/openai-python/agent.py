@@ -16,10 +16,12 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 
 from openai import OpenAI
 from opentelemetry import trace
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+from opentelemetry.trace import NonRecordingSpan, SpanContext, TraceFlags
 from opentelemetry.instrumentation.openai_v2 import OpenAIInstrumentor
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import Span, SpanProcessor, TracerProvider
@@ -93,8 +95,17 @@ def main() -> None:
         }
     ]
 
-    with tracer.start_as_current_span("support-agent") as agent:
-        agent.set_attribute("hyperion.input", QUESTION)
+    # The instrumentor makes each chat call a root of its own unless there is a parent context.
+    # A non-recording context keeps both calls in one trace without exporting a wrapper span.
+    context = NonRecordingSpan(
+        SpanContext(
+            trace_id=int.from_bytes(secrets.token_bytes(16), "big") or 1,
+            span_id=int.from_bytes(secrets.token_bytes(8), "big") or 1,
+            is_remote=False,
+            trace_flags=TraceFlags(TraceFlags.SAMPLED),
+        )
+    )
+    with trace.use_span(context, end_on_exit=False):
         first = client.chat.completions.create(
             model="gpt-4o-mini", messages=messages, tools=tools
         )
@@ -117,7 +128,6 @@ def main() -> None:
         )
         second = client.chat.completions.create(model="gpt-4o-mini", messages=messages)
         answer = second.choices[0].message.content or ""
-        agent.set_attribute("hyperion.output", answer)
         print(answer)
 
     provider.shutdown()

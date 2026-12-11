@@ -27,7 +27,7 @@ python3 agent.py
 
 `invoke_agent agent` wraps two `chat gpt-4o-mini` client spans with `gen_ai.provider.name`,
 `gen_ai.request.model`, `gen_ai.usage.input_tokens`/`output_tokens` and
-`gen_ai.input.messages`/`gen_ai.output.messages`. The tool is `execute_tool get_order_status` with
-`gen_ai.tool.call.arguments` and `gen_ai.tool.call.result`. `conversation_id="demo-session-1"`
-becomes `gen_ai.conversation.id`; a span processor sets `hyperion.user.id`, because Pydantic AI has
-no end-user field. The `support-turn` root span carries the turn's text.
+`gen_ai.input.messages`/`gen_ai.output.messages`. The tool is `get_order_status` (the producer
+names the span `execute_tool get_order_status`). `conversation_id="demo-session-1"` becomes
+`gen_ai.conversation.id`; a span processor sets `hyperion.user.id`, because Pydantic AI has no
+end-user field. Hyperion derives the trace question and answer from the two model calls.

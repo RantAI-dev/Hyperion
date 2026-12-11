@@ -28,8 +28,9 @@ declare them, and its newest `util-genai` no longer has the import path it uses.
 
 ## What the trace looks like
 
-A root `support-agent` span holds `hyperion.input` and `hyperion.output`, the session and user
-ids, and the final answer. Under it are two client spans named `chat gpt-4o-mini` (model, provider,
-42/7 tokens each, message text when `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=SPAN_ONLY`)
-and one internal `get_order_status` span with the arguments and result. The demo is 4 spans, 84
-input and 14 output tokens.
+The program attaches a non-recording context so the two `chat gpt-4o-mini` calls share one trace
+without exporting a wrapper span. Hyperion derives the trace input from the first call's user
+message and the output from the second call's assistant message. Each chat span has the model, provider and 42/7 tokens (and message
+text when `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=SPAN_ONLY`); the
+`get_order_status` child has the arguments and result. The demo is 4 spans, 84 input and 14 output
+tokens.

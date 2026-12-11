@@ -43,23 +43,32 @@ CrewAIInstrumentor().instrument(tracer_provider=provider, use_event_listener=Tru
 ## Session, end user, agent key and version
 
 CrewAI has no session or end-user trace field. A span processor sets `hyperion.session.id` and
-`hyperion.user.id`; a `support-turn` wrapper span carries the question and answer:
+`hyperion.user.id`; it also sets `llm.provider` on model-call spans, because the event listener
+records the model and tokens but not the provider:
 
 ```python
-with tracer.start_as_current_span("support-turn") as turn:
-    turn.set_attribute("hyperion.input", question)
-    result = crew.kickoff()
-    turn.set_attribute("hyperion.output", str(result))
+class DemoIdentity(SpanProcessor):
+    def on_start(self, span: Span, parent_context: object = None) -> None:
+        span.set_attribute("hyperion.session.id", "demo-session-1")
+        span.set_attribute("hyperion.user.id", "demo-user-1")
+        if "llm_call" in span.name:
+            span.set_attribute("llm.provider", "openai")
+
+provider.add_span_processor(DemoIdentity())
 ```
 
-CrewAI's event listener records the model and token counts but not the provider. If you know it,
-set `llm.provider` on the model-call spans in the same processor (the example checks for
-`llm_call` in the span name), or leave the provider unknown; the trace still has the model and
-tokens. `hyperion.target.key` and `hyperion.target.version` go on the resource, as above.
+If you leave the provider off, the trace still has the model and tokens.
+`hyperion.target.key` and `hyperion.target.version` go on the resource, as above.
 
 ## In Hyperion
 
-`support-turn` (root) → `crew.kickoff` → the agent span → two `gpt-4o-mini.llm_call` LLM spans
-with `llm.model_name`, `llm.provider`, 42/7 tokens and `llm.input_messages.*`, plus the
+`crew.kickoff` (root) → the agent span → two `gpt-4o-mini.llm_call` LLM spans with
+`llm.model_name`, `llm.provider`, 42/7 tokens and `llm.input_messages.*`, plus the
 `get_order_status.run` TOOL span. Hyperion names the tool span `get_order_status` from `tool.name`
-and keeps `input.value` / `output.value`. The trace totals 84/14 tokens.
+and keeps `input.value` / `output.value`. The answer comes from the root's final assistant message;
+the question comes from the earliest agent span, so it includes CrewAI's task wrapper around
+`Where is order A-1001?`. The trace totals 84/14 tokens.
+
+## Optional: name the turn
+
+A wrapper span is not needed; the question and answer are already filled in.

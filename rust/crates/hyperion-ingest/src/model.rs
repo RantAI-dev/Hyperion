@@ -119,9 +119,15 @@ pub struct SpanRow {
 ///
 /// - keeping the **earliest** `startedAt` and the **latest** `endedAt`;
 /// - **OR-ing** `hasError`;
-/// - setting the **root fields** (`name`, `input`, `output`, `model`) **only from a delta with
-///   `hasRootSpan`**. A delta without one carries `None` for them and never overwrites the stored
-///   root's fields.
+/// - setting `name` and `model` **only from a delta with `hasRootSpan`**;
+/// - setting `input`/`output` from a delta with `hasRootSpan` (a root's text is explicit and wins),
+///   or from a derived value only while the stored column is still empty. A derived value never
+///   overwrites an explicit one, and a root that arrives in a later batch replaces what was
+///   derived earlier.
+///
+/// A delta without a root still carries `input`/`output` when a model call or agent span can
+/// describe the turn: the latest user message of the earliest such span for input, and the final
+/// assistant text of the latest-ending one for output.
 ///
 /// `hasRootSpan` is true only when the request contains a span whose `parentSpanId` is empty. A
 /// span whose parent is merely absent from this request is not a root: the parent may arrive in a

@@ -28,5 +28,6 @@ The workflow emits many `CHAIN` spans around two `OpenAI.astream_chat` calls; th
 `llm.model_name`, `llm.provider`, 42/7 tokens and `llm.input_messages.*`. `FunctionTool.acall` is a
 `TOOL` span whose `tool.name` is `get_order_status`; Hyperion names the span for the tool, and
 `input.value` / `output.value` hold the arguments and the result. LlamaIndex has no session or
-end-user field, so the `support-turn` root span and a span processor set `hyperion.session.id` and
-`hyperion.user.id`.
+end-user field, so a span processor sets `hyperion.session.id` and `hyperion.user.id`. Its workflow
+state is written as Python object text, which Hyperion never uses as trace text; the question and
+answer come from the model calls.

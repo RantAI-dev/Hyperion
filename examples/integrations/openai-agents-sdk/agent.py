@@ -78,11 +78,7 @@ async def main() -> None:
         model="gpt-4o-mini",
         tools=[get_order_status],
     )
-    tracer = trace.get_tracer("hyperion.example.openai_agents")
-    with tracer.start_as_current_span("support-turn") as turn:
-        turn.set_attribute("hyperion.input", QUESTION)
-        result = await Runner.run(agent, QUESTION)
-        turn.set_attribute("hyperion.output", result.final_output)
+    result = await Runner.run(agent, QUESTION)
     print(result.final_output)
     provider.shutdown()
 

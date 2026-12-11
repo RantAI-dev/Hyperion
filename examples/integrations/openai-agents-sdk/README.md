@@ -28,6 +28,6 @@ python3 agent.py
 OpenInference records the agent as `Agent workflow` → `support-agent` → `turn` → `response`; the
 two `response` spans are `LLM` with `llm.model_name`, `llm.system`, 42/7 tokens and
 `llm.input_messages.*`. The tool is a `TOOL` span named `get_order_status` with `input.value` and
-`output.value`. The program's `support-turn` span is the root and carries the turn's text plus
-`hyperion.session.id` and `hyperion.user.id`, because the SDK has no session or end-user trace
-field.
+`output.value`. The SDK has no session or end-user trace field, so a span processor puts
+`hyperion.session.id` and `hyperion.user.id` on every span; Hyperion derives the trace text from
+the earliest response's user message and the latest response's answer.

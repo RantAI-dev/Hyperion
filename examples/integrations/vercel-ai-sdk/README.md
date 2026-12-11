@@ -31,6 +31,6 @@ npm start
 `ai.generateText` is the root model span; two `ai.generateText.doGenerate` children are the model
 calls with `ai.model.id`, `ai.model.provider`, `ai.usage.promptTokens`/`completionTokens` and
 `ai.prompt.messages`. `ai.toolCall` is the tool span with `ai.toolCall.name`, `.args` and
-`.result`; Hyperion names it `get_order_status`. The program's `support-turn` span is the trace
-root and holds the text plus `hyperion.session.id` and `hyperion.user.id`, which the AI SDK has no
-session field for.
+`.result`; Hyperion names it `get_order_status`. `experimental_telemetry.metadata` writes
+`ai.telemetry.metadata.sessionId` and `ai.telemetry.metadata.userId`, which Hyperion reads as the
+session and end user; `ai.generateText` is the trace root with the prompt and answer.

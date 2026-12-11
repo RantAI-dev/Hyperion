@@ -47,21 +47,29 @@ Agent.instrument_all()
 result = await agent.run(question, conversation_id="demo-session-1")
 ```
 
-There is no end-user field. Set `hyperion.user.id` with a span processor, and put the turn's text
-on a wrapper span so the trace has a readable prompt and answer:
+There is no end-user field. Set `hyperion.user.id` with a span processor:
 
 ```python
-with tracer.start_as_current_span("support-turn") as turn:
-    turn.set_attribute("hyperion.input", question)
-    result = await agent.run(question, conversation_id="demo-session-1")
-    turn.set_attribute("hyperion.output", result.output)
+from opentelemetry.sdk.trace import Span, SpanProcessor
+
+class DemoUser(SpanProcessor):
+    def on_start(self, span: Span, parent_context: object = None) -> None:
+        span.set_attribute("hyperion.user.id", "demo-user-1")
+
+provider.add_span_processor(DemoUser())
 ```
 
 `hyperion.target.key` and `hyperion.target.version` go on the resource, as above.
 
 ## In Hyperion
 
-`invoke_agent agent` wraps two `chat gpt-4o-mini` CLIENT spans with `gen_ai.provider.name`,
-`gen_ai.request.model`, `gen_ai.usage.input_tokens`/`output_tokens`, and
-`gen_ai.input.messages`/`gen_ai.output.messages`. The tool is `execute_tool get_order_status` with
-`gen_ai.tool.call.arguments` and `gen_ai.tool.call.result`. The trace totals 84/14 tokens.
+`invoke_agent agent` (root) wraps two `chat gpt-4o-mini` CLIENT spans with
+`gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.usage.input_tokens`/`output_tokens`, and
+`gen_ai.input.messages`/`gen_ai.output.messages`. The tool is `get_order_status` (the producer
+names the span `execute_tool get_order_status`) with `gen_ai.tool.call.arguments` and
+`gen_ai.tool.call.result`. Hyperion takes the question and answer from the two model calls. The
+trace totals 84/14 tokens.
+
+## Optional: name the turn
+
+A wrapper span is not needed; add one only if you want a named root.

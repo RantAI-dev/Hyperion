@@ -27,5 +27,6 @@ The instrumentor's default mode wraps crews and tools but not model calls, so th
 `use_event_listener=True`; that is what adds the two `gpt-4o-mini.llm_call` spans with
 `llm.model_name`, `llm.token_count.*` and `llm.input_messages.*`. The event listener sends no
 provider, so a span processor adds `llm.provider` on those spans. `get_order_status.run` is the
-`TOOL` span; Hyperion names it `get_order_status`. A `support-turn` root span carries the text and
-`hyperion.session.id` / `hyperion.user.id`, which CrewAI has no field for.
+`TOOL` span; Hyperion names it `get_order_status`. CrewAI has no session or end-user field, so a
+span processor sets `hyperion.session.id` and `hyperion.user.id`. The `crew.kickoff` root holds the
+final answer; the question comes from the earliest agent/model span.

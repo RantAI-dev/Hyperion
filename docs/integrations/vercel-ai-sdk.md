@@ -46,30 +46,31 @@ tool result back for the final answer.
 
 ## Session, end user, agent key and version
 
-The AI SDK has no session or end-user field. Wrap the call in an application span, which also
-carries the turn's text:
+The AI SDK has no session field on the span, but `experimental_telemetry.metadata` writes
+`ai.telemetry.metadata.<key>` attributes, and Hyperion reads `sessionId` and `userId`:
 
 ```ts
-const tracer = trace.getTracer("support-agent");
-await tracer.startActiveSpan("support-turn", async (span) => {
-  span.setAttribute("hyperion.session.id", "demo-session-1");
-  span.setAttribute("hyperion.user.id", "demo-user-1");
-  span.setAttribute("hyperion.input", question);
-  const result = await generateText(/* … */);
-  span.setAttribute("hyperion.output", result.text);
-  span.end();
-});
+experimental_telemetry: {
+  isEnabled: true,
+  functionId: "support-agent",
+  metadata: { sessionId: "demo-session-1", userId: "demo-user-1" },
+},
 ```
 
 `hyperion.target.key` and `hyperion.target.version` go on the resource, as above.
 
 ## In Hyperion
 
-`support-turn` (root) → `ai.generateText` → two `ai.generateText.doGenerate` spans with
-`ai.model.id`, `ai.model.provider`, `ai.usage.promptTokens`/`completionTokens` and
-`ai.prompt.messages`, plus the `ai.toolCall` span with `ai.toolCall.name`, `.args` and `.result`.
-Hyperion names the tool span `get_order_status` and totals 84/14 tokens.
+`ai.generateText` (root) → two `ai.generateText.doGenerate` spans with `ai.model.id`,
+`ai.model.provider`, `ai.usage.promptTokens`/`completionTokens` and `ai.prompt.messages`, plus the
+`ai.toolCall` span with `ai.toolCall.name`, `.args` and `.result`. Hyperion names the tool span
+`get_order_status` and totals 84/14 tokens. The root's `ai.prompt` and `ai.response.text` give the
+trace its question and answer.
 
-AI SDK 7 moved this to `@ai-sdk/otel` and the GenAI attributes; pin 5 if you need the `ai.*`
-names above. The GenAI names work in Hyperion too, so upgrading is safe; the attribute names in
-your dashboards change.
+AI SDK 7 moved telemetry to `@ai-sdk/otel` and the GenAI attributes; see
+[vercel-ai-sdk-7.md](vercel-ai-sdk-7.md) for that version. Pin 5 if you need the `ai.*` names
+above.
+
+## Optional: name the turn
+
+A wrapper span is only for a named turn; the root already carries the text.

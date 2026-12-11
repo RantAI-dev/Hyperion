@@ -12,7 +12,6 @@
  */
 
 import { createOpenAI } from "@ai-sdk/openai";
-import { trace } from "@opentelemetry/api";
 import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-http";
 import { resourceFromAttributes } from "@opentelemetry/resources";
 import { NodeSDK } from "@opentelemetry/sdk-node";
@@ -43,36 +42,30 @@ const openai = createOpenAI({
 });
 
 async function main(): Promise<void> {
-  const tracer = trace.getTracer("hyperion.example.vercel");
-  const answer = await tracer.startActiveSpan("support-turn", async (span) => {
-    // The AI SDK has no session or end-user field, so this app span carries the ids.
-    span.setAttribute("hyperion.session.id", SESSION_ID);
-    span.setAttribute("hyperion.user.id", USER_ID);
-    span.setAttribute("hyperion.input", QUESTION);
-    const result = await generateText({
-      model: openai("gpt-4o-mini"),
-      prompt: QUESTION,
-      tools: {
-        get_order_status: tool({
-          description: "Look up one order's status.",
-          inputSchema: jsonSchema<{ orderId: string }>({
-            type: "object",
-            properties: { orderId: { type: "string" } },
-            required: ["orderId"],
-            additionalProperties: false,
-          }),
-          execute: async ({ orderId }) =>
-            `Order ${orderId} has shipped and will arrive tomorrow.`,
+  const result = await generateText({
+    model: openai("gpt-4o-mini"),
+    prompt: QUESTION,
+    tools: {
+      get_order_status: tool({
+        description: "Look up one order's status.",
+        inputSchema: jsonSchema<{ orderId: string }>({
+          type: "object",
+          properties: { orderId: { type: "string" } },
+          required: ["orderId"],
+          additionalProperties: false,
         }),
-      },
-      stopWhen: stepCountIs(3),
-      experimental_telemetry: { isEnabled: true, functionId: "support-agent" },
-    });
-    span.setAttribute("hyperion.output", result.text);
-    span.end();
-    return result.text;
+        execute: async ({ orderId }) =>
+          `Order ${orderId} has shipped and will arrive tomorrow.`,
+      }),
+    },
+    stopWhen: stepCountIs(3),
+    experimental_telemetry: {
+      isEnabled: true,
+      functionId: "support-agent",
+      metadata: { sessionId: SESSION_ID, userId: USER_ID },
+    },
   });
-  console.log(answer);
+  console.log(result.text);
 }
 
 main()

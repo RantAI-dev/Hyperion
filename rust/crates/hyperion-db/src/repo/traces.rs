@@ -485,8 +485,8 @@ pub async fn upsert_span(
 }
 
 /// The change one export makes to a trace row. The API maps a decoded delta onto it; the same
-/// merge rule applies: root text only from a request that carried a root span, earlier start and
-/// later end, and context fields never cleared.
+/// merge rule applies: root text replaces derived text, a derived value only fills an empty column,
+/// earlier start and later end, and context fields never cleared.
 pub struct NewTraceDelta<'a> {
     pub trace_id: &'a str,
     pub has_root_span: bool,
@@ -506,9 +506,10 @@ pub struct NewTraceDelta<'a> {
     pub ended_at: Option<DateTime<Utc>>,
 }
 
-/// Merges one delta into the trace row, following the merge rule on [`NewTraceDelta`]. The second
-/// value is true when the row was created by this call, which is what a "new finished trace" means
-/// for online evaluation.
+/// Merges one delta into the trace row, following the merge rule on [`NewTraceDelta`]. Root text
+/// replaces derived text; a delta without a root only fills an empty `input`/`output`, so a derived
+/// value never overwrites an explicit one. The second value is true when the row was created by
+/// this call, which is what a "new finished trace" means for online evaluation.
 ///
 /// # Errors
 /// A driver error.
@@ -583,8 +584,18 @@ pub async fn upsert_trace(
                environment = coalesce(environment, $7),
                run_id = coalesce(run_id, $8),
                name = case when $9 then $10 else name end,
-               input = case when $9 then coalesce($11, input) else input end,
-               output = case when $9 then coalesce($12, output) else output end,
+               -- A root span's text is explicit and replaces anything derived earlier. A derived
+               -- value only fills an empty column, so it can never overwrite an explicit one.
+               input = case
+                 when $9 then coalesce($11, input)
+                 when input is null then $11
+                 else input
+               end,
+               output = case
+                 when $9 then coalesce($12, output)
+                 when output is null then $12
+                 else output
+               end,
                model = case when $9 then coalesce($13, model) else model end,
                status = case when $14 then 'error' else status end,
                tags = (

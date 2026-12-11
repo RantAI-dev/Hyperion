@@ -71,17 +71,13 @@ def main() -> None:
         temperature=0,
     )
     agent = create_agent(model, [get_order_status], name="support-agent")
-    tracer = trace.get_tracer("hyperion.example.langgraph")
-    with tracer.start_as_current_span("support-turn") as turn:
-        turn.set_attribute("hyperion.input", QUESTION)
-        result = agent.invoke(
-            {"messages": [{"role": "user", "content": QUESTION}]},
-            config={
-                "configurable": {"thread_id": SESSION_ID},
-                "metadata": {"session_id": SESSION_ID, "user_id": USER_ID},
-            },
-        )
-        turn.set_attribute("hyperion.output", result["messages"][-1].content)
+    result = agent.invoke(
+        {"messages": [{"role": "user", "content": QUESTION}]},
+        config={
+            "configurable": {"thread_id": SESSION_ID},
+            "metadata": {"session_id": SESSION_ID, "user_id": USER_ID},
+        },
+    )
     print(result["messages"][-1].content)
     provider.shutdown()
 

@@ -29,6 +29,123 @@ pub(crate) fn message_text(raw: &Value, role: &str) -> Option<String> {
     messages_text(value, role, 0)
 }
 
+/// Message text from any JSON-shaped producer document: OpenInference `input.value` /
+/// `output.value` (`application/json`), a LangChain serialized message dump, or a Responses API
+/// object. A plain string is still itself; a framework's internal object with no message in it is
+/// `None`, so the raw dump can never become the trace text.
+#[must_use]
+pub(crate) fn readable_message_text(raw: &Value, role: &str) -> Option<String> {
+    if let Value::String(text) = raw
+        && looks_like_object_repr(text)
+    {
+        return None;
+    }
+    message_text(raw, role).or_else(|| serialized_message_text(raw, role))
+}
+
+/// A Python object turned into text by `repr` or `str`. LlamaIndex writes workflow state and
+/// messages this way, including memory addresses; it is never the text a person asked for.
+fn looks_like_object_repr(text: &str) -> bool {
+    text.contains(" object at 0x")
+        || text.contains("ChatMessage(role=<MessageRole.")
+        || [
+            "StopEvent(result=",
+            "AgentInput(",
+            "AgentOutput(",
+            "AgentSetup(",
+            "ToolCallResult(",
+        ]
+        .iter()
+        .any(|prefix| text.starts_with(prefix))
+}
+
+/// The last message for `role` anywhere in a serialized structure.
+pub(crate) fn serialized_message_text(raw: &Value, role: &str) -> Option<String> {
+    let mut found = None;
+    walk_messages(raw, role, 0, &mut found);
+    found
+}
+
+fn walk_messages(value: &Value, role: &str, depth: usize, found: &mut Option<String>) {
+    if depth >= MAX_DEPTH {
+        return;
+    }
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                walk_messages(item, role, depth + 1, found);
+            }
+        }
+        Value::Object(map) => {
+            if let Some(written) = written_role(map)
+                && role_name_matches(written, role)
+            {
+                if let Some(text) = serialized_message_content(map, depth + 1)
+                    && !text.trim().is_empty()
+                {
+                    *found = Some(text);
+                }
+                return;
+            }
+            for item in map.values() {
+                walk_messages(item, role, depth + 1, found);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The role a serialized message object names, directly or inside LangChain's `kwargs` / `data`.
+fn written_role(map: &serde_json::Map<String, Value>) -> Option<&str> {
+    map.get("role")
+        .or_else(|| map.get("type"))
+        .and_then(Value::as_str)
+        .filter(|written| is_role_word(written))
+        .or_else(|| {
+            map.get("kwargs")
+                .and_then(|kwargs| kwargs.get("type"))
+                .and_then(Value::as_str)
+                .filter(|written| is_role_word(written))
+        })
+        .or_else(|| {
+            map.get("data")
+                .and_then(|data| data.get("type"))
+                .and_then(Value::as_str)
+                .filter(|written| is_role_word(written))
+        })
+}
+
+fn is_role_word(written: &str) -> bool {
+    matches!(
+        written.to_ascii_lowercase().as_str(),
+        "user" | "human" | "assistant" | "ai" | "model" | "system" | "tool" | "function"
+    )
+}
+
+/// The content of a serialized message object, in the shapes LangChain, OpenInference and the
+/// Responses API use.
+fn serialized_message_content(
+    map: &serde_json::Map<String, Value>,
+    depth: usize,
+) -> Option<String> {
+    let mut holders: Vec<&serde_json::Map<String, Value>> = vec![map];
+    for key in ["data", "kwargs"] {
+        if let Some(nested) = map.get(key).and_then(Value::as_object) {
+            holders.push(nested);
+        }
+    }
+    for holder in holders {
+        if let Some(content) = holder.get("content") {
+            return message_content(content, depth + 1);
+        }
+        if let Some(text) = holder.get("text").and_then(Value::as_str) {
+            return Some(text.to_owned());
+        }
+    }
+    map.get("message")
+        .and_then(|message| message_content(message, depth + 1))
+}
+
 /// The text of the last event named `gen_ai.user.message` (OpenTelemetry's older events), or of
 /// the prompt event OpenLLMetry sent. The event's `content` attribute holds the text.
 #[must_use]
@@ -101,7 +218,7 @@ fn role_matches(message: &Value, role: &str) -> bool {
 pub(crate) fn role_name_matches(written: &str, role: &str) -> bool {
     let written = written.to_ascii_lowercase();
     written == role
-        || (role == "assistant" && written == "model")
+        || (role == "assistant" && matches!(written.as_str(), "model" | "ai"))
         || (role == "user" && written == "human")
 }
 
@@ -113,7 +230,9 @@ fn message_content(message: &Value, depth: usize) -> Option<String> {
         return Some(text.clone());
     }
     if !message.is_object() {
-        return text_of(message);
+        // A serialized array or number is not a message; returning its JSON would put a
+        // framework's internal structure into the prompt column.
+        return None;
     }
     if let Some(parts) = message.get("parts").and_then(Value::as_array) {
         return join_parts(parts, depth + 1);
@@ -125,6 +244,7 @@ fn message_content(message: &Value, depth: usize) -> Option<String> {
         None => message
             .get("text")
             .and_then(Value::as_str)
+            .or_else(|| message.get("prompt").and_then(Value::as_str))
             .map(str::to_owned),
     }
 }
@@ -267,5 +387,50 @@ mod tests {
         let events = vec![event("other", &[("content", "no")])];
         assert_eq!(user_event_text(&events), None);
         assert_eq!(choice_event_text(&events), None);
+    }
+
+    #[test]
+    fn a_python_object_repr_is_not_readable_text() {
+        let raw = json!(
+            "StopEvent(result=AgentOutput(response=ChatMessage(role=<MessageRole.ASSISTANT: 'assistant'>)))"
+        );
+        assert_eq!(readable_message_text(&raw, "assistant"), None);
+        let address = json!("<workflows.context.context.Context object at 0x10a2b3c>");
+        assert_eq!(readable_message_text(&address, "user"), None);
+    }
+
+    #[test]
+    fn a_langchain_dump_yields_the_final_assistant_text() {
+        let raw = json!([{
+            "graph": null,
+            "update": {"messages": [
+                {"type": "ai", "data": {"content": "", "type": "ai"}},
+                {"type": "tool", "data": {"content": "tool said", "type": "tool"}},
+                {"type": "ai", "data": {"content": "final answer", "type": "ai"}}
+            ]}
+        }]);
+        assert_eq!(
+            readable_message_text(&raw, "assistant").as_deref(),
+            Some("final answer")
+        );
+        assert_eq!(
+            readable_message_text(&raw, "user"),
+            None,
+            "no user message in the dump"
+        );
+    }
+
+    #[test]
+    fn a_langchain_constructor_message_is_read() {
+        let raw = json!({"messages": [[{
+            "lc": 1,
+            "type": "constructor",
+            "id": ["langchain", "schema", "messages", "HumanMessage"],
+            "kwargs": {"content": "the question", "type": "human"}
+        }]]});
+        assert_eq!(
+            readable_message_text(&raw, "user").as_deref(),
+            Some("the question")
+        );
     }
 }

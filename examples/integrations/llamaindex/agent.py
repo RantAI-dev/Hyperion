@@ -74,13 +74,8 @@ async def main() -> None:
         llm=llm,
         system_prompt="Answer the user's question with the order tool.",
     )
-    tracer = trace.get_tracer("hyperion.example.llamaindex")
-    with tracer.start_as_current_span("support-turn") as turn:
-        turn.set_attribute("hyperion.input", QUESTION)
-        result = await agent.run(QUESTION)
-        answer = str(result)
-        turn.set_attribute("hyperion.output", answer)
-    print(answer)
+    result = await agent.run(QUESTION)
+    print(result)
     provider.shutdown()
 
 

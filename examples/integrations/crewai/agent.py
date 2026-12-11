@@ -89,11 +89,7 @@ def main() -> None:
         agent=agent,
     )
     crew = Crew(agents=[agent], tasks=[task], process=Process.sequential, verbose=False)
-    tracer = trace.get_tracer("hyperion.example.crewai")
-    with tracer.start_as_current_span("support-turn") as turn:
-        turn.set_attribute("hyperion.input", QUESTION)
-        result = crew.kickoff()
-        turn.set_attribute("hyperion.output", str(result))
+    result = crew.kickoff()
     print(result)
     provider.shutdown()
 

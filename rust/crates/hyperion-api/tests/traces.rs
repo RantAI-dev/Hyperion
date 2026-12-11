@@ -197,6 +197,136 @@ async fn a_json_export_round_trips_into_a_trace_with_spans() {
 }
 
 #[tokio::test]
+async fn a_root_that_arrives_later_replaces_derived_trace_text() {
+    let setup = setup().await;
+    let trace_id = "aabbccddeeff00112233445566778898";
+
+    let derived = json!({
+        "resourceSpans": [{"scopeSpans": [{"spans": [{
+            "traceId": trace_id,
+            "spanId": "aaaa111122223333",
+            "parentSpanId": "9999999999999999",
+            "name": "chat",
+            "kind": 3,
+            "startTimeUnixNano": START_NANOS.to_string(),
+            "endTimeUnixNano": (START_NANOS + DURATION_NANOS).to_string(),
+            "attributes": [
+                attribute_string("gen_ai.operation.name", "chat"),
+                attribute_string(
+                    "gen_ai.input.messages",
+                    r#"[{"role":"user","parts":[{"type":"text","content":"derived question"}]}]"#,
+                ),
+                attribute_string(
+                    "gen_ai.output.messages",
+                    r#"[{"role":"assistant","parts":[{"type":"text","content":"derived answer"}]}]"#,
+                ),
+            ],
+        }]}]}]
+    });
+    let first = setup
+        .app
+        .send_bytes(
+            axum::http::Method::POST,
+            "/otlp/v1/traces",
+            derived.to_string().into_bytes(),
+            Auth::Bearer(&setup.key),
+            &json_headers(),
+        )
+        .await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.body);
+
+    let loaded = setup
+        .app
+        .get(
+            &format!("/v1/projects/{}/traces/{trace_id}", setup.project_id),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(loaded.status, StatusCode::OK, "{}", loaded.body);
+    let body = loaded.json();
+    assert_eq!(body["input"], "derived question");
+    assert_eq!(body["output"], "derived answer");
+    assert_eq!(body["sessionId"], Value::Null);
+
+    // The root arrives in a later batch and is explicit, so it replaces what was derived.
+    let explicit = json!({
+        "resourceSpans": [{"scopeSpans": [{"spans": [{
+            "traceId": trace_id,
+            "spanId": "1111111111111111",
+            "name": "agent",
+            "startTimeUnixNano": START_NANOS.to_string(),
+            "endTimeUnixNano": (START_NANOS + DURATION_NANOS).to_string(),
+            "attributes": [
+                attribute_string("hyperion.input", "explicit question"),
+                attribute_string("hyperion.output", "explicit answer"),
+                attribute_string("hyperion.session.id", "sess-late"),
+            ],
+        }]}]}]
+    });
+    let second = setup
+        .app
+        .send_bytes(
+            axum::http::Method::POST,
+            "/otlp/v1/traces",
+            explicit.to_string().into_bytes(),
+            Auth::Bearer(&setup.key),
+            &json_headers(),
+        )
+        .await;
+    assert_eq!(second.status, StatusCode::OK, "{}", second.body);
+
+    // A later child-only batch is derived text and must not overwrite the explicit root.
+    let later = json!({
+        "resourceSpans": [{"scopeSpans": [{"spans": [{
+            "traceId": trace_id,
+            "spanId": "bbbb111122223333",
+            "parentSpanId": "1111111111111111",
+            "name": "chat",
+            "kind": 3,
+            "startTimeUnixNano": (START_NANOS + DURATION_NANOS).to_string(),
+            "endTimeUnixNano": (START_NANOS + DURATION_NANOS * 2).to_string(),
+            "attributes": [
+                attribute_string("gen_ai.operation.name", "chat"),
+                attribute_string(
+                    "gen_ai.input.messages",
+                    r#"[{"role":"user","parts":[{"type":"text","content":"late derived question"}]}]"#,
+                ),
+                attribute_string(
+                    "gen_ai.output.messages",
+                    r#"[{"role":"assistant","parts":[{"type":"text","content":"late derived answer"}]}]"#,
+                ),
+            ],
+        }]}]}]
+    });
+    let third = setup
+        .app
+        .send_bytes(
+            axum::http::Method::POST,
+            "/otlp/v1/traces",
+            later.to_string().into_bytes(),
+            Auth::Bearer(&setup.key),
+            &json_headers(),
+        )
+        .await;
+    assert_eq!(third.status, StatusCode::OK, "{}", third.body);
+
+    let final_reply = setup
+        .app
+        .get(
+            &format!("/v1/projects/{}/traces/{trace_id}", setup.project_id),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(final_reply.status, StatusCode::OK, "{}", final_reply.body);
+    let final_body = final_reply.json();
+    assert_eq!(final_body["input"], "explicit question");
+    assert_eq!(final_body["output"], "explicit answer");
+    assert_eq!(final_body["sessionId"], "sess-late");
+
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_protobuf_export_is_answered_in_protobuf() {
     let setup = setup().await;
     let trace_id = hex::decode("00112233445566778899aabbccddeeff").unwrap();

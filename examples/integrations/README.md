@@ -12,7 +12,8 @@ session and user. The guide for each is in [`docs/integrations/`](../../docs/int
 | `llamaindex/` | LlamaIndex + OpenInference |
 | `crewai/` | CrewAI + OpenInference |
 | `pydantic-ai/` | Pydantic AI built-in telemetry |
-| `vercel-ai-sdk/` | Vercel AI SDK + `experimental_telemetry` |
+| `vercel-ai-sdk/` | Vercel AI SDK 5 + `experimental_telemetry` (`ai.*`) |
+| `vercel-ai-sdk-7/` | Vercel AI SDK 7 + `@ai-sdk/otel` (GenAI) |
 
 [`capture/`](capture/) is the recording tool that wrote the fixtures in
 `rust/crates/hyperion-ingest/tests/fixtures/`; it is not part of `scripts/check.sh`.

@@ -148,7 +148,8 @@ fn parsed_span(
     });
     // Columns read every attribute; the per-span cap applies only to what is stored as JSON, so
     // a flood of custom keys cannot evict the model, token or cost keys.
-    let mapper = Mapper::new(&span_attributes, resource);
+    let mapper =
+        Mapper::with_max_message_index(&span_attributes, resource, limits.max_message_index);
 
     // Attribute-derived column values are capped like any other attribute; prompt and completion
     // text gets the larger text limit because it is what a person reads.
@@ -159,10 +160,11 @@ fn parsed_span(
     let provider = mapping::provider(&mapper);
     let tokens_input = mapping::tokens_input(&mapper);
     let tokens_output = mapping::tokens_output(&mapper);
-    let input =
-        mapping::input(&mapper, &span.events).map(|text| truncate(&text, limits.max_text_bytes));
-    let output =
-        mapping::output(&mapper, &span.events).map(|text| truncate(&text, limits.max_text_bytes));
+    let is_tool = operation.as_deref() == Some("execute_tool");
+    let input = mapping::input(&mapper, &span.events, is_tool)
+        .map(|text| truncate(&text, limits.max_text_bytes));
+    let output = mapping::output(&mapper, &span.events, is_tool)
+        .map(|text| truncate(&text, limits.max_text_bytes));
 
     // Pricing sees the model string as the producer sent it, not the stored, capped copy. A
     // negative price is not a credit; it is treated as no price at all.
@@ -193,7 +195,7 @@ fn parsed_span(
     // OpenInference or LlamaIndex wrapper name ("FunctionTool.acall", "get_order_status.run")
     // hides the one thing a person filters by.
     let tool_name = mapping::tool_name(&mapper);
-    let raw_name = if operation.as_deref() == Some("execute_tool") {
+    let raw_name = if is_tool {
         tool_name
             .as_deref()
             .filter(|name| !name.trim().is_empty())
@@ -421,8 +423,14 @@ fn delta(
         name: root
             .map(|parsed| parsed.row.name.clone())
             .filter(|name| !name.is_empty()),
-        input: root.and_then(|parsed| parsed.row.input.clone()),
-        output: root.and_then(|parsed| parsed.row.output.clone()),
+        // A root's own text wins. Without it, the turn is described by its model calls: the
+        // earliest one holds the user's question, the latest-ending one holds the answer.
+        input: root
+            .and_then(|parsed| parsed.row.input.clone())
+            .or_else(|| derived_input(spans)),
+        output: root
+            .and_then(|parsed| parsed.row.output.clone())
+            .or_else(|| derived_output(spans)),
         model: root.and_then(|parsed| parsed.row.model.clone()),
         session_id: pick(context, spans, |parsed| parsed.session_id.clone()),
         external_user_id: pick(context, spans, |parsed| parsed.external_user_id.clone()),
@@ -470,6 +478,40 @@ fn empty_delta(trace_id: &str) -> TraceDelta {
 /// earliest started wins, then the smallest span id, so the choice is stable.
 fn root_fields<'a>(spans: &[&'a ParsedSpan]) -> Option<&'a ParsedSpan> {
     choose(spans, |parsed| parsed.row.parent_span_id.is_none())
+}
+
+/// A span that can describe the turn: a model call or an agent invocation.
+fn is_conversation_span(parsed: &ParsedSpan) -> bool {
+    matches!(
+        parsed.row.operation.as_deref(),
+        Some("chat" | "text_completion" | "invoke_agent")
+    )
+}
+
+/// The user's question from the earliest model-call or agent span that has one. Its stored input
+/// is already the latest user message of that span, so a long conversation does not leak an
+/// earlier turn into the trace.
+fn derived_input(spans: &[&ParsedSpan]) -> Option<String> {
+    choose(spans, |parsed| {
+        is_conversation_span(parsed) && parsed.row.input.is_some()
+    })
+    .and_then(|parsed| parsed.row.input.clone())
+}
+
+/// The final answer from the latest-ending model-call or agent span that has one. A tool-call
+/// turn has no text output, so it cannot become the trace's answer.
+fn derived_output(spans: &[&ParsedSpan]) -> Option<String> {
+    spans
+        .iter()
+        .copied()
+        .filter(|parsed| is_conversation_span(parsed) && parsed.row.output.is_some())
+        .max_by(|left, right| {
+            left.row
+                .ended_at
+                .cmp(&right.row.ended_at)
+                .then_with(|| right.row.span_id.cmp(&left.row.span_id))
+        })
+        .and_then(|parsed| parsed.row.output.clone())
 }
 
 /// The topmost span of this request, used for trace context (session, environment and the like).

@@ -27,7 +27,7 @@ python3 agent.py
 
 `session_id` in the run metadata becomes OpenInference's `session.id` on every span, so the session
 is set the framework's way; LangChain has no end-user field, so `hyperion.user.id` is added by a
-span processor. The `support-agent` graph span is the agent; its two `ChatOpenAI` spans are `LLM`
-with `llm.model_name`, `llm.provider`, 42/7 tokens and `llm.input_messages.*`; the
-`get_order_status` span is `TOOL` with `input.value` and `output.value`. A `support-turn` root span
-carries the turn's text.
+span processor. The `support-agent` graph span is the root agent; its two `ChatOpenAI` spans are
+`LLM` with `llm.model_name`, `llm.provider`, 42/7 tokens and `llm.input_messages.*`; the
+`get_order_status` span is `TOOL` with `input.value` and `output.value`. Hyperion reads the
+question from the root's message document and the answer from the latest model call.

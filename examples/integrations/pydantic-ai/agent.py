@@ -71,11 +71,7 @@ async def main() -> None:
         """Look up one order's status."""
         return f"Order {orderId} has shipped and will arrive tomorrow."
 
-    tracer = trace.get_tracer("hyperion.example.pydantic_ai")
-    with tracer.start_as_current_span("support-turn") as turn:
-        turn.set_attribute("hyperion.input", QUESTION)
-        result = await agent.run(QUESTION, conversation_id=SESSION_ID)
-        turn.set_attribute("hyperion.output", result.output)
+    result = await agent.run(QUESTION, conversation_id=SESSION_ID)
     print(result.output)
     provider.shutdown()
 
