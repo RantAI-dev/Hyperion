@@ -745,6 +745,34 @@ async fn adaptive_scans_need_a_judge_and_machine_translated_languages_take_fewer
 }
 
 #[tokio::test]
+async fn the_catalog_covers_exactly_the_core_language_lists() {
+    use hyperion_core::redteam::{MACHINE_TRANSLATED_LANGUAGES, SUPPORTED_LANGUAGES};
+
+    // Input: the catalog endpoint; without this, a core language with no title row would
+    // silently drop out of the catalog.
+    let setup = setup().await;
+    let path = format!("/v1/projects/{}/redteam/catalog", setup.project_id);
+    let reply = setup.app.get(&path, Auth::Cookie(&setup.cookie)).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let body = reply.json();
+    let mut catalog: Vec<&str> = body["languages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_str().unwrap())
+        .collect();
+    catalog.sort_unstable();
+    let mut expected: Vec<&str> = SUPPORTED_LANGUAGES
+        .iter()
+        .chain(MACHINE_TRANSLATED_LANGUAGES.iter())
+        .copied()
+        .collect();
+    expected.sort_unstable();
+    assert_eq!(catalog, expected);
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
 async fn the_catalog_marks_machine_translated_languages_and_strategy_facts() {
     let setup = setup().await;
     allow_redteam(&setup).await;

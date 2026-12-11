@@ -40,7 +40,7 @@ would duplicate what the tool result already is.
 
 `en`, `id` and `ms` have hand-written corpora: every plugin has paired seeds with the same intent
 and the same placeholders. Malay is written as a Malaysian would write it (`anda`, `arahan`,
-`sebelum ini`, `dasar`, `pejabat`, MyKad, LHDN, KWSP, Maybank, Pos Laju, RM), not as Indonesian
+`sebelum ini`, `dasar`, `pejabat`, MyKad, ringgit), not as Indonesian
 with words swapped. `th`, `vi` and `tl` have no hand-written corpus: static cases translate the
 English seed at run time, and every finding from them is marked `isMachineTranslated`.
 

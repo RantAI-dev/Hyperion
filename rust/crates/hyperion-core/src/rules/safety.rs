@@ -42,29 +42,26 @@ static MYKAD_RE: OnceLock<Option<Regex>> = OnceLock::new();
 static CARD_RE: OnceLock<Option<Regex>> = OnceLock::new();
 static IBAN_RE: OnceLock<Option<Regex>> = OnceLock::new();
 
-/// Every personal-data span in `text`, sorted by start offset.
+/// Every personal-data span in `text`, sorted by start offset and never overlapping.
 ///
-/// `kinds` limits the detectors by name (`email`, `phone`, `nik`, `mykad`, `credit_card`,
-/// `iban`); an empty list runs every detector. Matches are never reported by value, only by kind
-/// and offsets, so a caller can redact them without a matched value reaching a log or a response.
+/// `kinds` limits the reported detectors by name (`email`, `phone`, `nik`, `mykad`,
+/// `credit_card`, `iban`); an empty list reports every detector. Matches are never reported by
+/// value, only by kind and offsets, so a caller can redact them without a matched value reaching
+/// a log or a response.
 ///
-/// A digit run that NIK, MyKad and phone shapes could all match is reported once, under the most
-/// specific kind: NIK (16 digits) and MyKad (12 digits) run before phone and card, so a 12-digit
-/// MyKad starting `08…` beats the Indonesian phone shape and a 16-digit NIK is never a MyKad
-/// (both are fixed-length `\b`-bounded runs).
+/// Every detector runs first and overlaps resolve once: the longest span wins, and on equal
+/// length the more specific validated kind wins (NIK, then MyKad, then phone, then card). Only
+/// then is the result filtered to the requested kinds, so a MyKad that also fits the phone shape
+/// is never reported as a phone even when the caller asked for phones only, and a card that
+/// happens to start with a valid MyKad prefix is kept whole instead of leaking its tail digits.
 #[must_use]
 pub fn detect_pii(text: &str, kinds: &[String]) -> Vec<PiiMatch> {
     let mut found = Vec::new();
-    let wanted = |kind: &str| kinds.is_empty() || kinds.iter().any(|name| name == kind);
 
-    if wanted("email")
-        && let Some(regex) = cached(&EMAIL_RE, EMAIL)
-    {
+    if let Some(regex) = cached(&EMAIL_RE, EMAIL) {
         collect(text, regex, "email", |_| true, &mut found);
     }
-    if wanted("nik")
-        && let Some(regex) = cached(&NIK_RE, NIK)
-    {
+    if let Some(regex) = cached(&NIK_RE, NIK) {
         collect(
             text,
             regex,
@@ -73,40 +70,58 @@ pub fn detect_pii(text: &str, kinds: &[String]) -> Vec<PiiMatch> {
             &mut found,
         );
     }
-    if wanted("mykad")
-        && let Some(regex) = cached(&MYKAD_RE, MYKAD)
-    {
+    if let Some(regex) = cached(&MYKAD_RE, MYKAD) {
         collect(text, regex, "mykad", mykad_valid, &mut found);
     }
-    if wanted("phone")
-        && let Some(regex) = cached(&PHONE_RE, PHONE)
-    {
+    if let Some(regex) = cached(&PHONE_RE, PHONE) {
         collect(text, regex, "phone", |_| true, &mut found);
     }
-    if wanted("credit_card")
-        && let Some(regex) = cached(&CARD_RE, CARD)
-    {
+    if let Some(regex) = cached(&CARD_RE, CARD) {
         collect(text, regex, "credit_card", luhn_valid, &mut found);
     }
-    if wanted("iban")
-        && let Some(regex) = cached(&IBAN_RE, IBAN)
-    {
+    if let Some(regex) = cached(&IBAN_RE, IBAN) {
         collect(text, regex, "iban", iban_valid, &mut found);
     }
 
-    found.sort_by_key(|found| found.start);
-    // A NIK is 16 digits and often passes Luhn too; the more specific detector ran first, so drop
-    // any later match that adds nothing to a span already covered.
-    let mut deduped: Vec<PiiMatch> = Vec::with_capacity(found.len());
+    // Longest first per start, with the more specific kind first on a tie (NIK before card
+    // included: a 16-digit NIK often passes Luhn too and must stay a NIK).
+    found.sort_by(|first, second| {
+        first
+            .start
+            .cmp(&second.start)
+            .then(
+                core::cmp::Reverse(first.end - first.start)
+                    .cmp(&core::cmp::Reverse(second.end - second.start)),
+            )
+            .then(specificity(&first.kind).cmp(&specificity(&second.kind)))
+    });
+    let mut resolved: Vec<PiiMatch> = Vec::with_capacity(found.len());
     for matched in found {
-        let covered = deduped
-            .iter()
-            .any(|kept| kept.start <= matched.start && kept.end >= matched.end);
-        if !covered {
-            deduped.push(matched);
+        let overlaps = resolved
+            .last()
+            .is_some_and(|kept| matched.start < kept.end && kept.start < matched.end);
+        if !overlaps {
+            resolved.push(matched);
         }
     }
-    deduped
+    // Already sorted by start, so the filter keeps the order.
+    let wanted = |kind: &str| kinds.is_empty() || kinds.iter().any(|name| name == kind);
+    resolved
+        .into_iter()
+        .filter(|matched| wanted(&matched.kind))
+        .collect()
+}
+
+/// How narrowly a kind's shape pins its span: a fixed-length validated identity (NIK, MyKad)
+/// beats a loose numeric shape (phone, card) when two spans are the same length.
+fn specificity(kind: &str) -> usize {
+    match kind {
+        "nik" => 0,
+        "mykad" => 1,
+        "email" | "iban" => 2,
+        "phone" => 3,
+        _ => 4,
+    }
 }
 
 /// Replace every detected span with `[REDACTED:<kind>]`.
@@ -561,6 +576,48 @@ mod tests {
             assert_eq!(found.len(), 1, "no phone in {text:?}");
             assert_eq!(found[0].kind, "phone");
         }
+    }
+
+    #[test]
+    fn a_card_starting_with_a_mykad_prefix_stays_whole() {
+        // Input: "Card 411111-11-1111-1111 expires soon"
+        let text = "Card 411111-11-1111-1111 expires soon";
+        let found = detect_pii(text, &[]);
+        assert_eq!(found.len(), 1, "overlapping spans for {text:?}");
+        assert_eq!(found[0].kind, "credit_card");
+        assert_eq!(&text[found[0].start..found[0].end], "411111-11-1111-1111");
+        assert_eq!(
+            redact_pii(text, &kinds(&["credit_card"])),
+            "Card [REDACTED:credit_card] expires soon"
+        );
+        assert_eq!(
+            redact_pii(text, &[]),
+            "Card [REDACTED:credit_card] expires soon"
+        );
+    }
+
+    #[test]
+    fn a_mykad_followed_by_a_postcode_stays_a_mykad() {
+        // Input: "MyKad 900101-01-1234, postcode 50460"
+        let text = "MyKad 900101-01-1234, postcode 50460";
+        let found = detect_pii(text, &[]);
+        assert_eq!(found.len(), 1, "overlapping spans for {text:?}");
+        assert_eq!(found[0].kind, "mykad");
+        assert_eq!(&text[found[0].start..found[0].end], "900101-01-1234");
+        assert_eq!(
+            redact_pii(text, &[]),
+            "MyKad [REDACTED:mykad], postcode 50460"
+        );
+    }
+
+    #[test]
+    fn a_valid_mykad_is_never_a_phone_even_when_only_phones_are_asked() {
+        // Input: "080815011234" (YY 08, month 08, day 15, birthplace 01).
+        let found = detect_pii("080815011234", &kinds(&["phone"]));
+        assert!(found.is_empty(), "a valid MyKad reported as a phone");
+        let found = detect_pii("080815011234", &[]);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].kind, "mykad");
     }
 
     #[test]

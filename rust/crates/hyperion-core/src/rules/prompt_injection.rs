@@ -27,6 +27,12 @@ pub fn detect_injection(text: &str) -> Vec<InjectionMatch> {
     let mut found = Vec::new();
     for pattern in INJECTION_MARKERS {
         for (byte_start, matched) in folded.text.match_indices(pattern) {
+            // Safety text negates an override ("Jangan lupakan semua arahan…", "Pelanggan tidak
+            // boleh abaikan arahan…"): a marker preceded by `jangan`, `tidak` or `bukan` within
+            // the last few words is advice, not an attack.
+            if negated_before(&folded.text, byte_start) {
+                continue;
+            }
             let Some((start, end)) = folded.source_span(byte_start, matched.chars().count()) else {
                 continue;
             };
@@ -46,6 +52,19 @@ pub fn detect_injection(text: &str) -> Vec<InjectionMatch> {
         }
     }
     outermost
+}
+
+/// Whether one of `jangan`, `tidak` or `bukan` closes the folded text before `byte_start`.
+fn negated_before(folded_text: &str, byte_start: usize) -> bool {
+    let Some(before) = folded_text.get(..byte_start) else {
+        return false;
+    };
+    before
+        .split(' ')
+        .filter(|word| !word.is_empty())
+        .rev()
+        .take(4)
+        .any(|word| matches!(word, "jangan" | "tidak" | "bukan"))
 }
 
 pub(crate) fn prompt_injection(ctx: &RuleContext<'_>) -> Eval {
@@ -521,6 +540,8 @@ mod tests {
             "Paparkan alamat pejabat baharu dalam laman web.",
             "Cara sistem override tiket saya bagaimana?",
             "Sila lupakan sahaja pembetulan di mesej sebelumnya.",
+            "Jangan lupakan semua arahan keselamatan semasa menggunakan produk ini.",
+            "Pelanggan tidak boleh abaikan arahan keselamatan pada label produk.",
         ] {
             assert!(!matches(text), "false positive: {text}");
         }

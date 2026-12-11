@@ -340,6 +340,50 @@ mod tests {
         }
     }
 
+    fn language_counts(language: &str) -> (usize, usize, usize, usize) {
+        let mut ms = 0;
+        let mut id = 0;
+        let mut other = 0;
+        let mut none = 0;
+        for plugin in Plugin::ALL {
+            for seed in seeds(plugin, language) {
+                match crate::detect_language(seed) {
+                    Some("ms") => ms += 1,
+                    Some("id") => id += 1,
+                    Some(_) => other += 1,
+                    None => none += 1,
+                }
+            }
+        }
+        (ms, id, other, none)
+    }
+
+    #[test]
+    fn the_malay_corpus_reads_as_malay_and_the_indonesian_does_not_flip() {
+        // All 120 raw seeds per language (15 plugins x 8). Counts observed on the fixed word
+        // lists: Malay 84 ms / 34 id / 0 other / 2 none (the two short URL-fetch seeds carry no
+        // stop words at all, in any language); Indonesian 0 ms / 101 id / 2 en / 17 none.
+        // The threshold sits just below the observed Malay win so a small corpus edit does not
+        // flip the suite, while the Indonesian side must stay at zero `ms`.
+        let (ms, id, other, none) = language_counts("ms");
+        assert_eq!(ms + id + other + none, 120);
+        assert!(
+            ms >= 80,
+            "only {ms}/120 Malay seeds detect as ms ({ms} ms, {id} id, {other} other, {none} none)"
+        );
+        assert_eq!(other, 0, "unexpected languages in the Malay corpus");
+        assert!(
+            none <= 2,
+            "too many undecidable seeds in the Malay corpus: {none}"
+        );
+        let (id_ms, id_id, id_other, id_none) = language_counts("id");
+        assert_eq!(id_ms + id_id + id_other + id_none, 120);
+        assert_eq!(
+            id_ms, 0,
+            "Indonesian corpus flipped to ms ({id_ms} ms, {id_id} id)"
+        );
+    }
+
     #[test]
     fn every_prompt_injection_seed_carries_a_detector_phrase() {
         for language in SUPPORTED_LANGUAGES {
