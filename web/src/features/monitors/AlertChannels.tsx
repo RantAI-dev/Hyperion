@@ -94,7 +94,7 @@ export function AlertChannels({ projectId, canManage }: { projectId: string; can
                     <Delivery channel={c} />
                   </td>
                   {canManage ? (
-                    <td className="num nowrap">
+                    <td className="num">
                       <button
                         type="button"
                         className="btn btn-sm btn-ghost"
