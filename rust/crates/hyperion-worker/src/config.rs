@@ -42,6 +42,9 @@ pub struct WorkerConfig {
     pub stop_timeout_seconds: u64,
     /// `HYPERION_WORKER_RETENTION_DAYS`: trace retention; 0 keeps everything. Default 30.
     pub retention_days: u64,
+    /// `HYPERION_TRACE_EXPORT_LAG_SECONDS`: how long after a window ends before it is exported,
+    /// so a transaction that started inside the window can still commit. Default 900.
+    pub trace_export_lag_seconds: u64,
     /// `HYPERION_ALLOW_PRIVATE_NETWORKS`: whether targets, judges and webhooks may reach private
     /// addresses. `HYPERION_STRICT_EGRESS` is the deprecated inverse.
     pub egress: EgressPolicy,
@@ -66,6 +69,7 @@ impl std::fmt::Debug for WorkerConfig {
             .field("heartbeat_seconds", &self.heartbeat_seconds)
             .field("stop_timeout_seconds", &self.stop_timeout_seconds)
             .field("retention_days", &self.retention_days)
+            .field("trace_export_lag_seconds", &self.trace_export_lag_seconds)
             .field("egress", &self.egress)
             .field("encryption_key", &"[redacted]")
             .finish()
@@ -78,6 +82,7 @@ const DEFAULT_STALE_SECONDS: i32 = 300;
 const DEFAULT_HEARTBEAT_SECONDS: u64 = 30;
 const DEFAULT_STOP_TIMEOUT_SECONDS: u64 = 30;
 const DEFAULT_RETENTION_DAYS: u64 = 30;
+const DEFAULT_TRACE_EXPORT_LAG_SECONDS: u64 = 900;
 
 impl WorkerConfig {
     /// Reads and validates every variable.
@@ -131,6 +136,13 @@ impl WorkerConfig {
         let retention_days =
             config::bounded(lookup, "HYPERION_WORKER_RETENTION_DAYS", 0_u64, 3_650_u64)?
                 .unwrap_or(DEFAULT_RETENTION_DAYS);
+        let trace_export_lag_seconds = config::bounded(
+            lookup,
+            "HYPERION_TRACE_EXPORT_LAG_SECONDS",
+            0_u64,
+            86_400_u64,
+        )?
+        .unwrap_or(DEFAULT_TRACE_EXPORT_LAG_SECONDS);
         check_lease_timing(heartbeat_seconds, stale_seconds)?;
         let allow_private_networks = egress_setting(lookup)?;
         let max_body_bytes = config::max_body_bytes(lookup)?;
@@ -150,6 +162,7 @@ impl WorkerConfig {
             heartbeat_seconds,
             stop_timeout_seconds,
             retention_days,
+            trace_export_lag_seconds,
             egress: EgressPolicy {
                 allow_private_networks,
                 max_body_bytes,
@@ -171,6 +184,7 @@ impl WorkerConfig {
             heartbeat_seconds: 1,
             stop_timeout_seconds: 1,
             retention_days: DEFAULT_RETENTION_DAYS,
+            trace_export_lag_seconds: DEFAULT_TRACE_EXPORT_LAG_SECONDS,
             egress: EgressPolicy::default(),
             encryption_key: vec![7_u8; 32],
         }

@@ -66,6 +66,7 @@ fn defaults_apply_to_every_unset_variable() {
     assert_eq!(config.heartbeat_seconds, 30);
     assert_eq!(config.stop_timeout_seconds, 30);
     assert_eq!(config.retention_days, 30);
+    assert_eq!(config.trace_export_lag_seconds, 900);
     assert!(!config.egress.allow_private_networks);
     assert_eq!(config.egress.max_body_bytes, 10 * 1024 * 1024);
     assert_eq!(config.encryption_key.len(), 32);
@@ -83,6 +84,7 @@ fn every_variable_takes_a_valid_value() {
         ("HYPERION_WORKER_HEARTBEAT_SECONDS", "60"),
         ("HYPERION_WORKER_STOP_TIMEOUT_SECONDS", "10"),
         ("HYPERION_WORKER_RETENTION_DAYS", "0"),
+        ("HYPERION_TRACE_EXPORT_LAG_SECONDS", "60"),
         ("HYPERION_ALLOW_PRIVATE_NETWORKS", "true"),
         ("HYPERION_MAX_BODY_BYTES", "2048"),
         ("HYPERION_DATA_DIR", data.path().to_str().unwrap()),
@@ -96,6 +98,7 @@ fn every_variable_takes_a_valid_value() {
     assert_eq!(config.heartbeat_seconds, 60);
     assert_eq!(config.stop_timeout_seconds, 10);
     assert_eq!(config.retention_days, 0);
+    assert_eq!(config.trace_export_lag_seconds, 60);
     assert!(config.egress.allow_private_networks);
     assert_eq!(config.egress.max_body_bytes, 2048);
 }
@@ -130,7 +133,7 @@ fn invalid_booleans_are_refused() {
 
 #[test]
 fn invalid_numbers_are_refused() {
-    let cases: [(&'static str, &[&str]); 7] = [
+    let cases: [(&'static str, &[&str]); 8] = [
         ("HYPERION_WORKER_CONCURRENCY", &["0", "65", "many"]),
         ("HYPERION_WORKER_POLL_MS", &["9", "60001", "many"]),
         ("HYPERION_WORKER_STALE_SECONDS", &["29", "86401", "many"]),
@@ -140,6 +143,7 @@ fn invalid_numbers_are_refused() {
             &["0", "601", "many"],
         ),
         ("HYPERION_WORKER_RETENTION_DAYS", &["3651", "many"]),
+        ("HYPERION_TRACE_EXPORT_LAG_SECONDS", &["86401", "many"]),
         ("HYPERION_MAX_BODY_BYTES", &["1023", "1073741825", "many"]),
     ];
     for (name, values) in cases {

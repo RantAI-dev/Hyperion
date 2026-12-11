@@ -20,7 +20,7 @@ fn destination_body(endpoint: &str) -> serde_json::Value {
         "region": "us-east-1",
         "bucket": "hyperion-traces",
         "prefix": "team-a",
-        "accessKeyId": "test-access-key",
+        "accessKeyId": "test-access-key-WXYZ",
         "secretAccessKey": "test-secret-key",
         "pathStyle": true,
         "schedule": "hourly",
@@ -49,7 +49,9 @@ async fn a_destination_is_created_listed_updated_and_deleted_without_its_credent
     assert_eq!(body["schedule"], "hourly");
     assert_eq!(body["pathStyle"], true);
     assert!(body["watermark"].as_str().is_some());
+    assert_eq!(body["credentialHint"], "…WXYZ");
     assert!(body.get("accessKeyId").is_none());
+    assert!(!created.body.contains("test-access-key-WXYZ"));
     assert!(body.get("secretAccessKey").is_none());
     assert!(body.get("accessKeyIdCiphertext").is_none());
     let export_id = common::id_of(&body, "/id");
@@ -57,6 +59,8 @@ async fn a_destination_is_created_listed_updated_and_deleted_without_its_credent
     let listed = app.get(&path, Auth::Cookie(&cookie)).await;
     assert_eq!(listed.status, StatusCode::OK, "{}", listed.body);
     assert_eq!(listed.json()["data"].as_array().unwrap().len(), 1);
+    assert_eq!(listed.json()["data"][0]["credentialHint"], "…WXYZ");
+    assert!(!listed.body.contains("test-access-key-WXYZ"));
 
     let fetched = app
         .get(
@@ -65,6 +69,8 @@ async fn a_destination_is_created_listed_updated_and_deleted_without_its_credent
         )
         .await;
     assert_eq!(fetched.status, StatusCode::OK, "{}", fetched.body);
+    assert_eq!(fetched.json()["credentialHint"], "…WXYZ");
+    assert!(!fetched.body.contains("test-access-key-WXYZ"));
 
     let updated = app
         .patch(
@@ -77,7 +83,9 @@ async fn a_destination_is_created_listed_updated_and_deleted_without_its_credent
     assert_eq!(updated.json()["prefix"], "team-b");
     assert_eq!(updated.json()["schedule"], "daily");
     assert_eq!(updated.json()["isEnabled"], false);
+    assert_eq!(updated.json()["credentialHint"], "…WXYZ");
     assert!(updated.json().get("secretAccessKey").is_none());
+    assert!(!updated.body.contains("test-access-key-WXYZ"));
 
     let audit = app
         .get(
@@ -321,7 +329,7 @@ async fn the_test_endpoint_writes_then_deletes_a_small_object() {
         .unwrap()
         .to_str()
         .unwrap();
-    assert!(authorization.starts_with("AWS4-HMAC-SHA256 Credential=test-access-key/"));
+    assert!(authorization.starts_with("AWS4-HMAC-SHA256 Credential=test-access-key-WXYZ/"));
     assert!(String::from_utf8_lossy(&write.body).contains("\"test\":true"));
     assert_eq!(requests[1].method.as_str(), "DELETE");
 

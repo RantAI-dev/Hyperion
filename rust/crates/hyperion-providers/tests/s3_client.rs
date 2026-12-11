@@ -105,3 +105,18 @@ async fn a_provider_error_carries_the_status_and_code_but_not_the_body() {
     assert!(message.contains("AccessDenied"), "{message}");
     assert!(!message.contains("secret detail"), "{message}");
 }
+
+#[tokio::test]
+async fn a_failed_abort_is_reported_not_swallowed() {
+    let server = MockServer::start().await;
+    Mock::given(method("DELETE"))
+        .and(path("/bucket/prefix/key"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&server)
+        .await;
+
+    let client = build_client(&EgressPolicy::default()).unwrap();
+    let s3 = S3Client::new(client, config(&server.uri()));
+    let error = s3.abort_multipart("key", "upload-1").await.unwrap_err();
+    assert!(error.to_string().contains("500"), "{error}");
+}

@@ -23,6 +23,7 @@ data:
   HYPERION_WORKER_HEARTBEAT_SECONDS: {{ .Values.config.worker.heartbeatSeconds | int64 | toString | quote }}
   HYPERION_WORKER_STOP_TIMEOUT_SECONDS: {{ .Values.config.worker.stopTimeoutSeconds | int64 | toString | quote }}
   HYPERION_WORKER_RETENTION_DAYS: {{ .Values.config.worker.retentionDays | int64 | toString | quote }}
+  HYPERION_TRACE_EXPORT_LAG_SECONDS: {{ .Values.config.worker.traceExportLagSeconds | int64 | toString | quote }}
   {{- if .Values.config.worker.kinds }}
   HYPERION_WORKER_KINDS: {{ .Values.config.worker.kinds | quote }}
   {{- end }}

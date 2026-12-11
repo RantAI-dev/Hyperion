@@ -94,6 +94,24 @@ The comments in `deploy/helm/hyperion/values.yaml` are the reference. The groups
 
 The API listens on `8080` inside the pod; the Service and the probes use that port.
 
+Scheduled trace export stores a project's traces in an S3-compatible bucket. The credentials are
+long-lived access key ids and secrets stored encrypted; temporary STS credentials are not supported
+(no `x-amz-security-token` is sent). Add a bucket lifecycle rule that aborts incomplete multipart
+uploads after one day, so an interrupted export cannot accumulate hidden parts:
+
+```json
+{
+  "Rules": [
+    {
+      "ID": "abort-incomplete-multipart",
+      "Status": "Enabled",
+      "Filter": { "Prefix": "" },
+      "AbortIncompleteMultipartUpload": { "DaysAfterInitiation": 1 }
+    }
+  ]
+}
+```
+
 ## Backup
 
 The database and the encryption key are one backup. A dump without the key restores rows whose

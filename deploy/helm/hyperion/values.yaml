@@ -102,6 +102,7 @@ config:
     heartbeatSeconds: 30
     stopTimeoutSeconds: 30
     retentionDays: 30
+    traceExportLagSeconds: 900
 
 # Extra environment for the API pods, and for the worker pods. Use `extraEnvFrom` for a Secret of
 # provider keys such as OPENAI_API_KEY; never put a secret in `extraEnv` in a values file you commit.

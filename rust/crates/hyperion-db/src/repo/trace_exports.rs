@@ -21,6 +21,7 @@ pub struct NewDestination<'a> {
     pub prefix: &'a str,
     pub access_key_id_ciphertext: &'a [u8],
     pub secret_access_key_ciphertext: &'a [u8],
+    pub credential_hint: &'a str,
     pub path_style: bool,
     pub schedule: &'a str,
     pub is_enabled: bool,
@@ -36,6 +37,7 @@ pub struct DestinationUpdate<'a> {
     pub prefix: &'a str,
     pub access_key_id_ciphertext: &'a [u8],
     pub secret_access_key_ciphertext: &'a [u8],
+    pub credential_hint: &'a str,
     pub path_style: bool,
     pub schedule: &'a str,
     pub is_enabled: bool,
@@ -52,9 +54,9 @@ pub async fn create(
     let destination = sqlx::query_as::<_, TraceExportDestination>(
         "insert into trace_export_destinations
            (id, org_id, project_id, endpoint, region, bucket, prefix,
-            access_key_id_ciphertext, secret_access_key_ciphertext, path_style, schedule,
-            is_enabled, watermark)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) returning *",
+            access_key_id_ciphertext, secret_access_key_ciphertext, credential_hint, path_style,
+            schedule, is_enabled, watermark)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) returning *",
     )
     .bind(Uuid::now_v7())
     .bind(new.org_id)
@@ -65,6 +67,7 @@ pub async fn create(
     .bind(new.prefix)
     .bind(new.access_key_id_ciphertext)
     .bind(new.secret_access_key_ciphertext)
+    .bind(new.credential_hint)
     .bind(new.path_style)
     .bind(new.schedule)
     .bind(new.is_enabled)
@@ -174,7 +177,8 @@ pub async fn update(
         "update trace_export_destinations set
            endpoint = $3, region = $4, bucket = $5, prefix = $6,
            access_key_id_ciphertext = $7, secret_access_key_ciphertext = $8,
-           path_style = $9, schedule = $10, is_enabled = $11, updated_at = now()
+           credential_hint = $9, path_style = $10, schedule = $11, is_enabled = $12,
+           updated_at = now()
          where org_id = $1 and id = $2
          returning *",
     )
@@ -186,6 +190,7 @@ pub async fn update(
     .bind(fields.prefix)
     .bind(fields.access_key_id_ciphertext)
     .bind(fields.secret_access_key_ciphertext)
+    .bind(fields.credential_hint)
     .bind(fields.path_style)
     .bind(fields.schedule)
     .bind(fields.is_enabled)
@@ -260,51 +265,69 @@ pub async fn record_error(
     Ok(result.rows_affected() > 0)
 }
 
-/// The traces stored in `[from, to)`, oldest first.
+/// One keyset page of the traces stored in `[from, to)`, oldest first. `after` is the `(created_at,
+/// id)` of the last row the caller read; pass both or neither. A window is streamed page by page,
+/// so the export never holds a whole window in memory.
 ///
 /// # Errors
 /// A driver error.
-pub async fn traces_in_window(
+pub async fn traces_page(
     conn: &mut PgConnection,
     org_id: Uuid,
     project_id: Uuid,
     from: DateTime<Utc>,
     to: DateTime<Utc>,
+    after: Option<(DateTime<Utc>, Uuid)>,
+    limit: i64,
 ) -> Result<Vec<Trace>, DbError> {
+    let (after_at, after_id) = after.map_or((None, None), |(at, id)| (Some(at), Some(id)));
     let rows = sqlx::query_as::<_, Trace>(
         "select * from traces
          where org_id = $1 and project_id = $2 and created_at >= $3 and created_at < $4
-         order by created_at, id",
+           and ($5::timestamptz is null or (created_at, id) > ($5, $6::uuid))
+         order by created_at, id
+         limit $7",
     )
     .bind(org_id)
     .bind(project_id)
     .bind(from)
     .bind(to)
+    .bind(after_at)
+    .bind(after_id)
+    .bind(limit)
     .fetch_all(&mut *conn)
     .await?;
     Ok(rows)
 }
 
-/// The spans stored in `[from, to)`, oldest first.
+/// One keyset page of the spans stored in `[from, to)`, oldest first.
 ///
 /// # Errors
 /// A driver error.
-pub async fn spans_in_window(
+pub async fn spans_page(
     conn: &mut PgConnection,
     org_id: Uuid,
     project_id: Uuid,
     from: DateTime<Utc>,
     to: DateTime<Utc>,
+    after: Option<(DateTime<Utc>, Uuid)>,
+    limit: i64,
 ) -> Result<Vec<Span>, DbError> {
+    let (after_at, after_id) = after.map_or((None, None), |(at, id)| (Some(at), Some(id)));
     let rows = sqlx::query_as::<_, Span>(
         "select * from spans
          where org_id = $1 and project_id = $2 and created_at >= $3 and created_at < $4
-         order by created_at, id",
+           and ($5::timestamptz is null or (created_at, id) > ($5, $6::uuid))
+         order by created_at, id
+         limit $7",
     )
     .bind(org_id)
     .bind(project_id)
     .bind(from)
     .bind(to)
+    .bind(after_at)
+    .bind(after_id)
+    .bind(limit)
     .fetch_all(&mut *conn)
     .await?;
     Ok(rows)

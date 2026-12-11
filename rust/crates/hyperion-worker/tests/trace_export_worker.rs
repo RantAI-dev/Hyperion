@@ -14,11 +14,22 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 use chrono::{DateTime, TimeDelta, Timelike, Utc};
-use hyperion_worker::schedule;
+use hyperion_worker::{WorkerConfig, schedule};
 use serde_json::Value;
 use support::Fixture;
-use wiremock::matchers::{method, path_regex};
+use wiremock::matchers::{method, path_regex, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
+
+fn config() -> WorkerConfig {
+    WorkerConfig::for_test("postgres://unused")
+}
+
+/// The existing tests predate the settle lag and deliberately export immediately.
+fn config_without_lag() -> WorkerConfig {
+    let mut config = config();
+    config.trace_export_lag_seconds = 0;
+    config
+}
 
 fn truncated_hour(now: DateTime<Utc>) -> DateTime<Utc> {
     now.with_minute(0)
@@ -27,20 +38,19 @@ fn truncated_hour(now: DateTime<Utc>) -> DateTime<Utc> {
         .unwrap()
 }
 
-/// A gzip member read by the system reader, not by the writer's own logic.
+/// A gzip member read by the system reader, not by the writer's own logic. The member goes through
+/// a temporary file: writing a multi-megabyte member to a pipe while the child writes its output
+/// to another pipe deadlocks once either buffer fills.
 fn gunzip(bytes: &[u8]) -> Vec<u8> {
-    let mut child = Command::new("gzip")
+    let mut file = tempfile::NamedTempFile::new().expect("a temporary file");
+    file.write_all(bytes).expect("write the gzip member");
+    let output = Command::new("gzip")
         .arg("-dc")
-        .stdin(Stdio::piped())
+        .arg(file.path())
         .stdout(Stdio::piped())
-        .spawn()
+        .stderr(Stdio::piped())
+        .output()
         .expect("gzip is installed");
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(bytes).expect("write the gzip member");
-    }
-    let output = child
-        .wait_with_output()
-        .expect("read the decompressed bytes");
     assert!(
         output.status.success(),
         "gzip refused the member: {}",
@@ -110,7 +120,7 @@ async fn two_windows_export_in_order_and_the_watermark_advances_after_each() {
         .await;
 
     assert_eq!(
-        schedule::enqueue_due_trace_exports(fixture.db())
+        schedule::enqueue_due_trace_exports(fixture.db(), &config_without_lag())
             .await
             .unwrap(),
         1
@@ -125,7 +135,7 @@ async fn two_windows_export_in_order_and_the_watermark_advances_after_each() {
     assert!(row.last_error.is_none());
 
     assert_eq!(
-        schedule::enqueue_due_trace_exports(fixture.db())
+        schedule::enqueue_due_trace_exports(fixture.db(), &config_without_lag())
             .await
             .unwrap(),
         1
@@ -192,7 +202,7 @@ async fn a_failed_upload_keeps_the_watermark_and_giving_up_records_a_fixed_error
         .await;
 
     assert_eq!(
-        schedule::enqueue_due_trace_exports(fixture.db())
+        schedule::enqueue_due_trace_exports(fixture.db(), &config_without_lag())
             .await
             .unwrap(),
         1
@@ -230,5 +240,151 @@ async fn a_failed_upload_keeps_the_watermark_and_giving_up_records_a_fixed_error
     let requests = server.received_requests().await.unwrap();
     assert_eq!(requests.len(), 1, "only the first object was attempted");
 
+    fixture.drop().await;
+}
+
+#[tokio::test]
+async fn a_window_larger_than_two_parts_uploads_at_least_three_and_reassembles() {
+    let fixture = Fixture::new().await;
+    let server = MockServer::start().await;
+    let traces =
+        r"^/bucket/project-x/traces/dt%3D\d{4}-\d{2}-\d{2}/hour%3D\d{2}/\d{8}T\d{2}\.jsonl\.gz$";
+    let spans =
+        r"^/bucket/project-x/spans/dt%3D\d{4}-\d{2}-\d{2}/hour%3D\d{2}/\d{8}T\d{2}\.jsonl\.gz$";
+    Mock::given(method("POST"))
+        .and(path_regex(traces))
+        .and(query_param("uploads", ""))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            "<InitiateMultipartUploadResult><UploadId>upload-1</UploadId></InitiateMultipartUploadResult>",
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path_regex(traces))
+        .and(query_param("uploadId", "upload-1"))
+        .respond_with(ResponseTemplate::new(200).insert_header("etag", "\"etag-trace\""))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path_regex(traces))
+        .and(query_param("uploadId", "upload-1"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path_regex(spans))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+
+    let now = Utc::now();
+    let base = truncated_hour(now - TimeDelta::try_hours(2).unwrap());
+    let ids = [
+        "dddddddddddddddddddddddddddddddd",
+        "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "ffffffffffffffffffffffffffffffff",
+    ];
+    for id in ids {
+        fixture
+            .trace_at_with_input(
+                id,
+                base + TimeDelta::try_minutes(10).unwrap(),
+                4 * 1024 * 1024,
+            )
+            .await;
+    }
+    let destination = fixture
+        .export_destination(&server.uri(), "bucket", "project-x", "hourly", base)
+        .await;
+    assert_eq!(
+        schedule::enqueue_due_trace_exports(fixture.db(), &config_without_lag())
+            .await
+            .unwrap(),
+        1
+    );
+    let job = fixture.claim_kind("trace_export").await;
+    let worker = fixture.worker();
+    worker.handle(&job).await.unwrap();
+    hyperion_worker::job_loop::finish_attempt(&worker, &job, Ok(())).await;
+
+    let requests = server.received_requests().await.unwrap();
+    let mut parts: Vec<(usize, Vec<u8>)> = requests
+        .iter()
+        .filter(|request| {
+            request.url.path().contains("/traces/")
+                && request
+                    .url
+                    .query()
+                    .is_some_and(|query| query.contains("partNumber="))
+        })
+        .map(|request| {
+            let number = request
+                .url
+                .query_pairs()
+                .find_map(|(name, value)| (name == "partNumber").then(|| value.parse().unwrap()))
+                .unwrap();
+            (number, request.body.clone())
+        })
+        .collect();
+    assert!(
+        parts.len() >= 3,
+        "a {} MiB object must use at least three parts, got {}",
+        (3 * 4 * 1024 * 1024) / (1024 * 1024),
+        parts.len()
+    );
+    parts.sort_by_key(|(number, _)| *number);
+    let concatenated: Vec<u8> = parts
+        .iter()
+        .flat_map(|(_, body)| body.iter().copied())
+        .collect();
+    let lines = lines(&concatenated);
+    assert_eq!(lines.len(), 3);
+    for (line, id) in lines.iter().zip(ids) {
+        assert_eq!(line["traceId"], id);
+    }
+
+    let row = fixture.export_row(destination).await;
+    assert_eq!(row.watermark, base + TimeDelta::try_hours(1).unwrap());
+    fixture.drop().await;
+}
+
+#[tokio::test]
+async fn a_window_is_not_due_until_the_settle_lag_has_passed() {
+    let fixture = Fixture::new().await;
+    let server = MockServer::start().await;
+    let now = Utc::now();
+    let hour = truncated_hour(now);
+    let recent = fixture
+        .export_destination(
+            &server.uri(),
+            "bucket",
+            "recent",
+            "hourly",
+            hour - TimeDelta::try_hours(1).unwrap(),
+        )
+        .await;
+    let settled = fixture
+        .export_destination(
+            &server.uri(),
+            "bucket",
+            "settled",
+            "hourly",
+            hour - TimeDelta::try_hours(2).unwrap(),
+        )
+        .await;
+
+    let mut config = config();
+    config.trace_export_lag_seconds = 3_600;
+    assert_eq!(
+        schedule::enqueue_due_trace_exports(fixture.db(), &config)
+            .await
+            .unwrap(),
+        1,
+        "only the window that ended more than the lag ago is due"
+    );
+    let jobs = fixture.jobs_of_kind("trace_export").await;
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].payload["destinationId"], settled.to_string());
+    assert_ne!(jobs[0].payload["destinationId"], recent.to_string());
     fixture.drop().await;
 }

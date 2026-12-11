@@ -47,6 +47,7 @@ Read by the server, the worker or both.
 | `HYPERION_WORKER_HEARTBEAT_SECONDS` | `30` | How often a running job extends its lease (5–3600). |
 | `HYPERION_WORKER_STOP_TIMEOUT_SECONDS` | `30` | On SIGINT or SIGTERM, how long running handlers may finish before they are aborted and their jobs returned to `queued` (1–600). |
 | `HYPERION_WORKER_RETENTION_DAYS` | `30` | Traces and spans older than this are deleted hourly. `0` keeps everything. A project's `settings.retentionDays` overrides it. |
+| `HYPERION_TRACE_EXPORT_LAG_SECONDS` | `900` | How long after an export window ends before it is queued, so a transaction that started inside the window can still commit and be seen. Accepts `0` to `86400`. A transaction open longer than this can still be missed; see `docs/api.md`. |
 | `HYPERION_STRICT_EGRESS` | — (unset) | Deprecated: use `HYPERION_ALLOW_PRIVATE_NETWORKS` instead. It keeps working for existing installs: when it is set and the new variable is not, `true` means private networks are refused and `false` means they are allowed, with one deprecation warning at startup. Setting both to disagreeing values stops the worker before it claims any job. Link-local and cloud-metadata addresses are always refused. |
 
 `hyperion worker` refuses to start without a key: it reads `HYPERION_ENCRYPTION_KEY` or the file the
