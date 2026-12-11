@@ -25,6 +25,26 @@ pub async fn get(
     Ok(scan)
 }
 
+/// Finds one scan of the tenant and locks its row until the caller's transaction ends, so two
+/// attempts of one scan job decide in turn which of them creates the scan's suite and run.
+///
+/// # Errors
+/// A driver error.
+pub async fn get_for_update(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    id: Uuid,
+) -> Result<Option<RedteamScan>, DbError> {
+    let scan = sqlx::query_as::<_, RedteamScan>(
+        "select * from redteam_scans where org_id = $1 and id = $2 for update",
+    )
+    .bind(org_id)
+    .bind(id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(scan)
+}
+
 /// Moves a scan to a status.
 ///
 /// # Errors
