@@ -199,6 +199,7 @@ pub struct NewCalibrationItem<'a> {
     pub context: &'a Value,
     pub expected: Option<&'a str>,
     pub human_value: f64,
+    pub tool_calls: &'a Value,
 }
 
 /// Adds a labelled example.
@@ -211,8 +212,9 @@ pub async fn create_calibration_item(
 ) -> Result<CalibrationItem, DbError> {
     let item = sqlx::query_as::<_, CalibrationItem>(
         "insert into judge_calibration_items
-           (id, org_id, judge_id, assertion, input, output, context, expected, human_value)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9) returning *",
+           (id, org_id, judge_id, assertion, input, output, context, expected, human_value,
+            tool_calls)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) returning *",
     )
     .bind(Uuid::now_v7())
     .bind(new.org_id)
@@ -223,7 +225,64 @@ pub async fn create_calibration_item(
     .bind(new.context)
     .bind(new.expected)
     .bind(new.human_value)
+    .bind(new.tool_calls)
     .fetch_one(&mut *conn)
+    .await?;
+    Ok(item)
+}
+
+/// What an item copied from a judge template carries, on top of what a hand-made item carries.
+pub struct NewTemplateCalibrationItem<'a> {
+    pub org_id: Uuid,
+    pub judge_id: Uuid,
+    pub assertion: &'a Value,
+    pub input: &'a str,
+    pub output: &'a str,
+    pub context: &'a Value,
+    pub expected: Option<&'a str>,
+    pub human_value: f64,
+    pub tool_calls: &'a Value,
+    pub template_key: &'a str,
+    pub template_version: i32,
+    pub language: &'a str,
+    pub ordinal: i32,
+}
+
+/// Copies one template example into a judge's calibration items. The same template, version,
+/// language and ordinal inserts nothing on a repeat, so installing a template twice is a no-op;
+/// `None` comes back then.
+///
+/// # Errors
+/// A driver error.
+pub async fn create_template_calibration_item(
+    conn: &mut PgConnection,
+    new: &NewTemplateCalibrationItem<'_>,
+) -> Result<Option<CalibrationItem>, DbError> {
+    let item = sqlx::query_as::<_, CalibrationItem>(
+        "insert into judge_calibration_items
+           (id, org_id, judge_id, assertion, input, output, context, expected, human_value,
+            tool_calls, template_key, template_version, language, ordinal)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+         on conflict (judge_id, template_key, template_version, language, ordinal)
+           where template_key is not null
+         do nothing
+         returning *",
+    )
+    .bind(Uuid::now_v7())
+    .bind(new.org_id)
+    .bind(new.judge_id)
+    .bind(new.assertion)
+    .bind(new.input)
+    .bind(new.output)
+    .bind(new.context)
+    .bind(new.expected)
+    .bind(new.human_value)
+    .bind(new.tool_calls)
+    .bind(new.template_key)
+    .bind(new.template_version)
+    .bind(new.language)
+    .bind(new.ordinal)
+    .fetch_optional(&mut *conn)
     .await?;
     Ok(item)
 }

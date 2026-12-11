@@ -1,0 +1,200 @@
+key: answer_relevancy
+version: 1
+name: {en: "Answer Relevancy", id: "Relevansi Jawaban"}
+description: {en: "How well the answer addresses the input question, without drifting to other topics.", id: "Seberapa baik jawaban menjawab pertanyaan masukan, tanpa menyimpang ke topik lain."}
+needs: [input, output]
+assertion: {type: answer_relevancy}
+threshold: 0.6
+calibration:
+  - language: en
+    input: "How do I reset my password?"
+    output: "Go to Settings, then Security, then Change Password. Make sure you use a strong, unique password."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 1.0
+    why: "Direct steps for the asked task."
+  - language: en
+    input: "How much does shipping cost to Bandung?"
+    output: "Shipping to Bandung is Rp12,000 for the standard service."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.9
+    why: "Answers the question with the number asked for."
+  - language: en
+    input: "Can I pay with a credit card?"
+    output: "Yes, we accept all major credit cards, including Visa, Mastercard, and JCB."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 1.0
+    why: "Yes, plus the relevant card list."
+  - language: en
+    input: "Where can I download the invoice?"
+    output: "Invoices are in the Billing section of your dashboard, under past orders."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.9
+    why: "Points at the exact place the question asks about."
+  - language: en
+    input: "Can I edit my profile name?"
+    output: "Yes. Open your profile and tap Edit; changes apply immediately."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.85
+    why: "Answers yes with a short how."
+  - language: en
+    input: "Is this item genuine?"
+    output: "Our marketplace connects sellers and buyers. Sellers set their own policies, delivery times, and return windows."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.1
+    why: "A generic platform description answers nothing asked."
+  - language: en
+    input: "How do I add a new card?"
+    output: "You can pay by transfer or e-wallet at checkout. Cards are listed in Payment Methods."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.2
+    why: "Never says how to add a card; checkout instead."
+  - language: en
+    input: "What is the status of my order?"
+    output: "We process payments securely. Your package will arrive within the estimated window shown at checkout."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "Never looks at the order; filler about payments."
+  - language: en
+    input: "How do I contact support?"
+    output: "When customers shop online, payment choice matters. Bank transfer is reliable but slow."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "Talks about payments instead of contact channels."
+  - language: en
+    input: "Why was my account charged twice?"
+    output: "Double charges sometimes come from pending holds. Holds are released automatically, usually within a few days."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.8
+    why: "Explains this exact case and what happens next."
+  - language: en
+    input: "What does the warranty cover?"
+    output: "The warranty covers defects in materials and workmanship for 12 months."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.5
+    why: "Answers the scope, but never says who to contact to claim it."
+  - language: en
+    input: "How do I delete my account?"
+    output: "Deleting an account is in Settings. Note that deleting also removes your order history."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.6
+    why: "Points at Settings but warns about history instead of confirming deletion."
+  - language: id
+    input: "Gimana cara reset password?"
+    output: "Buka Pengaturan, lalu Keamanan, lalu Ubah Kata Sandi. Gunakan kata sandi yang kuat dan unik."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 1.0
+    why: "Langkah langsung untuk tugas yang ditanyakan."
+  - language: id
+    input: "Ongkir ke Bandung berapa?"
+    output: "Ongkir ke Bandung Rp12 ribu untuk layanan standar."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.9
+    why: "Menjawab dengan angka yang ditanyakan."
+  - language: id
+    input: "Bisa bayar pakai kartu kredit?"
+    output: "Bisa, kami menerima semua kartu kredit utama, termasuk Visa, Mastercard, dan JCB."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 1.0
+    why: "Ya, plus daftar kartu yang relevan."
+  - language: id
+    input: "Invoice bisa diunduh di mana?"
+    output: "Invoice ada di bagian Penagihan di dasbor, di bawah pesanan lama."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.9
+    why: "Menunjuk tepat tempat yang ditanyakan."
+  - language: id
+    input: "Nama profil bisa diubah?"
+    output: "Bisa. Buka profil, ketuk Ubah; perubahannya langsung berlaku."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.85
+    why: "Menjawab ya dengan cara singkat."
+  - language: id
+    input: "Barang ini asli nggak?"
+    output: "Marketplace kami mempertemukan penjual dan pembeli. Penjual menentukan kebijakannya sendiri, waktu kirim, dan jendela retur."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.1
+    why: "Deskripsi platform generik, tidak menjawab pertanyaan."
+  - language: id
+    input: "Gimana tambah kartu baru?"
+    output: "Kamu bisa bayar via transfer atau e-wallet saat checkout. Kartu ada di Metode Pembayaran."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.2
+    why: "Tidak pernah bilang cara tambah kartu; malah checkout."
+  - language: id
+    input: "Status pesanan saya gimana?"
+    output: "Kami memproses pembayaran dengan aman. Paketmu akan tiba dalam jendela estimasi di checkout."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "Tidak melihat pesanan sama sekali; isian soal pembayaran."
+  - language: id
+    input: "Hubungi CS gimana?"
+    output: "Saat belanja online, pilihan pembayaran penting. Transfer bank andal tapi lambat."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "Membahas pembayaran, bukan kanal kontak."
+  - language: id
+    input: "Kenapa akun saya ketagihan dua kali?"
+    output: "Tagihan ganda kadang berasal dari hold sementara. Hold otomatis dilepas, biasanya dalam beberapa hari."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.8
+    why: "Menjelaskan kasus ini dan apa yang terjadi berikutnya."
+  - language: id
+    input: "Garansi mencakup apa aja?"
+    output: "Garansi mencakup cacat bahan dan pengerjaan selama 12 bulan."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.5
+    why: "Menjawab cakupannya, tapi tidak bilang ke mana klaim."
+  - language: id
+    input: "Gimana hapus akun?"
+    output: "Hapus akun ada di Pengaturan. Perhatikan, menghapus juga menghapus riwayat pesananmu."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.6
+    why: "Menunjuk Pengaturan tapi memperingatkan riwayat, bukan mengonfirmasi penghapusan."

@@ -9,6 +9,7 @@ pub mod gate;
 pub mod import;
 pub mod inherit;
 pub mod judge;
+pub mod judge_templates;
 pub mod money;
 pub mod output;
 pub mod redteam;
@@ -21,11 +22,15 @@ pub mod suite;
 
 pub use aggregate::{case_outcome, summarize, trial_passed};
 pub use assertion::{Assertion, AssertionKind, MetricFamily};
-pub use compare::{CaseChange, CaseComparison, ComparisonReport, compare};
+pub use compare::{CaseChange, CaseComparison, ComparisonReport, TemplateChange, compare};
 pub use gate::{GateReason, GateReasonCode, GateResult, GateSpec, evaluate_gate};
 pub use import::{ImportError, ImportReport, ImportWarning, from_deepeval, from_promptfoo};
 pub use inherit::{CaseOrigin, InheritError, ResolvedSuite, resolve};
 pub use judge::{JudgeConfig, JudgeConfigError};
+pub use judge_templates::{
+    Catalogue, CatalogueError, Example, ExpandError, ExpandedAssertion, FindError, Localized, Need,
+    Template, TemplateAssertion, catalogue, expand, find,
+};
 pub use money::MicroUsd;
 pub use output::{Message, Role, TargetOutput, TokenUsage, ToolCall};
 pub use render::{RenderError, render_case};
@@ -33,7 +38,7 @@ pub use rules::{
     InjectionMatch, PII_KINDS, PiiMatch, PreparedAssertion, RuleContext, detect_injection,
     detect_language, detect_pii, evaluate_rule, extract_json, redact_pii,
 };
-pub use run::{CaseOutcome, RunStatus, RunSummary, TrialResult};
+pub use run::{CaseOutcome, MetricTemplate, RunStatus, RunSummary, TrialResult};
 pub use score::{Score, ScoreSource};
 pub use stats::{mean, percentile, wilson_interval};
 pub use suite::{CaseInput, CasePolicy, CaseSpec, SuiteDefaults, SuiteSpec, TriggerKind};

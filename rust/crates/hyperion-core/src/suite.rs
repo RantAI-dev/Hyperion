@@ -362,6 +362,55 @@ cases:
     }
 
     #[test]
+    fn parses_a_suite_with_a_template_assertion() {
+        let yaml = "version: 1\nkey: k\nname: N\ncases:\n  - key: c\n    input: Hi\n    assert:\n      - type: template\n        template: helpfulness\n        language: id";
+        let s = SuiteSpec::from_yaml(yaml).unwrap();
+        assert!(matches!(
+            s.cases[0].assert[0].kind,
+            crate::AssertionKind::Template { .. }
+        ));
+    }
+
+    #[test]
+    fn unknown_template_key_points_at_template() {
+        let yaml = "version: 1\nkey: k\nname: N\ncases:\n  - key: c\n    input: Hi\n    assert:\n      - type: template\n        template: nope";
+        let err = SuiteSpec::from_yaml(yaml).unwrap_err();
+        assert_eq!(
+            err,
+            SuiteError::Invalid {
+                field: "/cases/0/assert/0/template".into(),
+                message: "must name a known judge template".into()
+            }
+        );
+    }
+
+    #[test]
+    fn unknown_template_version_points_at_version() {
+        let yaml = "version: 1\nkey: k\nname: N\ncases:\n  - key: c\n    input: Hi\n    assert:\n      - type: template\n        template: helpfulness\n        version: 99";
+        let err = SuiteSpec::from_yaml(yaml).unwrap_err();
+        assert_eq!(
+            err,
+            SuiteError::Invalid {
+                field: "/cases/0/assert/0/version".into(),
+                message: "must name a known version of this template".into()
+            }
+        );
+    }
+
+    #[test]
+    fn template_language_must_be_en_or_id() {
+        let yaml = "version: 1\nkey: k\nname: N\ncases:\n  - key: c\n    input: Hi\n    assert:\n      - type: template\n        template: helpfulness\n        language: fr";
+        let err = SuiteSpec::from_yaml(yaml).unwrap_err();
+        assert_eq!(
+            err,
+            SuiteError::Invalid {
+                field: "/cases/0/assert/0/language".into(),
+                message: "must be en or id".into()
+            }
+        );
+    }
+
+    #[test]
     fn kebab_keys() {
         assert!(is_kebab_key("a-b-1"));
         assert!(!is_kebab_key("A"));

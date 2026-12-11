@@ -2,7 +2,7 @@
 pub mod parse;
 pub mod prompts;
 
-use hyperion_core::{Assertion, MetricFamily, MicroUsd, TargetOutput, TokenUsage};
+use hyperion_core::{Assertion, MetricFamily, MicroUsd, TargetOutput, TokenUsage, ToolCall};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -18,6 +18,10 @@ pub struct JudgeRequest {
     pub expected: Option<String>,
     pub context: Vec<String>,
     pub system_prompt: Option<String>,
+    /// The tool calls the judge sees; empty unless the template being run needs them.
+    pub tool_calls: Vec<ToolCall>,
+    /// The language the judge writes its reason in (`"id"` adds an instruction).
+    pub reason_language: Option<String>,
 }
 
 /// The judge's score. `value` is always clamped to `0.0..=1.0`.
@@ -117,6 +121,8 @@ mod tests {
             expected: Some("expected".to_string()),
             context: vec!["chunk".to_string()],
             system_prompt: None,
+            tool_calls: Vec::new(),
+            reason_language: None,
         }
     }
 
@@ -283,6 +289,8 @@ mod tests {
             expected: None,
             context: Vec::new(),
             system_prompt: None,
+            tool_calls: Vec::new(),
+            reason_language: None,
         };
         let verdict = judge.judge(&req).await.unwrap();
         assert!((verdict.value - 1.0).abs() < 1e-9);

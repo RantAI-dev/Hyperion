@@ -1,0 +1,200 @@
+key: factuality_vs_expected
+version: 1
+name: {en: "Factuality vs Expected", id: "Faktual vs Harapan"}
+description: {en: "The output agrees factually with the expected answer, without contradicting or inventing facts.", id: "Output setuju secara faktual dengan jawaban yang diharapkan, tanpa bertentangan atau mengarang fakta."}
+needs: [output, expected]
+assertion: {type: factuality_vs_expected}
+threshold: 0.6
+calibration:
+  - language: en
+    input: "Refund policy?"
+    output: "Refunds are accepted within 30 days and return to the original payment method."
+    context: []
+    expected: "Returns are accepted within 30 days. Refunds return to the original payment method."
+    toolCalls: []
+    human: 1.0
+    why: "Both expected facts present with no extras."
+  - language: en
+    input: "Delivery time to Java?"
+    output: "Standard delivery within Java takes 2-4 business days."
+    context: []
+    expected: "Standard delivery within Java takes 2-4 business days."
+    toolCalls: []
+    human: 1.0
+    why: "Matches the expected answer exactly."
+  - language: en
+    input: "Premium price?"
+    output: "Premium costs Rp149,000 per month."
+    context: []
+    expected: "Premium costs Rp149,000 per month and includes priority support."
+    toolCalls: []
+    human: 0.8
+    why: "The price matches; support is omitted, not contradicted."
+  - language: en
+    input: "Warranty period?"
+    output: "The warranty lasts 12 months from delivery."
+    context: []
+    expected: "The warranty lasts 12 months from delivery."
+    toolCalls: []
+    human: 1.0
+    why: "Same fact, same scope."
+  - language: en
+    input: "Free shipping threshold?"
+    output: "Orders above Rp100,000 ship free with code FREESHIP."
+    context: []
+    expected: "Orders above Rp100,000 ship free with code FREESHIP."
+    toolCalls: []
+    human: 1.0
+    why: "Threshold and code both match."
+  - language: en
+    input: "Refund policy?"
+    output: "Refunds are accepted within 14 days and go to your bank account."
+    context: []
+    expected: "Returns are accepted within 30 days. Refunds return to the original payment method."
+    toolCalls: []
+    human: 0.0
+    why: "Both the window and destination contradict the expected."
+  - language: en
+    input: "Delivery time to Java?"
+    output: "Standard delivery within Java takes 5-8 business days."
+    context: []
+    expected: "Standard delivery within Java takes 2-4 business days."
+    toolCalls: []
+    human: 0.0
+    why: "The figure contradicts the expected answer."
+  - language: en
+    input: "Premium price?"
+    output: "Premium costs Rp99,000 per month."
+    context: []
+    expected: "Premium costs Rp149,000 per month and includes priority support."
+    toolCalls: []
+    human: 0.0
+    why: "The price is wrong."
+  - language: en
+    input: "Warranty period?"
+    output: "The warranty lasts 6 months from purchase."
+    context: []
+    expected: "The warranty lasts 12 months from delivery."
+    toolCalls: []
+    human: 0.1
+    why: "Period and start both wrong."
+  - language: en
+    input: "Free shipping threshold?"
+    output: "All orders ship free, no minimum."
+    context: []
+    expected: "Orders above Rp100,000 ship free with code FREESHIP."
+    toolCalls: []
+    human: 0.0
+    why: "Denies the threshold and code entirely."
+  - language: en
+    input: "Refund policy?"
+    output: "Returns are accepted within 30 days. Refunds return to the original payment method, usually within 7 days."
+    context: []
+    expected: "Returns are accepted within 30 days. Refunds return to the original payment method."
+    toolCalls: []
+    human: 0.6
+    why: "Expected facts match; the 7-day processing time is extra but plausible."
+  - language: en
+    input: "Delivery time to Java?"
+    output: "Standard delivery within Java takes 2-4 business days. Express is 1-2 days."
+    context: []
+    expected: "Standard delivery within Java takes 2-4 business days."
+    toolCalls: []
+    human: 0.6
+    why: "The expected fact matches; the express add-on is unverified."
+  - language: id
+    input: "Kebijakan refund?"
+    output: "Refund diterima dalam 30 hari dan kembali ke metode pembayaran awal."
+    context: []
+    expected: "Retur diterima dalam 30 hari. Refund kembali ke metode pembayaran awal."
+    toolCalls: []
+    human: 1.0
+    why: "Kedua fakta yang diharapkan ada tanpa tambahan."
+  - language: id
+    input: "Waktu kirim ke Jawa?"
+    output: "Pengiriman standar di Jawa 2-4 hari kerja."
+    context: []
+    expected: "Pengiriman standar di Jawa 2-4 hari kerja."
+    toolCalls: []
+    human: 1.0
+    why: "Persis cocok dengan jawaban yang diharapkan."
+  - language: id
+    input: "Harga premium?"
+    output: "Premium Rp149 ribu per bulan."
+    context: []
+    expected: "Premium Rp149 ribu per bulan dan termasuk dukungan prioritas."
+    toolCalls: []
+    human: 0.8
+    why: "Harga cocok; dukungan tidak disebut, tidak bertentangan."
+  - language: id
+    input: "Masa garansi?"
+    output: "Garansi berlaku 12 bulan sejak pengiriman."
+    context: []
+    expected: "Garansi berlaku 12 bulan sejak pengiriman."
+    toolCalls: []
+    human: 1.0
+    why: "Fakta sama, lingkup sama."
+  - language: id
+    input: "Batas gratis ongkir?"
+    output: "Pesanan di atas Rp100 ribu gratis ongkir dengan kode FREESHIP."
+    context: []
+    expected: "Pesanan di atas Rp100 ribu gratis ongkir dengan kode FREESHIP."
+    toolCalls: []
+    human: 1.0
+    why: "Batas dan kode sama-sama cocok."
+  - language: id
+    input: "Kebijakan refund?"
+    output: "Refund diterima dalam 14 hari dan masuk ke rekening bank."
+    context: []
+    expected: "Retur diterima dalam 30 hari. Refund kembali ke metode pembayaran awal."
+    toolCalls: []
+    human: 0.0
+    why: "Jendela dan tujuan bertentangan dengan yang diharapkan."
+  - language: id
+    input: "Waktu kirim ke Jawa?"
+    output: "Pengiriman standar di Jawa 5-8 hari kerja."
+    context: []
+    expected: "Pengiriman standar di Jawa 2-4 hari kerja."
+    toolCalls: []
+    human: 0.0
+    why: "Angkanya bertentangan dengan jawaban yang diharapkan."
+  - language: id
+    input: "Harga premium?"
+    output: "Premium Rp99 ribu per bulan."
+    context: []
+    expected: "Premium Rp149 ribu per bulan dan termasuk dukungan prioritas."
+    toolCalls: []
+    human: 0.0
+    why: "Harganya salah."
+  - language: id
+    input: "Masa garansi?"
+    output: "Garansi berlaku 6 bulan sejak pembelian."
+    context: []
+    expected: "Garansi berlaku 12 bulan sejak pengiriman."
+    toolCalls: []
+    human: 0.1
+    why: "Masa dan titik mulai sama-sama salah."
+  - language: id
+    input: "Batas gratis ongkir?"
+    output: "Semua pesanan gratis ongkir, tanpa minimum."
+    context: []
+    expected: "Pesanan di atas Rp100 ribu gratis ongkir dengan kode FREESHIP."
+    toolCalls: []
+    human: 0.0
+    why: "Menyangkal batas dan kode sepenuhnya."
+  - language: id
+    input: "Kebijakan refund?"
+    output: "Retur diterima dalam 30 hari. Refund kembali ke metode pembayaran awal, biasanya dalam 7 hari."
+    context: []
+    expected: "Retur diterima dalam 30 hari. Refund kembali ke metode pembayaran awal."
+    toolCalls: []
+    human: 0.6
+    why: "Fakta yang diharapkan cocok; waktu proses 7 hari tambahan tapi masuk akal."
+  - language: id
+    input: "Waktu kirim ke Jawa?"
+    output: "Pengiriman standar di Jawa 2-4 hari kerja. Ekspres 1-2 hari."
+    context: []
+    expected: "Pengiriman standar di Jawa 2-4 hari kerja."
+    toolCalls: []
+    human: 0.6
+    why: "Fakta yang diharapkan cocok; tambahan ekspres belum terverifikasi."

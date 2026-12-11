@@ -277,15 +277,20 @@ async fn run_trial(
     }
 }
 
-/// Scores one judge assertion. Without a judge the assertion fails with `judge_not_configured`; a
-/// judge that could not answer returns its message, which becomes the trial's error.
+/// Scores one judge assertion. A template reference is expanded first; without a judge the
+/// assertion fails with `judge_not_configured`; a judge that could not answer returns its
+/// message, which becomes the trial's error.
 async fn score_with_judge(
     judge: Option<&dyn Judge>,
     assertion: &Assertion,
     case: &CaseSpec,
     output: &TargetOutput,
 ) -> Result<Score, String> {
-    let metric = assertion.metric_name().to_owned();
+    let catalogue = hyperion_core::catalogue().map_err(|error| error.0.clone())?;
+    let expanded =
+        hyperion_core::expand(catalogue, assertion).map_err(|error| error.to_string())?;
+    let metric = expanded.assertion.metric_name().to_owned();
+    let snapshot = expanded.snapshot.clone();
     let Some(judge) = judge else {
         return Ok(Score {
             metric,
@@ -294,10 +299,23 @@ async fn score_with_judge(
             source: ScoreSource::Judge,
             reason: Some("judge_not_configured".to_owned()),
             cost_micro_usd: Some(MicroUsd(0)),
+            assertion: snapshot,
         });
     };
+    let needs_tool_calls = expanded.needs.contains(&hyperion_core::Need::ToolCalls);
+    if needs_tool_calls && output.tool_calls.is_empty() {
+        return Ok(Score {
+            metric,
+            value: 0.0,
+            is_passed: false,
+            source: ScoreSource::Judge,
+            reason: Some("the template needs tool calls but this case made none".to_owned()),
+            cost_micro_usd: Some(MicroUsd(0)),
+            assertion: snapshot,
+        });
+    }
     let request = JudgeRequest {
-        assertion: assertion.clone(),
+        assertion: expanded.assertion.clone(),
         input: input_text(&case.input),
         output: output.clone(),
         expected: case.expected.clone(),
@@ -309,6 +327,12 @@ async fn score_with_judge(
             output.retrieved_context.clone()
         },
         system_prompt: None,
+        tool_calls: if needs_tool_calls {
+            output.tool_calls.clone()
+        } else {
+            Vec::new()
+        },
+        reason_language: expanded.language,
     };
     match judge.judge(&request).await {
         Ok(verdict) => {
@@ -316,10 +340,11 @@ async fn score_with_judge(
             Ok(Score {
                 metric,
                 value,
-                is_passed: value >= assertion.effective_threshold(),
+                is_passed: value >= expanded.assertion.effective_threshold(),
                 source: ScoreSource::Judge,
                 reason: Some(verdict.reason),
                 cost_micro_usd: verdict.cost_micro_usd,
+                assertion: snapshot,
             })
         }
         Err(error) => Err(describe(&error)),

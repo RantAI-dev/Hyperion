@@ -130,6 +130,14 @@ pub struct CalibrationItem {
     pub human_value: f64,
     pub judge_value: Option<f64>,
     pub judge_reason: Option<String>,
+    /// Where the item came from when it was copied from a judge template; all four template
+    /// fields are set together or, for hand-made items, all null.
+    pub template_key: Option<String>,
+    pub template_version: Option<i32>,
+    pub language: Option<String>,
+    pub ordinal: Option<i32>,
+    /// The tool calls the item carries, in `TargetOutput.tool_calls` shape.
+    pub tool_calls: Value,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

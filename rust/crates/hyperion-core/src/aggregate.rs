@@ -2,7 +2,7 @@
 use std::collections::BTreeMap;
 
 use crate::money::MicroUsd;
-use crate::run::{CaseOutcome, RunSummary, TrialResult};
+use crate::run::{CaseOutcome, MetricTemplate, RunSummary, TrialResult};
 use crate::score::Score;
 use crate::stats::{percentile, wilson_interval};
 
@@ -116,7 +116,40 @@ pub fn summarize(trials: &[TrialResult], outcomes: &[CaseOutcome]) -> RunSummary
         latency_p50_ms: percentile(&latencies, 50.0),
         latency_p95_ms: percentile(&latencies, 95.0),
         metric_means: metric_means(trials),
+        template_versions: template_versions(trials),
     }
+}
+
+/// The resolved template version behind each metric, read from the scores' assertion
+/// snapshots. One metric comes from one assertion, so the first score of a metric wins.
+fn template_versions(trials: &[TrialResult]) -> Vec<MetricTemplate> {
+    let mut seen = BTreeMap::new();
+    for trial in trials {
+        for score in &trial.scores {
+            let Some(template) = score
+                .assertion
+                .get("template")
+                .and_then(|template| template.as_str())
+            else {
+                continue;
+            };
+            let version = score
+                .assertion
+                .get("version")
+                .and_then(|version| version.as_u64())
+                .unwrap_or(0);
+            let version = u32::try_from(version).unwrap_or(0);
+            seen.entry(score.metric.clone())
+                .or_insert((template.to_owned(), version));
+        }
+    }
+    seen.into_iter()
+        .map(|(metric, (template, version))| MetricTemplate {
+            metric,
+            template,
+            version,
+        })
+        .collect()
 }
 
 fn count(value: usize) -> u32 {
@@ -156,6 +189,7 @@ mod tests {
             source: ScoreSource::Rule,
             reason: None,
             cost_micro_usd: Some(crate::money::MicroUsd(0)),
+            assertion: serde_json::Value::Null,
         }
     }
 
@@ -274,6 +308,32 @@ mod tests {
         assert_eq!(summary.errors, 1);
         assert_eq!(summary.trials_passed, 1);
         assert_eq!(summary.latency_p50_ms, 100);
+    }
+
+    #[test]
+    fn summarize_records_the_template_version_of_each_metric() {
+        let templated = Score {
+            metric: "helpfulness".to_owned(),
+            assertion: serde_json::json!({
+                "type": "template",
+                "template": "helpfulness",
+                "version": 1,
+                "language": "en",
+            }),
+            ..score("helpfulness", 1.0, true)
+        };
+        let plain = score("contains", 1.0, true);
+        let trials = vec![trial("c", 0, vec![templated, plain], true)];
+        let outcomes = vec![case_outcome("c", &trials, 1.0, false)];
+        let summary = summarize(&trials, &outcomes);
+        assert_eq!(
+            summary.template_versions,
+            vec![MetricTemplate {
+                metric: "helpfulness".to_owned(),
+                template: "helpfulness".to_owned(),
+                version: 1,
+            }]
+        );
     }
 
     #[test]

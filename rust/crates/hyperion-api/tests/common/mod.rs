@@ -518,6 +518,7 @@ impl TestApp {
             // renderer escapes trial text even when it contains markup.
             reason: (!is_passed).then(|| output_text.to_owned()),
             cost_micro_usd: Some(hyperion_core::MicroUsd(0)),
+            assertion: serde_json::Value::Null,
         };
         let mut tx = self.db.db.tenant(org_id).await.unwrap();
         let trial = hyperion_db::repo::trials::insert(
@@ -593,6 +594,7 @@ pub fn summary(pass_rate: f64, cases: u32, trials: u32) -> hyperion_core::RunSum
         latency_p50_ms: 10,
         latency_p95_ms: 10,
         metric_means: Vec::new(),
+        template_versions: Vec::new(),
     }
 }
 

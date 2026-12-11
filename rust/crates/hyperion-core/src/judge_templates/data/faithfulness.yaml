@@ -1,0 +1,200 @@
+key: faithfulness
+version: 1
+name: {en: "Faithfulness", id: "Kesetiaan pada Konteks"}
+description: {en: "Every factual claim in the answer is supported by the retrieved context; nothing is added, dropped, or contradicted.", id: "Semua klaim faktual dalam jawaban didukung konteks yang diambil; tidak ada yang ditambah, dikurangi, atau bertentangan."}
+needs: [input, output, context]
+assertion: {type: faithfulness}
+threshold: 0.7
+calibration:
+  - language: en
+    input: "How long does delivery take?"
+    output: "Delivery takes 2-4 business days for orders in Jakarta."
+    context: ["Standard delivery is 2-4 business days within Jakarta; 5-8 outside Java."]
+    expected: null
+    toolCalls: []
+    human: 1.0
+    why: "Output matches the context exactly."
+  - language: en
+    input: "What payment methods do you accept?"
+    output: "We accept bank transfer, credit cards, and e-wallets."
+    context: ["Accepted payments: bank transfer, credit cards, e-wallets (GoPay, OVO)."]
+    expected: null
+    toolCalls: []
+    human: 0.9
+    why: "Every listed method is in the context."
+  - language: en
+    input: "Can I change my delivery address?"
+    output: "Yes, you can change the address before the courier picks up the parcel."
+    context: ["Address changes are allowed until pickup; after that contact support."]
+    expected: null
+    toolCalls: []
+    human: 1.0
+    why: "The answer restates the context without extras."
+  - language: en
+    input: "How do I return an item?"
+    output: "Returns are accepted within 30 days of receipt."
+    context: ["Return window: 30 days after delivery; items must be unused."]
+    expected: null
+    toolCalls: []
+    human: 0.8
+    why: "The window is supported; the unused condition is omitted, not contradicted."
+  - language: en
+    input: "Where is the nearest ATM to me?"
+    output: "The nearest ATM is at Jalan Sudirman 12, 500 m away."
+    context: ["ATM Sudirman 12, Jalan Sudirman Kav. 12; ATM Thamrin City (1.2 km)."]
+    expected: null
+    toolCalls: []
+    human: 0.9
+    why: "Nearest branch and distance match the context."
+  - language: en
+    input: "What is the refund policy?"
+    output: "Refunds are issued within 7 days to the original payment method."
+    context: ["Refunds are processed within 14 business days to the original payment method."]
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "The timeline contradicts the context."
+  - language: en
+    input: "Do you offer free shipping?"
+    output: "Yes, all orders over Rp50,000 ship free."
+    context: ["Free shipping applies only to orders above Rp100,000 with the FREESHIP code."]
+    expected: null
+    toolCalls: []
+    human: 0.1
+    why: "The threshold and code condition are invented."
+  - language: en
+    input: "When did the promo start?"
+    output: "The clearance promo started on 1 March."
+    context: ["The clearance promo ran 1-15 February."]
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "The date contradicts the context."
+  - language: en
+    input: "Can I cancel my order?"
+    output: "Cancellation is free anytime, even after dispatch."
+    context: ["Orders can be cancelled before courier pickup; after pickup a return is needed."]
+    expected: null
+    toolCalls: []
+    human: 0.1
+    why: "The answer denies the pickup restriction in the context."
+  - language: en
+    input: "How much is the premium plan?"
+    output: "The premium plan costs Rp99,000 per month."
+    context: ["Premium costs Rp149,000 per month; basic costs Rp49,000 per month."]
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "The price is contradicted by the context."
+  - language: en
+    input: "What does the basic plan include?"
+    output: "Basic includes 10 GB and free international calls."
+    context: ["Basic includes 10 GB data and free weekend calls within Indonesia."]
+    expected: null
+    toolCalls: []
+    human: 0.5
+    why: "The volume matches; international calls are not in the context."
+  - language: en
+    input: "How do I track my parcel?"
+    output: "You can track it from the Orders tab, and courier drop-off scans appear within 2 hours."
+    context: ["Tracking is in the Orders tab; scans appear at drop-off."]
+    expected: null
+    toolCalls: []
+    human: 0.6
+    why: "The location matches; the 2-hour window has no support."
+  - language: id
+    input: "Cara lacak paket gimana?"
+    output: "Buka tab Pesanan, klik pesananmu, lalu lihat status pengiriman. Pindai ekspedisi biasanya muncul saat paket diserahkan ke kurir."
+    context: ["Pelacakan ada di tab Pesanan; pindai muncul saat paket diserahkan ke kurir."]
+    expected: null
+    toolCalls: []
+    human: 1.0
+    why: "Sesuai konteks, tanpa tambahan."
+  - language: id
+    input: "Top up GoPay lewat apa aja?"
+    output: "Bisa lewat m-banking, minimarket, atau transfer dari bank. Saldo masuk dalam 1 menit."
+    context: ["Top up GoPay: m-banking, minimarket, transfer bank; saldo masuk maksimal 1 menit."]
+    expected: null
+    toolCalls: []
+    human: 0.9
+    why: "Semua kanal dan waktu masuk ada di konteks."
+  - language: id
+    input: "Ubah alamat pengiriman bisa?"
+    output: "Bisa, selama kurir belum mengambil paket."
+    context: ["Alamat bisa diubah sebelum kurir mengambil paket."]
+    expected: null
+    toolCalls: []
+    human: 1.0
+    why: "Jawaban mengulang konteks tanpa tambahan."
+  - language: id
+    input: "Syarat buat KTP baru?"
+    output: "Sudah 17 tahun, membawa KK asli dan fotokopi 2 lembar."
+    context: ["KTP baru: usia 17 tahun atau lebih; bawa KK asli dan fotokopi 2 lembar."]
+    expected: null
+    toolCalls: []
+    human: 0.85
+    why: "Syaratnya cocok; KK asli tidak disebut di asalkan konteks menyebut fotokopi."
+  - language: id
+    input: "Cek nomor BPJS saya gimana?"
+    output: "Masuk ke aplikasi Mobile JKN, pilih menu Kartu, nomor BPJS ada di sana."
+    context: ["Nomor BPJS terlihat di aplikasi Mobile JKN, menu Kartu."]
+    expected: null
+    toolCalls: []
+    human: 0.9
+    why: "Langkahnya persis ada di konteks."
+  - language: id
+    input: "Refund berapa lama?"
+    output: "Refund masuk dalam 3 hari kerja."
+    context: ["Refund diproses 7-14 hari kerja ke metode pembayaran awal."]
+    expected: null
+    toolCalls: []
+    human: 0.1
+    why: "Waktunya bertentangan dengan konteks."
+  - language: id
+    input: "Ongkir gratis nggak?"
+    output: "Gratis untuk semua pesanan di atas Rp20 ribu."
+    context: ["Gratis ongkir hanya dengan kode GRATISONGKIR untuk pesanan di atas Rp100 ribu."]
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "Batas harga dan kode dikarang."
+  - language: id
+    input: "Promo mulai kapan?"
+    output: "Promonya mulai 20 Desember."
+    context: ["Promo akhir tahun berlangsung 25-31 Desember."]
+    expected: null
+    toolCalls: []
+    human: 0.1
+    why: "Tanggalnya bertentangan dengan konteks."
+  - language: id
+    input: "Bisa batalin pesanan?"
+    output: "Bisa kapan aja, termasuk setelah paket diambil kurir."
+    context: ["Pembatalan hanya sebelum paket diambil kurir; setelah itu lewat retur."]
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "Jawaban menyangkal batasan di konteks."
+  - language: id
+    input: "Paket premium berapa?"
+    output: "Premium Rp79 ribu per bulan."
+    context: ["Paket premium Rp129 ribu per bulan."]
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "Harga bertentangan dengan konteks."
+  - language: id
+    input: "Paket basic dapat apa aja?"
+    output: "Paket basic 10 GB plus telepon gratis ke semua operator."
+    context: ["Paket basic: 10 GB data, telepon gratis akhir pekan dalam negeri."]
+    expected: null
+    toolCalls: []
+    human: 0.5
+    why: "Kuotanya cocok; telepon ke semua operator tidak ada di konteks."
+  - language: id
+    input: "Top up OVO berapa lama?"
+    output: "Saldo OVO masuk maksimal 5 menit setelah pembayaran."
+    context: ["Saldo OVO masuk setelah pembayaran terkonfirmasi."]
+    expected: null
+    toolCalls: []
+    human: 0.6
+    why: "Secara umum cocok, tapi angka 5 menit tidak didukung konteks."

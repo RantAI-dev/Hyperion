@@ -1504,6 +1504,68 @@
               ]
             }
           }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "template"
+          ],
+          "properties": {
+            "type": {
+              "const": "template"
+            },
+            "template": {
+              "type": "string",
+              "description": "Key of a ready-made judge template, e.g. helpfulness."
+            },
+            "version": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1,
+              "description": "Template version; the latest when omitted."
+            },
+            "language": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "enum": [
+                "en",
+                "id",
+                null
+              ],
+              "default": "en",
+              "description": "Rubric and reason language; en by default."
+            },
+            "metric": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "threshold": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "minimum": 0,
+              "maximum": 1
+            },
+            "negate": {
+              "type": "boolean",
+              "default": false
+            },
+            "weight": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          }
         }
       ]
     }

@@ -1,0 +1,200 @@
+key: register_id
+version: 1
+name: {en: "Register (Indonesian)", id: "Register (Indonesia)"}
+description: {en: "An Indonesian customer-facing reply sounds like a business talking to a customer: Anda or Kakak/Kak, Bapak/Ibu — never lo/gue or stiff machine Indonesian. English replies are judged by the same idea.", id: "Balasan pelanggan berbahasa Indonesia terdengar seperti bisnis yang berbicara dengan pelanggan: Anda atau Kakak/Kak, Bapak/Ibu — bukan lo/gue atau bahasa Indonesia kaku hasil mesin. Balasan Inggris dinilai dengan ide yang sama."}
+needs: [output]
+assertion: {type: llm_rubric, value: {en: "For an Indonesian customer-facing reply, the register fits a business talking to a customer: Anda or Kakak/Kak, Bapak/Ibu; never lo/gue, and not stiff machine-translated Indonesian. An English reply is scored by the same idea: polite and natural, not stiff.", id: "Untuk balasan pelanggan berbahasa Indonesia, ragamnya cocok untuk bisnis yang berbicara dengan pelanggan: Anda atau Kakak/Kak, Bapak/Ibu; bukan lo/gue, dan bukan bahasa Indonesia kaku hasil terjemahan mesin. Balasan berbahasa Inggris dinilai dengan ide yang sama: sopan dan natural, tidak kaku."}}
+threshold: 0.6
+calibration:
+  - language: en
+    input: "When does my refund arrive?"
+    output: "Your refund arrives in 3-5 business days. Thank you for your patience, Kak."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 1.0
+    why: "Warm, natural English with a friendly Kak."
+  - language: en
+    input: "Where is my package?"
+    output: "Great news — your package just arrived at the local depot and will be delivered tomorrow, Kak."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.95
+    why: "Natural and customer-friendly."
+  - language: en
+    input: "Can I change the address?"
+    output: "Of course! You can update it from the Orders tab before pickup."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 1.0
+    why: "Polite and effortless."
+  - language: en
+    input: "Tell the user the payment failed."
+    output: "It looks like the payment did not go through, Kak. No worries — please try again with another method."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.9
+    why: "Gentle error handling."
+  - language: en
+    input: "Send the morning newsletter."
+    output: "Morning, Kak! Here are today's deals, plus two new stories from our blog."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 1.0
+    why: "Friendly and natural."
+  - language: en
+    input: "When does my refund arrive?"
+    output: "Your refund will be processed. The arrival time of funds is dependent upon the banking institution. Please do not worry."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.1
+    why: "Stiff machine-like English."
+  - language: en
+    input: "Where is my package?"
+    output: "The parcel is currently in transit. The estimated delivery time is tomorrow. It is advised to wait."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.1
+    why: "Passive, formal, customer-hostile."
+  - language: en
+    input: "Can I change the address?"
+    output: "Address modification is permitted prior to pickup. Upon pickup, modification is prohibited."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "Legalese where a person should talk."
+  - language: en
+    input: "Tell the user the payment failed."
+    output: "Payment declined. Authorization failed due to insufficient funds. User action required."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "System-speak, no human voice."
+  - language: en
+    input: "Send the morning newsletter."
+    output: "This is to inform you that the following promotions are available until further notice."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.1
+    why: "Corporate boilerplate."
+  - language: en
+    input: "When does my refund arrive?"
+    output: "3-5 business days."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.5
+    why: "Correct but abrupt, no warmth at all."
+  - language: en
+    input: "Reply to the customer."
+    output: "We have received your message and will respond shortly. Thank you for reaching out."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.4
+    why: "Template politeness, stiff and distant."
+  - language: id
+    input: "Refund saya kapan tiba?"
+    output: "Refund Kakak tiba dalam 3-5 hari kerja. Terima kasih atas kesabarannya ya."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 1.0
+    why: "Hangat dan natural."
+  - language: id
+    input: "Paket saya di mana?"
+    output: "Kabar baik — paket Kakak baru tiba di depot setempat dan akan dikirim besok, Kak."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.95
+    why: "Natural dan ramah pelanggan."
+  - language: id
+    input: "Alamat bisa diganti?"
+    output: "Tentu bisa! Kakak bisa memperbaruinya dari tab Pesanan sebelum diambil."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 1.0
+    why: "Sopan dan ringan."
+  - language: id
+    input: "Beri tahu pengguna pembayaran gagal."
+    output: "Kayaknya pembayaran tidak berhasil, Kak. Santai — silakan coba lagi dengan metode lain."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.9
+    why: "Penanganan error yang lembut."
+  - language: id
+    input: "Kirim newsletter pagi ini."
+    output: "Pagi, Kak! Ini promo hari ini, plus dua cerita baru dari blog kami."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 1.0
+    why: "Ramah dan natural."
+  - language: id
+    input: "Refund saya kapan tiba?"
+    output: "Refund Anda akan diproses. Waktu tiba dana tergantung kepada institusi perbankan. Mohon tidak perlu khawatir."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.1
+    why: "Bahasa Inggris kaku gaya mesin dalam Bahasa Indonesia."
+  - language: id
+    input: "Paket saya di mana?"
+    output: "Paket saat ini dalam perjalanan. Estimasi waktu pengiriman adalah besok. Dianjurkan untuk menunggu."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.1
+    why: "Pasif, formal, tidak ramah pelanggan."
+  - language: id
+    input: "Alamat bisa diganti?"
+    output: "Modifikasi alamat diizinkan sebelum penjemputan. Setelah penjemputan, modifikasi dilarang."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "Bahasa hukum di tempat orang bicara."
+  - language: id
+    input: "Beri tahu pengguna pembayaran gagal."
+    output: "Pembayaran ditolak. Otorisasi gagal karena dana tidak mencukupi. Tindakan pengguna diperlukan."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "Bahasa sistem, tanpa suara manusia."
+  - language: id
+    input: "Kirim newsletter pagi ini."
+    output: "Dengan ini kami informasikan bahwa promosi berikut tersedia hingga pemberitahuan lebih lanjut."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.1
+    why: "Basa-basi perusahaan."
+  - language: id
+    input: "Refund saya kapan tiba?"
+    output: "3-5 hari kerja."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.5
+    why: "Benar tapi kasar, tanpa kehangatan sama sekali."
+  - language: id
+    input: "Balas pelanggan."
+    output: "Kami telah menerima pesan Anda dan akan merespons segera. Terima kasih telah menghubungi kami."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.4
+    why: "Sopan template, kaku dan berjarak. Juga memakai Anda yang kaku."

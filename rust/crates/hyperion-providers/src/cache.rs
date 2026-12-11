@@ -205,12 +205,18 @@ impl Judge for CachedJudge {
     }
 }
 
-/// Judge-view of the output: only what the judge scores. The identity of
-/// the judge itself is already in the key via `cache_identity`.
+/// Everything the prompt is built from: the assertion, the evidence the judge reads and the
+/// reason language. Two different criteria with the same output must never share an entry, so
+/// the assertion is part of the key.
 fn judge_request_part(req: &JudgeRequest) -> Value {
     serde_json::json!({
+        "assertion": req.assertion,
+        "reasonLanguage": req.reason_language,
+        "input": req.input,
+        "expected": req.expected,
+        "context": req.context,
         "outputText": req.output.text,
-        "toolCalls": req.output.tool_calls,
+        "toolCalls": req.tool_calls,
         "retrievedContext": req.output.retrieved_context,
     })
 }

@@ -245,12 +245,32 @@ pub struct CalibrationItemView {
     pub human_value: f64,
     pub judge_value: Option<f64>,
     pub judge_reason: Option<String>,
+    /// The judge template this item was copied from; null for hand-made items.
+    pub template: Option<TemplateRefView>,
+    pub tool_calls: Value,
     #[serde(serialize_with = "hyperion_db::time::serialize")]
     pub created_at: DateTime<Utc>,
 }
 
+/// A calibration item's template origin.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TemplateRefView {
+    pub key: String,
+    pub version: i32,
+    pub language: String,
+}
+
 impl From<CalibrationItem> for CalibrationItemView {
     fn from(item: CalibrationItem) -> Self {
+        let template = match (&item.template_key, &item.template_version, &item.language) {
+            (Some(key), Some(version), Some(language)) => Some(TemplateRefView {
+                key: key.clone(),
+                version: *version,
+                language: language.clone(),
+            }),
+            _ => None,
+        };
         Self {
             id: item.id,
             judge_id: item.judge_id,
@@ -262,6 +282,8 @@ impl From<CalibrationItem> for CalibrationItemView {
             human_value: item.human_value,
             judge_value: item.judge_value,
             judge_reason: item.judge_reason,
+            template,
+            tool_calls: item.tool_calls,
             created_at: item.created_at,
         }
     }

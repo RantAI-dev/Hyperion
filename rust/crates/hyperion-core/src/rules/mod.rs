@@ -175,6 +175,7 @@ fn evaluate_rule_with(
                 source: ScoreSource::Rule,
                 reason: Some(message),
                 cost_micro_usd: Some(MicroUsd(0)),
+                assertion: serde_json::to_value(assertion).unwrap_or_default(),
             });
         }
     };
@@ -187,6 +188,7 @@ fn evaluate_rule_with(
             source: ScoreSource::Rule,
             reason: Some(reason),
             cost_micro_usd: Some(MicroUsd(0)),
+            assertion: serde_json::to_value(assertion).unwrap_or_default(),
         });
     }
     let value = if assertion.negate {
@@ -209,6 +211,7 @@ fn evaluate_rule_with(
         source: ScoreSource::Rule,
         reason,
         cost_micro_usd: Some(MicroUsd(0)),
+        assertion: serde_json::to_value(assertion).unwrap_or_default(),
     })
 }
 

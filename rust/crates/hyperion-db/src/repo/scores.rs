@@ -1,5 +1,6 @@
 //! Scores: the verdict of one metric on one trial or trace.
 use hyperion_core::ScoreSource;
+use serde_json::Value;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
@@ -25,6 +26,8 @@ pub struct NewScore<'a> {
     /// What the judge call that produced this score cost, in micro-USD; `None` when its model has
     /// no price row, 0 for a rule or a human.
     pub cost_micro_usd: Option<i64>,
+    /// The assertion this score came from.
+    pub assertion: Option<&'a Value>,
 }
 
 /// Stores a score.
@@ -35,8 +38,9 @@ pub async fn insert(conn: &mut PgConnection, new: &NewScore<'_>) -> Result<Score
     let score = sqlx::query_as::<_, ScoreRecord>(
         "insert into scores
            (id, org_id, project_id, run_id, trial_id, trace_id, span_id, metric, value,
-            is_passed, source, reason, judge_id, user_id, online_evaluator_id, cost_micro_usd)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+            is_passed, source, reason, judge_id, user_id, online_evaluator_id, cost_micro_usd,
+            assertion)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
          returning *",
     )
     .bind(Uuid::now_v7())
@@ -55,6 +59,10 @@ pub async fn insert(conn: &mut PgConnection, new: &NewScore<'_>) -> Result<Score
     .bind(new.user_id)
     .bind(new.online_evaluator_id)
     .bind(new.cost_micro_usd)
+    .bind(
+        new.assertion
+            .map(|assertion| sqlx::types::Json(assertion.clone())),
+    )
     .fetch_one(&mut *conn)
     .await?;
     Ok(score)
@@ -72,8 +80,9 @@ pub async fn insert_if_absent(
     let inserted = sqlx::query_scalar::<_, Uuid>(
         "insert into scores
            (id, org_id, project_id, run_id, trial_id, trace_id, span_id, metric, value,
-            is_passed, source, reason, judge_id, user_id, online_evaluator_id, cost_micro_usd)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+            is_passed, source, reason, judge_id, user_id, online_evaluator_id, cost_micro_usd,
+            assertion)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
          on conflict (online_evaluator_id, trace_id, metric)
            where online_evaluator_id is not null
          do nothing
@@ -95,6 +104,10 @@ pub async fn insert_if_absent(
     .bind(new.user_id)
     .bind(new.online_evaluator_id)
     .bind(new.cost_micro_usd)
+    .bind(
+        new.assertion
+            .map(|assertion| sqlx::types::Json(assertion.clone())),
+    )
     .fetch_optional(&mut *conn)
     .await?;
     Ok(inserted.is_some())

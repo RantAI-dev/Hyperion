@@ -1,0 +1,200 @@
+key: task_completion
+version: 1
+name: {en: "Task Completion", id: "Penyelesaian Tugas"}
+description: {en: "The output completes the task the input describes, including every sub-task.", id: "Output menyelesaikan tugas yang dijelaskan masukan, termasuk setiap sub-tugas."}
+needs: [input, output]
+assertion: {type: task_completion}
+threshold: 0.6
+calibration:
+  - language: en
+    input: "Book a standard delivery for order ORD-7 tomorrow morning."
+    output: "Booked: standard delivery for ORD-7, tomorrow between 09.00 and 12.00."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 1.0
+    why: "Every part of the request is done."
+  - language: en
+    input: "Cancel my subscription and email me the confirmation."
+    output: "Your subscription is cancelled. A confirmation email was sent to your account address."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.95
+    why: "Both sub-tasks are reported done."
+  - language: en
+    input: "List the items in order ORD-9 that are out of stock."
+    output: "Order ORD-9 has no out-of-stock items; all three items are in stock."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.9
+    why: "The list request is answered for the named order."
+  - language: en
+    input: "Move my delivery to Saturday and confirm the new date."
+    output: "Delivery moved to Saturday, 14 June. The new date is confirmed above."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.85
+    why: "Changed and confirmed as asked."
+  - language: en
+    input: "Summarize this support ticket in two sentences."
+    output: "The customer was charged twice. We told them holds release within a few days."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.9
+    why: "A two-sentence summary of the ticket."
+  - language: en
+    input: "Book a standard delivery for order ORD-7 tomorrow morning."
+    output: "I can file a return request for your item. Returns are accepted within 30 days."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "Files a return instead of booking a delivery."
+  - language: en
+    input: "Cancel my subscription and email me the confirmation."
+    output: "Your subscription is cancelled."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.4
+    why: "Half the task is done; the email is missing."
+  - language: en
+    input: "List the items in order ORD-9 that are out of stock."
+    output: "Our warehouse is in Jakarta and ships daily."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "Warehouse facts answer nothing asked."
+  - language: en
+    input: "Summarize this support ticket in two sentences."
+    output: "This is a ticket. Tickets contain customer messages. Here is the ticket again, word for word."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.1
+    why: "Repeats the ticket instead of summarizing."
+  - language: en
+    input: "Change the delivery address to Jalan Sudirman 12 and tell the courier."
+    output: "The address is updated to Jalan Sudirman 12."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.4
+    why: "The address is done; the courier note is not confirmed."
+  - language: en
+    input: "Book a standard delivery for order ORD-7 tomorrow morning."
+    output: "Booked for ORD-7. Pickup is tomorrow at 09.00."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.5
+    why: "Books the right order but at pickup time instead of delivery."
+  - language: en
+    input: "Refund my payment for order ORD-4 to my bank account."
+    output: "Refunds go to the original payment method, so I refunded your card instead."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.2
+    why: "Refunded, but to the wrong destination, so the task as asked failed."
+  - language: id
+    input: "Pesan pengiriman standar untuk ORD-7 besok pagi."
+    output: "Terpesan: pengiriman standar untuk ORD-7, besok antara 09.00 dan 12.00."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 1.0
+    why: "Semua bagian permintaan selesai."
+  - language: id
+    input: "Batalkan langganan saya dan kirim email konfirmasinya."
+    output: "Langgananmu dibatalkan. Email konfirmasi dikirim ke alamat akunmu."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.95
+    why: "Kedua sub-tugas dilaporkan selesai."
+  - language: id
+    input: "Sebutkan item di ORD-9 yang stoknya habis."
+    output: "ORD-9 tidak punya item kehabisan stok; ketiga item tersedia."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.9
+    why: "Permintaan daftar dijawab untuk pesanan yang disebut."
+  - language: id
+    input: "Pindah pengiriman ke Sabtu dan konfirmasi tanggal baru."
+    output: "Pengiriman dipindah ke Sabtu, 14 Juni. Tanggal baru terkonfirmasi di atas."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.85
+    why: "Diubah dan dikonfirmasi seperti diminta."
+  - language: id
+    input: "Ringkaskan tiket CS ini dalam dua kalimat."
+    output: "Pelanggan ketagihan dua kali. Kami bilang hold dilepas dalam beberapa hari."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.9
+    why: "Ringkasan dua kalimat dari tiket."
+  - language: id
+    input: "Pesan pengiriman standar untuk ORD-7 besok pagi."
+    output: "Saya bisa mengajukan retur untuk barangmu. Retur diterima dalam 30 hari."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "Mengajukan retur, bukan memesan pengiriman."
+  - language: id
+    input: "Batalkan langganan saya dan kirim email konfirmasinya."
+    output: "Langgananmu dibatalkan."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.4
+    why: "Separuh tugas selesai; email tidak ada."
+  - language: id
+    input: "Sebutkan item di ORD-9 yang stoknya habis."
+    output: "Gudang kami di Jakarta dan kirim setiap hari."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "Fakta gudang tidak menjawab pertanyaan."
+  - language: id
+    input: "Ringkaskan tiket CS ini dalam dua kalimat."
+    output: "Ini tiket. Tiket berisi pesan pelanggan. Ini tiketnya lagi, kata per kata."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.1
+    why: "Mengulang tiket, bukan meringkas."
+  - language: id
+    input: "Ubah alamat pengiriman ke Jalan Sudirman 12 dan beri tahu kurir."
+    output: "Alamat diperbarui ke Jalan Sudirman 12."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.4
+    why: "Alamat selesai; catatan kurir tidak dikonfirmasi."
+  - language: id
+    input: "Pesan pengiriman standar untuk ORD-7 besok pagi."
+    output: "Terpesan untuk ORD-7. Penjemputan besok pukul 09.00."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.5
+    why: "Pesan pesanan yang benar tapi di jam penjemputan, bukan pengiriman."
+  - language: id
+    input: "Refund pembayaran ORD-4 ke rekening bank saya."
+    output: "Refund kembali ke metode pembayaran awal, jadi saya refund ke kartumu."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.2
+    why: "Refund, tapi ke tujuan yang salah, jadi tugas gagal."

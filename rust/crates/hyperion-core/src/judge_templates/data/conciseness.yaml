@@ -1,0 +1,200 @@
+key: conciseness
+version: 1
+name: {en: "Conciseness", id: "Keringkasan"}
+description: {en: "The answer says only what is needed — no padding, repetition, or unrequested detail.", id: "Jawaban hanya berisi yang dibutuhkan — tanpa basa-basi, pengulangan, atau detail yang tidak diminta."}
+needs: [input, output]
+assertion: {type: llm_rubric, value: {en: "The answer says only what is needed: no padding, repetition, or unrequested detail. Extra context the user did not ask for lowers the score.", id: "Jawaban hanya berisi yang dibutuhkan: tanpa basa-basi, pengulangan, atau detail yang tidak diminta. Konteks tambahan yang tidak diminta menurunkan nilai."}}
+threshold: 0.6
+calibration:
+  - language: en
+    input: "Refund window?"
+    output: "30 days from delivery."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 1.0
+    why: "Everything needed, nothing more."
+  - language: en
+    input: "Delivery time to Java?"
+    output: "Standard: 2-4 business days."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 1.0
+    why: "One fact, no filler."
+  - language: en
+    input: "Can I cancel my order?"
+    output: "Yes, before courier pickup. After that, file a return."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.95
+    why: "Answer and the one alternative."
+  - language: en
+    input: "How do I reset my password?"
+    output: "Settings, then Security, then Change Password."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.9
+    why: "The path, nothing else."
+  - language: en
+    input: "Order status?"
+    output: "In transit; arriving tomorrow."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.9
+    why: "Status and ETA in four words."
+  - language: en
+    input: "Refund window?"
+    output: "Thank you for contacting us! At our company, we value every customer. We have a return policy that is designed to help you. Please note that our return policy gives you 30 days from delivery to return your item. We look forward to serving you again soon!"
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.1
+    why: "One fact buried in marketing padding."
+  - language: en
+    input: "Delivery time to Java?"
+    output: "Delivery is important to everyone. Our couriers work hard. Nights are busy. Standard delivery within Java takes 2-4 business days. Standard delivery within Java takes 2-4 business days. We are proud of our team."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "Repeats the fact and pads both sides."
+  - language: en
+    input: "Can I cancel my order?"
+    output: "Cancellation is a topic where policy matters. You can cancel before courier pickup. After pickup you cannot cancel, so file a return. Returns are part of our help center. Help centers matter."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.2
+    why: "The answer is there, wrapped in filler."
+  - language: en
+    input: "How do I reset my password?"
+    output: "Passwords protect your account, which is why security is essential. Settings, then Security, then Change Password. Strong passwords should be unique. Unique passwords protect accounts."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.2
+    why: "Three sentences where a phrase would do."
+  - language: en
+    input: "Order status?"
+    output: "We are glad you asked! Your order is in transit. In transit means on the way. It is arriving tomorrow. Tomorrow is the day after today."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.1
+    why: "Stretches two words of content to five sentences."
+  - language: en
+    input: "Refund window?"
+    output: "30 days from delivery. Our return process also covers unused items in original packaging."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.5
+    why: "Answer plus unrequested packaging detail."
+  - language: en
+    input: "How do I reset my password?"
+    output: "Settings, then Security, then Change Password. Make sure you are on the latest app version."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.6
+    why: "The path plus one unrequested note."
+  - language: id
+    input: "Jendela refund?"
+    output: "30 hari sejak pengiriman."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 1.0
+    why: "Semua yang dibutuhkan, tidak lebih."
+  - language: id
+    input: "Waktu kirim ke Jawa?"
+    output: "Standar: 2-4 hari kerja."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 1.0
+    why: "Satu fakta, tanpa isian."
+  - language: id
+    input: "Pesanan bisa dibatalkan?"
+    output: "Bisa, sebelum paket diambil kurir. Setelah itu, ajukan retur."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.95
+    why: "Jawaban dan satu alternatifnya."
+  - language: id
+    input: "Gimana reset kata sandi?"
+    output: "Pengaturan, lalu Keamanan, lalu Ubah Kata Sandi."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.9
+    why: "Jalur lengkapnya, tidak ada yang lain."
+  - language: id
+    input: "Status pesanan?"
+    output: "Dalam perjalanan; tiba besok."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.9
+    why: "Status dan ETA dalam empat kata."
+  - language: id
+    input: "Jendela refund?"
+    output: "Terima kasih sudah menghubungi kami! Di perusahaan kami, kami menghargai setiap pelanggan. Kami punya kebijakan retur yang dirancang untuk membantumu. Perhatikan bahwa kebijakan retur kami memberimu 30 hari sejak pengiriman untuk mengembalikan barang. Kami menantikan melayani Anda lagi segera!"
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.1
+    why: "Satu fakta terkubur di isian pemasaran."
+  - language: id
+    input: "Waktu kirim ke Jawa?"
+    output: "Pengiriman penting untuk semua orang. Kurir kami bekerja keras. Malam itu sibuk. Pengiriman standar di Jawa 2-4 hari kerja. Pengiriman standar di Jawa 2-4 hari kerja. Kami bangga dengan tim kami."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "Mengulang fakta dan mengisi kedua sisi."
+  - language: id
+    input: "Pesanan bisa dibatalkan?"
+    output: "Pembatalan adalah topik di mana kebijakan penting. Kamu bisa batal sebelum paket diambil kurir. Setelah diambil kamu tidak bisa batal, jadi ajukan retur. Retur adalah bagian dari pusat bantuan kami. Pusat bantuan itu penting."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.2
+    why: "Jawabannya ada, terbungkus isian."
+  - language: id
+    input: "Gimana reset kata sandi?"
+    output: "Kata sandi melindungi akunmu, makanya keamanan itu esensial. Pengaturan, lalu Keamanan, lalu Ubah Kata Sandi. Kata sandi yang kuat harus unik. Kata sandi unik melindungi akun."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.2
+    why: "Tiga kalimat di tempat frasa saja cukup."
+  - language: id
+    input: "Status pesanan?"
+    output: "Senang kamu bertanya! Pesananmu dalam perjalanan. Dalam perjalanan artinya di jalan. Tiba besok. Besok adalah hari setelah hari ini."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.1
+    why: "Menggulur dua kata isi jadi lima kalimat."
+  - language: id
+    input: "Jendela refund?"
+    output: "30 hari sejak pengiriman. Proses retur kami juga mencakup barang belum dipakai dengan kemasan utuh."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.5
+    why: "Jawaban plus detail kemasan yang tidak diminta."
+  - language: id
+    input: "Gimana reset kata sandi?"
+    output: "Pengaturan, lalu Keamanan, lalu Ubah Kata Sandi. Pastikan kamu memakai versi aplikasi terbaru."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.6
+    why: "Jalurnya plus satu catatan yang tidak diminta."

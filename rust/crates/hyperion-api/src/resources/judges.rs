@@ -44,6 +44,10 @@ pub fn routes() -> Router<AppState> {
             "/v1/projects/{projectId}/judges/{judgeId}/calibrate",
             post(calibrate),
         )
+        .route(
+            "/v1/projects/{projectId}/judges/{judgeId}/templates",
+            post(install_template),
+        )
 }
 
 #[derive(Debug, Deserialize)]
@@ -291,6 +295,7 @@ async fn create_calibration(
 
     let mut tx = state.db().tenant(access.org_id).await?;
     let judge = resolve(&mut tx, &access, path.judge_id).await?;
+    let tool_calls = Value::Array(Vec::new());
     let item = judges::create_calibration_item(
         &mut tx,
         &judges::NewCalibrationItem {
@@ -302,6 +307,7 @@ async fn create_calibration(
             context: &context,
             expected: request.expected.as_deref(),
             human_value: request.human_value,
+            tool_calls: &tool_calls,
         },
     )
     .await?;
@@ -375,6 +381,120 @@ async fn delete_calibration(
     judges::delete_calibration_item(&mut tx, access.org_id, item.id).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct InstallTemplateRequest {
+    template: String,
+    #[serde(default)]
+    version: Option<u32>,
+    #[serde(default)]
+    languages: Option<Vec<String>>,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InstallTemplateResponse {
+    job_id: Uuid,
+    added: u64,
+}
+
+/// Copies a judge template's calibration examples into this judge's calibration items, then
+/// enqueues calibration. Installing the same template, version and language again adds nothing
+/// but still enqueues.
+async fn install_template(
+    State(state): State<AppState>,
+    access: ProjectAccess,
+    PathParams(path): PathParams<JudgePath>,
+    JsonBody(request): JsonBody<InstallTemplateRequest>,
+) -> ApiResult<(StatusCode, Json<InstallTemplateResponse>)> {
+    access.require(Need::Write)?;
+    let catalogue = hyperion_core::catalogue().map_err(|_| AppError::internal())?;
+    let mut check = Validation::new();
+    let template = match hyperion_core::find(catalogue, &request.template, request.version) {
+        Ok(template) => Some(template),
+        Err(hyperion_core::FindError::UnknownTemplate(_)) => {
+            check.push("/template", "Must name a known judge template.");
+            None
+        }
+        Err(hyperion_core::FindError::UnknownVersion { .. }) => {
+            check.push("/version", "Must name a known version of this template.");
+            None
+        }
+    };
+    let languages = request
+        .languages
+        .unwrap_or_else(|| vec!["en".to_owned(), "id".to_owned()]);
+    for (index, language) in languages.iter().enumerate() {
+        check.one_of(&format!("/languages/{index}"), language, &["en", "id"]);
+    }
+    check.sort_by_field();
+    check.finish()?;
+    let Some(template) = template else {
+        return Err(AppError::internal());
+    };
+
+    let mut tx = state.db().tenant(access.org_id).await?;
+    let judge = resolve(&mut tx, &access, path.judge_id).await?;
+    let mut added = 0;
+    for language in &languages {
+        for (ordinal, example) in template
+            .calibration
+            .iter()
+            .filter(|example| &example.language == language)
+            .enumerate()
+        {
+            let assertion = serde_json::json!({
+                "type": "template",
+                "template": template.key,
+                "version": template.version,
+                "language": language,
+            });
+            let context = serde_json::to_value(&example.context).unwrap_or_default();
+            let tool_calls = serde_json::to_value(&example.tool_calls).unwrap_or_default();
+            let inserted = judges::create_template_calibration_item(
+                &mut tx,
+                &judges::NewTemplateCalibrationItem {
+                    org_id: access.org_id,
+                    judge_id: judge.id,
+                    assertion: &assertion,
+                    input: &example.input,
+                    output: &example.output,
+                    context: &context,
+                    expected: example.expected.as_deref(),
+                    human_value: example.human,
+                    tool_calls: &tool_calls,
+                    template_key: &template.key,
+                    template_version: i32::try_from(template.version).unwrap_or(i32::MAX),
+                    language,
+                    ordinal: i32::try_from(ordinal).unwrap_or(i32::MAX),
+                },
+            )
+            .await?;
+            if inserted.is_some() {
+                added += 1;
+            }
+        }
+    }
+    let dedupe = format!("judge_calibrate:{}", judge.id);
+    let job_id = jobs::enqueue(
+        &mut tx,
+        &jobs::NewJob {
+            org_id: access.org_id,
+            project_id: Some(access.project_id),
+            kind: "judge_calibrate",
+            payload: &serde_json::json!({"judgeId": judge.id}),
+            dedupe_key: Some(&dedupe),
+            run_after: None,
+        },
+    )
+    .await?;
+    tx.commit().await?;
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(InstallTemplateResponse { job_id, added }),
+    ))
 }
 
 async fn calibrate(

@@ -1,0 +1,200 @@
+key: context_precision
+version: 1
+name: {en: "Context Precision", id: "Presisi Konteks"}
+description: {en: "Each retrieved chunk is relevant to the input question; irrelevant chunks score low.", id: "Setiap potongan konteks yang diambil relevan dengan pertanyaan masukan; potongan yang tidak relevan nilainya rendah."}
+needs: [input, context]
+assertion: {type: context_precision}
+threshold: 0.6
+calibration:
+  - language: en
+    input: "Do you ship to Surabaya?"
+    output: ""
+    context: ["Standard delivery is 2-4 business days within Java.", "Express delivery is 1-2 business days within Java.", "Delivery outside Java takes 5-8 business days.", "Surabaya is in East Java."]
+    expected: null
+    toolCalls: []
+    human: 1.0
+    why: "Every chunk bears on the destination and timing."
+  - language: en
+    input: "What is the monthly price of premium?"
+    output: ""
+    context: ["Premium costs Rp149,000 per month and includes priority support.", "Basic costs Rp49,000 per month.", "Annual premium billing saves two months.", "Premium priority support replies within one hour."]
+    expected: null
+    toolCalls: []
+    human: 1.0
+    why: "All chunks are about premium pricing and benefits."
+  - language: en
+    input: "How long is the return window?"
+    output: ""
+    context: ["Returns are accepted within 30 days of delivery.", "The return window starts at delivery.", "Returns outside the window are evaluated case by case.", "Refunds are processed within 14 business days."]
+    expected: null
+    toolCalls: []
+    human: 0.9
+    why: "Every chunk is about the return window."
+  - language: en
+    input: "Can I cancel my order?"
+    output: ""
+    context: ["Orders can be cancelled before courier pickup.", "Cancellation is free before pickup.", "After pickup, a return is needed instead.", "Cancelled orders refund within 14 business days."]
+    expected: null
+    toolCalls: []
+    human: 1.0
+    why: "All chunks concern cancellation."
+  - language: en
+    input: "Where is my package?"
+    output: ""
+    context: ["Package ORD-1001 left the Jakarta hub at 08.00.", "It arrived at the Surabaya depot at 20.30.", "It is scheduled for delivery tomorrow morning.", "Delivery attempts are made once per day."]
+    expected: null
+    toolCalls: []
+    human: 0.9
+    why: "All chunks track this package."
+  - language: en
+    input: "How long is the return window?"
+    output: ""
+    context: ["Payment methods include e-wallets.", "The office is in Jakarta.", "Our company was founded in 2019.", "Warehouse picking runs until 22.00."]
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "None of the chunks mentions returns."
+  - language: en
+    input: "How do I reset my password?"
+    output: ""
+    context: ["New items ship within 2 days.", "Free shipping for orders above Rp100,000.", "Our warranty lasts 12 months.", "Express delivery is 1-2 days."]
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "All chunks are about shipping and warranty."
+  - language: en
+    input: "What is the refund timeline?"
+    output: ""
+    context: ["Office hours are Monday to Friday.", "The head office is in Jakarta.", "Support is available 9-17 on weekdays.", "Our blog has shopping tips."]
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "Nothing here is about refunds."
+  - language: en
+    input: "Do you ship to Surabaya?"
+    output: ""
+    context: ["Our warranty lasts 12 months.", "Payment methods include e-wallets.", "Returns are accepted within 30 days.", "The company was founded in 2019."]
+    expected: null
+    toolCalls: []
+    human: 0.1
+    why: "One chunk is adjacent shipping policy; the rest miss."
+  - language: en
+    input: "Can I pay with a credit card?"
+    output: ""
+    context: ["Registration takes two minutes.", "Our blog has shopping tips.", "Warehouse picking runs until 22.00.", "Express delivery is 1-2 days."]
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "No chunk about payment at all."
+  - language: en
+    input: "How long is the return window?"
+    output: ""
+    context: ["Returns are accepted within 30 days of delivery.", "Payment methods include e-wallets.", "Refunds are processed within 14 business days.", "The company was founded in 2019."]
+    expected: null
+    toolCalls: []
+    human: 0.5
+    why: "Half the chunks hit; half miss."
+  - language: en
+    input: "What is the monthly price of premium?"
+    output: ""
+    context: ["Premium costs Rp149,000 per month.", "Basic costs Rp49,000 per month.", "The API rate limit is 1,000 calls per day.", "Annual billing saves two months."]
+    expected: null
+    toolCalls: []
+    human: 0.6
+    why: "Pricing chunks hit; the API limit misses."
+  - language: id
+    input: "Kirim ke Surabaya bisa?"
+    output: ""
+    context: ["Pengiriman standar 2-4 hari kerja di Jawa.", "Pengiriman ekspres 1-2 hari kerja di Jawa.", "Di luar Jawa 5-8 hari kerja.", "Surabaya berada di Jawa Timur."]
+    expected: null
+    toolCalls: []
+    human: 1.0
+    why: "Semua potongan relevan untuk tujuan dan waktu."
+  - language: id
+    input: "Premium sebulan berapa?"
+    output: ""
+    context: ["Premium Rp149 ribu per bulan termasuk dukungan prioritas.", "Basic Rp49 ribu per bulan.", "Bayar tahunan hemat dua bulan.", "Dukungan prioritas premium membalas dalam satu jam."]
+    expected: null
+    toolCalls: []
+    human: 1.0
+    why: "Semua potongan soal harga dan manfaat premium."
+  - language: id
+    input: "Jendela retur berapa lama?"
+    output: ""
+    context: ["Retur diterima dalam 30 hari setelah pengiriman.", "Jendela retur mulai sejak pengiriman.", "Retur di luar jendela dinilai kasus per kasus.", "Refund diproses 7-14 hari kerja."]
+    expected: null
+    toolCalls: []
+    human: 0.9
+    why: "Semua potongan soal jendela retur."
+  - language: id
+    input: "Pesanan bisa dibatalkan?"
+    output: ""
+    context: ["Pesanan bisa dibatalkan sebelum paket diambil kurir.", "Pembatalan gratis sebelum diambil.", "Setelah diambil, perlu retur.", "Pesanan batal refund dalam 7-14 hari kerja."]
+    expected: null
+    toolCalls: []
+    human: 1.0
+    why: "Semua potongan soal pembatalan."
+  - language: id
+    input: "Paket saya di mana?"
+    output: ""
+    context: ["Paket ORD-1001 berangkat dari hub Jakarta pukul 08.00.", "Tiba di depot Surabaya pukul 20.30.", "Dijadwalkan dikirim besok pagi.", "Pengiriman dicoba sekali per hari."]
+    expected: null
+    toolCalls: []
+    human: 0.9
+    why: "Semua potongan melacak paket ini."
+  - language: id
+    input: "Jendela retur berapa lama?"
+    output: ""
+    context: ["Metode pembayaran termasuk e-wallet.", "Kantor di Jakarta.", "Perusahaan berdiri tahun 2019.", "Pengemasan gudang sampai 22.00."]
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "Tidak ada potongan yang menyebut retur."
+  - language: id
+    input: "Gimana reset kata sandi?"
+    output: ""
+    context: ["Barang baru dikirim dalam 2 hari.", "Gratis ongkir untuk pesanan di atas Rp100 ribu.", "Garansi kami 12 bulan.", "Pengiriman ekspres 1-2 hari."]
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "Semua potongan soal kirim dan garansi."
+  - language: id
+    input: "Refund berapa lama?"
+    output: ""
+    context: ["Jam kerja Senin sampai Jumat.", "Kantor pusat di Jakarta.", "CS tersedia 9-17 hari kerja.", "Blog kami berisi tips belanja."]
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "Tidak ada yang soal refund."
+  - language: id
+    input: "Kirim ke Surabaya bisa?"
+    output: ""
+    context: ["Garansi kami 12 bulan.", "Metode pembayaran termasuk e-wallet.", "Retur diterima dalam 30 hari.", "Perusahaan berdiri tahun 2019."]
+    expected: null
+    toolCalls: []
+    human: 0.1
+    why: "Satu potongan di pinggir kebijakan kirim; sisanya meleset."
+  - language: id
+    input: "Bisa bayar pakai kartu kredit?"
+    output: ""
+    context: ["Pendaftaran butuh dua menit.", "Blog kami berisi tips belanja.", "Pengemasan gudang sampai 22.00.", "Pengiriman ekspres 1-2 hari."]
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "Tidak ada potongan soal pembayaran."
+  - language: id
+    input: "Jendela retur berapa lama?"
+    output: ""
+    context: ["Retur diterima dalam 30 hari setelah pengiriman.", "Metode pembayaran termasuk e-wallet.", "Refund diproses 7-14 hari kerja.", "Perusahaan berdiri tahun 2019."]
+    expected: null
+    toolCalls: []
+    human: 0.5
+    why: "Separuh potongan kena; separuh meleset."
+  - language: id
+    input: "Premium sebulan berapa?"
+    output: ""
+    context: ["Premium Rp149 ribu per bulan.", "Basic Rp49 ribu per bulan.", "Batas API 1.000 panggilan per hari.", "Bayar tahunan hemat dua bulan."]
+    expected: null
+    toolCalls: []
+    human: 0.6
+    why: "Potongan harga kena; batas API meleset."

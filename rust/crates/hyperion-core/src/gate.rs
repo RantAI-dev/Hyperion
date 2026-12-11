@@ -232,6 +232,7 @@ mod tests {
             latency_p50_ms: 100,
             latency_p95_ms: 500,
             metric_means: vec![("faithfulness".to_owned(), 0.9)],
+            template_versions: Vec::new(),
         }
     }
 
@@ -354,6 +355,7 @@ mod tests {
             cost_delta_micro_usd: Some(0),
             latency_p95_delta_ms: 0,
             metric_deltas: Vec::new(),
+            template_changes: Vec::new(),
         };
         let result = evaluate_gate(
             &spec,

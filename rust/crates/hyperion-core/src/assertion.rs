@@ -228,6 +228,15 @@ pub enum AssertionKind {
     Bias,
     /// Compares the output with `expected` for semantic equivalence.
     FactualityVsExpected,
+    /// A ready-made judge template from `judge_templates`, expanded to the underlying judge
+    /// assertion in core. `language` selects the rubric text and the reason language.
+    Template {
+        template: String,
+        #[serde(default, deserialize_with = "de_opt_u32")]
+        version: Option<u32>,
+        #[serde(default)]
+        language: Option<String>,
+    },
 }
 
 const fn default_true() -> bool {
@@ -248,6 +257,8 @@ impl AssertionKind {
                 "min",
                 "max",
                 "kinds",
+                "version",
+                "language",
             ] {
                 if map.get(key).is_some_and(Value::is_null) {
                     map.remove(key);
@@ -341,6 +352,16 @@ impl AssertionKind {
             Self::RoleAdherence { .. } => {
                 &["type", "metric", "threshold", "negate", "weight", "role"]
             }
+            Self::Template { .. } => &[
+                "type",
+                "metric",
+                "threshold",
+                "negate",
+                "weight",
+                "template",
+                "version",
+                "language",
+            ],
         }
     }
 
@@ -378,6 +399,7 @@ impl AssertionKind {
             Self::Toxicity => "toxicity",
             Self::Bias => "bias",
             Self::FactualityVsExpected => "factuality_vs_expected",
+            Self::Template { .. } => "template",
         }
     }
 
@@ -393,7 +415,8 @@ impl AssertionKind {
             | Self::RoleAdherence { .. }
             | Self::Toxicity
             | Self::Bias
-            | Self::FactualityVsExpected => MetricFamily::Judge,
+            | Self::FactualityVsExpected
+            | Self::Template { .. } => MetricFamily::Judge,
             _ => MetricFamily::Rule,
         }
     }
@@ -404,7 +427,10 @@ impl AssertionKind {
     pub const fn is_binary(&self) -> bool {
         !matches!(
             self,
-            Self::ContainsAll { .. } | Self::Similar { .. } | Self::ToolSequence { .. }
+            Self::ContainsAll { .. }
+                | Self::Similar { .. }
+                | Self::ToolSequence { .. }
+                | Self::Template { .. }
         )
     }
 }
@@ -439,6 +465,32 @@ impl Assertion {
             AssertionKind::ToolCalled {
                 min_times: Some(0), ..
             } => Err(("minTimes", "must be at least 1")),
+            AssertionKind::Template {
+                template,
+                version,
+                language,
+            } => {
+                if let Some(language) = language
+                    && language != "en"
+                    && language != "id"
+                {
+                    return Err(("language", "must be en or id"));
+                }
+                match crate::judge_templates::catalogue() {
+                    Ok(catalogue) => {
+                        match crate::judge_templates::find(catalogue, template, *version) {
+                            Err(crate::judge_templates::FindError::UnknownTemplate(_)) => {
+                                Err(("template", "must name a known judge template"))
+                            }
+                            Err(crate::judge_templates::FindError::UnknownVersion { .. }) => {
+                                Err(("version", "must name a known version of this template"))
+                            }
+                            Ok(_) => Ok(()),
+                        }
+                    }
+                    Err(_) => Err(("template", "judge catalogue is unavailable")),
+                }
+            }
             _ => Ok(()),
         }
     }

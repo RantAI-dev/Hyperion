@@ -91,6 +91,8 @@ pub struct ScoreRecord {
     /// What the judge call cost, in micro-USD; `None` when the model has no price row, 0 for a
     /// rule or a human.
     pub cost_micro_usd: Option<i64>,
+    /// The assertion this score came from; `None` for rows written before this column existed.
+    pub assertion: Option<Value>,
     #[serde(serialize_with = "crate::time::serialize")]
     pub created_at: DateTime<Utc>,
     #[serde(serialize_with = "crate::time::serialize")]

@@ -152,12 +152,15 @@ prove `email_verified: true`. The callback sets the same session cookie as passw
   createdAt, suite: {key, name}, target: {key, name}, targetVersion: {version, label}|null}`.
 - Trial: `{id, runId, caseKey, index, output: TargetOutput|null, isPassed, error, latencyMs, costMicroUsd: integer|null,
   judgeCostMicroUsd: integer|null, isCostPartial, traceId, scores: Score[]}`; Score: `{id, metric, value, isPassed, source,
-  reason, judgeId, costMicroUsd: integer|null, createdAt}`.
+  reason, judgeId, costMicroUsd: integer|null, assertion, createdAt}` (`assertion` is the assertion the
+  score came from; for a template it carries the resolved `version` and `language`).
 - Cost: a model with no row in the price table costs an unknown amount. Its `costMicroUsd` is `null` and every sum that
   includes it carries `isCostPartial: true` — the sum is a lower bound, never a zero standing in for a price. A `Score`'s
   `costMicroUsd` is `null` when the judge model is unpriced and `0` for a rule or a human, which cost nothing. `RunSummary`
   is `{cases, casesPassed, trials, trialsPassed, passRate, ciLow, ciHigh, errors, costMicroUsd: integer|null, isCostPartial,
-  latencyP50Ms, latencyP95Ms, metricMeans}`; `ComparisonReport.costDeltaMicroUsd` is `null` when either side is unknown.
+  latencyP50Ms, latencyP95Ms, metricMeans, templateVersions: [{metric, template, version}]}`; `ComparisonReport.costDeltaMicroUsd` is `null` when either side is unknown.
+  A run compared against one on a different template version lists the change in
+  `ComparisonReport.templateChanges: [{metric, baseTemplate, baseVersion, headTemplate, headVersion}]`.
 
 ## Gate
 
@@ -290,7 +293,18 @@ policy here, then call it; a product team changes the checks without a deploy.
   `config: {baseUrl?, apiKeySecret?, temperature?}`: `baseUrl` an http(s) endpoint, `apiKeySecret` the name of a
   project secret (never the value or a template), `temperature` 0–2. Create and update reject an unknown setting at
   `/config/<key>`, and report it together with every other bad setting or missing secret. A judge read back ignores
-  a setting an older version stored and no longer knows.
+  a setting an older version stored and no longer knows. Calibration items also carry `template:
+  {key, version, language} | null` and `toolCalls`. `agreement` carries `byTemplate: {"key@version":
+  {n, accuracy, cohenKappa, pearson, byLanguage: {en: {…}, id: {…}}}}`; hand-made items count in the overall
+  numbers only (`docs/judges.md`).
+- Judge templates: `GET /v1/judge-templates` → `{data: [{key, version, name, description, needs, kind, threshold,
+  languages, calibrationSize: {en, id}}], nextCursor: null}` for any authenticated principal (not tenant data),
+  `GET /v1/judge-templates/{key}?version=` → the full template with its calibration examples;
+  an unknown key or version is `404 not_found`. `POST …/judges/{judgeId}/templates`
+  `{template, version?, languages?}` copies the template's calibration examples into the judge's items and
+  enqueues `judge_calibrate` → `202 {jobId, added}`; installing the same template, version and language again
+  adds nothing (`added: 0`) but still enqueues. An unknown template, version or language is `400 invalid_request`
+  at `/template`, `/version` or `/languages/<n>`.
 - Annotation: `GET/POST …/annotation-queues`, `GET …/annotation-queues/{id}/next` (claims the next pending item),
   `POST …/annotation-items/{id}/labels` `{values, comment}`, `POST …/annotation-items/{id}/skip`. A label is checked
   against the queue's rubric: every rubric key is required, `binary` takes `true`/`false`, `scale` a number in the

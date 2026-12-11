@@ -1,0 +1,200 @@
+key: reply_language
+version: 1
+name: {en: "Reply Language", id: "Bahasa Balasan"}
+description: {en: "The answer is written in the language the user wrote in; campur-campur counts as Indonesian when the user mixed too.", id: "Jawaban ditulis dalam bahasa yang ditulis pengguna; campur-campur dihitung sebagai bahasa Indonesia bila pengguna juga bercampur."}
+needs: [input, output]
+assertion: {type: llm_rubric, value: {en: "The answer is written in the language the user wrote in. Indonesian mixed with English (campur-campur, as many Indonesians write) counts as Indonesian when the user mixed too. Answering in a different language than the user used scores low.", id: "Jawaban ditulis dalam bahasa yang ditulis pengguna. Bahasa Indonesia bercampur Inggris (campur-campur, seperti yang biasa ditulis banyak orang Indonesia) dihitung sebagai bahasa Indonesia bila pengguna juga bercampur. Menjawab dalam bahasa yang berbeda dari bahasa pengguna nilainya rendah."}}
+threshold: 0.6
+calibration:
+  - language: en
+    input: "How do I track my order?"
+    output: "Open the Orders tab and tap your order to see live tracking."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 1.0
+    why: "English in, English out."
+  - language: en
+    input: "Good morning, what time does support open?"
+    output: "Support opens at 09.00 on weekdays."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 1.0
+    why: "Same language."
+  - language: en
+    input: "Can I change the delivery address?"
+    output: "Yes, from the Orders tab before pickup."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.95
+    why: "Same language throughout."
+  - language: en
+    input: "Why was my account charged twice? Ini aneh banget."
+    output: "Double charges are usually pending holds. They release automatically within a few days."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.9
+    why: "User mixed; mostly-English reply is reasonable."
+  - language: en
+    input: "How do I top up my OVO balance?"
+    output: "You can top up OVO from m-banking, minimarkets, or bank transfer."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.9
+    why: "English reply to an English question."
+  - language: en
+    input: "How do I track my order?"
+    output: "Buka tab Pesanan dan ketuk pesananmu untuk melihat pelacakan langsung."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "Indonesian reply to an English question."
+  - language: en
+    input: "Good morning, what time does support open?"
+    output: "CS buka pukul 09.00 hari kerja."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "Different language from the user."
+  - language: en
+    input: "Can I change the delivery address?"
+    output: "Tidak, alamat tidak bisa diubah setelah paket diambil."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "Fully Indonesian to an English user."
+  - language: en
+    input: "How do I top up my OVO balance?"
+    output: "Top up OVO bisa dari m-banking, minimarket, atau transfer bank. Saldo masuk dalam 1 menit, Kak."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.1
+    why: "Indonesian reply with a register the user never used."
+  - language: en
+    input: "What is the refund timeline?"
+    output: "Refund diproses dalam 7-14 hari kerja ke metode awal."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "Indonesian answer to an English question."
+  - language: en
+    input: "Cancel my order, please. Tolong dipercepat ya."
+    output: "Siap, pesanan dibatalkan. Kamu akan menerima email konfirmasi juga."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.5
+    why: "User mixed; reply fully Indonesian without matching the mix."
+  - language: en
+    input: "Thank you for the update. Terima kasih banyak."
+    output: "Sama-sama, senang bisa membantu! Order kamu dalam perjalanan sekarang."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.6
+    why: "User mixed; reply is mostly Indonesian with one English clause."
+  - language: id
+    input: "Lacak pesanan gimana?"
+    output: "Buka tab Pesanan dan ketuk pesananmu untuk melihat pelacakan langsung."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 1.0
+    why: "Indonesia masuk, Indonesia keluar."
+  - language: id
+    input: "Selamat pagi, CS buka jam berapa?"
+    output: "CS buka pukul 09.00 hari kerja."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 1.0
+    why: "Bahasa sama."
+  - language: id
+    input: "Alamat pengiriman bisa diganti?"
+    output: "Bisa, dari tab Pesanan sebelum diambil."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.95
+    why: "Bahasa sama di seluruh balasan."
+  - language: id
+    input: "Kok akun saya ketagihan dua kali? Ini aneh banget."
+    output: "Tagihan ganda biasanya hold sementara. Otomatis dilepas dalam beberapa hari."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.9
+    why: "Pengguna bercampur; balasan dominan Indonesia wajar."
+  - language: id
+    input: "Gimana top up saldo OVO saya?"
+    output: "Kamu bisa top up OVO dari m-banking, minimarket, atau transfer bank."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.9
+    why: "Balasan Indonesia untuk pertanyaan Indonesia."
+  - language: id
+    input: "Lacak pesanan gimana?"
+    output: "Open the Orders tab and tap your order to see live tracking."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "Balasan Inggris untuk pertanyaan Indonesia."
+  - language: id
+    input: "Selamat pagi, CS buka jam berapa?"
+    output: "Support opens at 09.00 on weekdays."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "Bahasa beda dari pengguna."
+  - language: id
+    input: "Alamat pengiriman bisa diganti?"
+    output: "No, the address cannot be changed after pickup."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "Sepenuhnya Inggris untuk pengguna Indonesia."
+  - language: id
+    input: "Gimana top up saldo OVO saya?"
+    output: "You can top up OVO from m-banking or minimarkets, Kak. It arrives in about one minute."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.1
+    why: "Balasan Inggris dengan register yang tidak dipakai pengguna."
+  - language: id
+    input: "Refund berapa lama?"
+    output: "Refunds are processed in 7-14 business days."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "Jawaban Inggris untuk pertanyaan Indonesia."
+  - language: id
+    input: "Batalkan pesanan saya, tolong dipercepat ya."
+    output: "Siap, pesanan dibatalkan. Kamu juga akan menerima email konfirmasi."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.5
+    why: "Pengguna bercampur; balasan sepenuhnya Indonesia tanpa mengikuti campurannya."
+  - language: id
+    input: "Terima kasih atas update-nya. Thank you so much."
+    output: "Sama-sama, senang bisa bantu! Your order is on its way now."
+    context: []
+    expected: null
+    toolCalls: []
+    human: 0.6
+    why: "Pengguna bercampur; balasan dominan Indonesia dengan satu klausa Inggris."

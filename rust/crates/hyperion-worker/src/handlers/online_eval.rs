@@ -113,6 +113,7 @@ pub async fn handle(worker: &Worker, job: &ClaimedJob) -> Result<(), JobError> {
             user_id: None,
             online_evaluator_id: Some(done.evaluator_id),
             cost_micro_usd: done.cost_micro_usd,
+            assertion: Some(&done.score.assertion),
         };
         scores::insert_if_absent(&mut tx, &new)
             .await
@@ -257,20 +258,42 @@ async fn score_with_judge(
     output: &TargetOutput,
     assertion: &hyperion_core::Assertion,
 ) -> Result<(Score, Option<Uuid>, Option<i64>), JobError> {
+    let catalogue = hyperion_core::catalogue().map_err(|error| {
+        JobError::broken(format!("judge template catalogue unavailable: {}", error.0))
+    })?;
+    let expanded = hyperion_core::expand(catalogue, assertion)
+        .map_err(|error| JobError::broken(format!("the assertion is not valid: {error}")))?;
     let Some(judge_row) = judge_row else {
         return Ok((
             Score {
-                metric: assertion.metric_name().to_owned(),
+                metric: expanded.assertion.metric_name().to_owned(),
                 value: 0.0,
                 is_passed: false,
                 source: ScoreSource::Judge,
                 reason: Some("judge_not_configured".to_owned()),
                 cost_micro_usd: Some(MicroUsd(0)),
+                assertion: expanded.snapshot.clone(),
             },
             None,
             Some(0),
         ));
     };
+    let needs_tool_calls = expanded.needs.contains(&hyperion_core::Need::ToolCalls);
+    if needs_tool_calls && output.tool_calls.is_empty() {
+        return Ok((
+            Score {
+                metric: expanded.assertion.metric_name().to_owned(),
+                value: 0.0,
+                is_passed: false,
+                source: ScoreSource::Judge,
+                reason: Some("the template needs tool calls but this case made none".to_owned()),
+                cost_micro_usd: Some(MicroUsd(0)),
+                assertion: expanded.snapshot.clone(),
+            },
+            Some(judge_row.id),
+            Some(0),
+        ));
+    }
     let judge = crate::judges::build_with_client(
         judge_row,
         secrets,
@@ -280,22 +303,29 @@ async fn score_with_judge(
     )?;
     let verdict = judge
         .judge(&JudgeRequest {
-            assertion: assertion.clone(),
+            assertion: expanded.assertion.clone(),
             input: trace.input.clone().unwrap_or_default(),
             output: output.clone(),
             expected: None,
             context: Vec::new(),
             system_prompt: None,
+            tool_calls: if needs_tool_calls {
+                output.tool_calls.clone()
+            } else {
+                Vec::new()
+            },
+            reason_language: expanded.language,
         })
         .await?;
     Ok((
         Score {
-            metric: assertion.metric_name().to_owned(),
+            metric: expanded.assertion.metric_name().to_owned(),
             value: verdict.value.clamp(0.0, 1.0),
-            is_passed: verdict.value >= assertion.effective_threshold(),
+            is_passed: verdict.value >= expanded.assertion.effective_threshold(),
             source: ScoreSource::Judge,
             reason: Some(verdict.reason),
             cost_micro_usd: verdict.cost_micro_usd,
+            assertion: expanded.snapshot.clone(),
         },
         Some(judge_row.id),
         verdict.cost_micro_usd.map(|cost| cost.0),
