@@ -11,9 +11,9 @@ const NONE: RoleChoice = { value: "", label: "Sets no role", short: "no role" };
 
 export const ROLE_CHOICES: RoleChoice[] = [
   NONE,
-  { value: "admin", label: "Admin: manages the organisation", short: "Admin" },
-  { value: "member", label: "Member: can make changes", short: "Member" },
-  { value: "viewer", label: "Viewer: can only read", short: "Viewer" },
+  { value: "admin", label: "Admin", short: "Admin" },
+  { value: "member", label: "Member", short: "Member" },
+  { value: "viewer", label: "Viewer", short: "Viewer" },
 ];
 
 export function roleChoiceOf(role: ScimGroupRole | null): RoleChoice {

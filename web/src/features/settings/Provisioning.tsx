@@ -19,19 +19,21 @@ export function Provisioning({ orgId }: { orgId: string }) {
       title="Provisioning"
       description="With SCIM, your identity provider adds people when they are assigned the app, removes their access when they leave, and sets their role from their groups."
     >
-      <dl className="sso-facts">
-        <div>
-          <dt>SCIM base URL</dt>
-          <dd>
-            <CopyValue value={baseUrl} label="Copy the SCIM base URL" />
-            <span className="field-hint">
-              In Okta or Microsoft Entra ID, use this with a token below as an HTTP bearer header.
-            </span>
-          </dd>
-        </div>
-      </dl>
-      <Tokens orgId={orgId} baseUrl={baseUrl} />
-      <GroupRoles orgId={orgId} />
+      <div className="sso">
+        <dl className="sso-facts">
+          <div>
+            <dt>SCIM base URL</dt>
+            <dd>
+              <CopyValue value={baseUrl} label="Copy the SCIM base URL" />
+              <span className="field-hint">
+                In Okta or Microsoft Entra ID, use this with a token below as an HTTP bearer header.
+              </span>
+            </dd>
+          </div>
+        </dl>
+        <Tokens orgId={orgId} baseUrl={baseUrl} />
+        <GroupRoles orgId={orgId} />
+      </div>
     </Section>
   );
 }
@@ -129,7 +131,7 @@ function Tokens({ orgId, baseUrl }: { orgId: string; baseUrl: string }) {
               <input
                 {...p}
                 className="input"
-                placeholder="Okta"
+                placeholder="Okta production"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
               />
@@ -187,8 +189,9 @@ function GroupRoles({ orgId }: { orgId: string }) {
     <div className="scim-block">
       <h3 className="form-title">Groups and roles</h3>
       <p className="field-hint scim-rule">
-        A person gets the highest role among their groups. Someone in no mapped group gets the role
-        on first sign-in set above. Owners are never changed.
+        Someone in a group with a role gets the highest role among their groups, and only your
+        identity provider changes it. Everyone else keeps the role they have. Owners never change.
+        Admins manage the organisation, members make changes, viewers only read.
       </p>
       {groups.isPending ? (
         <SkeletonRows rows={3} />
