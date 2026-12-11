@@ -22,6 +22,9 @@ ErrorCode = Literal[
     "job_stale",
     "target_failed",
     "annotation_claimed",
+    "sso_required",
+    "sso_failed",
+    "sso_account_conflict",
 ]
 
 ERROR_CODES: tuple[ErrorCode, ...] = (
@@ -45,6 +48,9 @@ ERROR_CODES: tuple[ErrorCode, ...] = (
     "job_stale",
     "target_failed",
     "annotation_claimed",
+    "sso_required",
+    "sso_failed",
+    "sso_account_conflict",
 )
 
 ERROR_INFO: dict[str, tuple[int, str]] = {
@@ -77,4 +83,10 @@ ERROR_INFO: dict[str, tuple[int, str]] = {
     "job_stale": (500, "The worker running this job stopped responding."),
     "target_failed": (502, "The target did not answer successfully."),
     "annotation_claimed": (409, "Another reviewer currently holds this annotation item."),
+    "sso_required": (403, "This organisation requires sign-in through its identity provider."),
+    "sso_failed": (401, "The SSO sign-in did not complete. Start again from the sign-in page."),
+    "sso_account_conflict": (
+        403,
+        "This email belongs to someone who is not a member of this organisation.",
+    ),
 }

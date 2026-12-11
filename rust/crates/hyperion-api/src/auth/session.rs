@@ -13,14 +13,19 @@ pub const SESSION_DAYS: i64 = 30;
 /// The token in the request's cookies, if it has one.
 #[must_use]
 pub fn token_from_cookies(headers: &HeaderMap) -> Option<&str> {
+    cookie_value(headers, COOKIE_NAME)
+}
+
+/// The non-empty value of the cookie `name`, if the request carries it.
+#[must_use]
+pub fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     for header in headers.get_all(COOKIE) {
         let Ok(text) = header.to_str() else {
             continue;
         };
         for pair in text.split(';') {
-            let pair = pair.trim();
-            if let Some((name, value)) = pair.split_once('=')
-                && name == COOKIE_NAME
+            if let Some((key, value)) = pair.trim().split_once('=')
+                && key == name
                 && !value.is_empty()
             {
                 return Some(value);

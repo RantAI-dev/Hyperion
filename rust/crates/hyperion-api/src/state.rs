@@ -7,6 +7,7 @@ use std::sync::Arc;
 use hyperion_db::Db;
 use hyperion_db::crypto::Cipher;
 
+use crate::auth::oidc::JwksCache;
 use crate::auth::rate_limit::LoginLimiter;
 use crate::config::{ApiConfig, ConfigError};
 use crate::playground_limit::PlaygroundLimiter;
@@ -18,6 +19,7 @@ pub struct AppState {
     cipher: Arc<Cipher>,
     logins: Arc<LoginLimiter>,
     playground: Arc<PlaygroundLimiter>,
+    sso_jwks: Arc<JwksCache>,
 }
 
 impl AppState {
@@ -36,6 +38,7 @@ impl AppState {
             cipher: Arc::new(cipher),
             logins: Arc::new(LoginLimiter::new()),
             playground: Arc::new(PlaygroundLimiter::new()),
+            sso_jwks: Arc::new(JwksCache::new()),
         })
     }
 
@@ -62,5 +65,11 @@ impl AppState {
     #[must_use]
     pub fn playground(&self) -> &PlaygroundLimiter {
         &self.playground
+    }
+
+    /// The keys fetched from identity providers, shared by every sign-in in this process.
+    #[must_use]
+    pub fn sso_jwks(&self) -> &JwksCache {
+        &self.sso_jwks
     }
 }

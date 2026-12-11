@@ -34,6 +34,7 @@ pub mod run_data;
 pub mod runs;
 pub mod schemas;
 pub mod secrets;
+pub mod sso;
 pub mod suite_import;
 pub mod suites;
 pub mod target_versions;
@@ -51,6 +52,7 @@ pub fn router() -> Router<AppState> {
         .merge(health::routes())
         .merge(admin::routes())
         .merge(auth::routes())
+        .merge(sso::routes())
         .merge(me::routes())
         .merge(orgs::routes())
         .merge(members::routes())

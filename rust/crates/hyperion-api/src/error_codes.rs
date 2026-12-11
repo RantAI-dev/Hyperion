@@ -25,6 +25,9 @@ pub enum ErrorCode {
     JobStale,
     TargetFailed,
     AnnotationClaimed,
+    SsoRequired,
+    SsoFailed,
+    SsoAccountConflict,
 }
 
 #[rustfmt::skip]
@@ -51,6 +54,9 @@ impl ErrorCode {
         ErrorCode::JobStale,
         ErrorCode::TargetFailed,
         ErrorCode::AnnotationClaimed,
+        ErrorCode::SsoRequired,
+        ErrorCode::SsoFailed,
+        ErrorCode::SsoAccountConflict,
     ];
 
     /// The string sent to clients.
@@ -77,6 +83,9 @@ impl ErrorCode {
             Self::JobStale => "job_stale",
             Self::TargetFailed => "target_failed",
             Self::AnnotationClaimed => "annotation_claimed",
+            Self::SsoRequired => "sso_required",
+            Self::SsoFailed => "sso_failed",
+            Self::SsoAccountConflict => "sso_account_conflict",
         }
     }
 
@@ -105,6 +114,9 @@ impl ErrorCode {
             Self::JobStale => 500,
             Self::TargetFailed => 502,
             Self::AnnotationClaimed => 409,
+            Self::SsoRequired => 403,
+            Self::SsoFailed => 401,
+            Self::SsoAccountConflict => 403,
         }
     }
 
@@ -133,6 +145,9 @@ impl ErrorCode {
             Self::JobStale => "The worker running this job stopped responding.",
             Self::TargetFailed => "The target did not answer successfully.",
             Self::AnnotationClaimed => "Another reviewer currently holds this annotation item.",
+            Self::SsoRequired => "This organisation requires sign-in through its identity provider.",
+            Self::SsoFailed => "The SSO sign-in did not complete. Start again from the sign-in page.",
+            Self::SsoAccountConflict => "This email belongs to someone who is not a member of this organisation.",
         }
     }
 }

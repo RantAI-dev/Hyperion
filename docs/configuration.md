@@ -25,7 +25,7 @@ Read by the server, the worker or both.
 | Variable | Default | Meaning |
 |---|---|---|
 | `HYPERION_LISTEN` | `0.0.0.0:8080` | The `host:port` to bind. `127.0.0.1:8080` keeps the server on the loopback interface; `0.0.0.0:8080` accepts traffic on every interface. `hyperion healthcheck` probes the port named here. |
-| `HYPERION_PUBLIC_URL` | — (unset) | The URL people reach this instance at, such as `https://hyperion.example.com`. Must start with `http://` or `https://`. Reserved for absolute links in responses and emails; the current routes do not yet build any. |
+| `HYPERION_PUBLIC_URL` | — (unset) | The URL people reach this instance at, such as `https://hyperion.example.com`. Must start with `http://` or `https://`. Used for absolute links: the SSO callback (`{url}/v1/auth/sso/callback`, to register at the identity provider) and the sign-in link. Saving an SSO connection needs it; without it the connection cannot be created. |
 | `HYPERION_OPEN_SIGNUP` | `false` | `true` lets anyone create an account. `false` allows only the first account on an empty instance; everyone else needs an invitation (`POST /v1/orgs/{orgId}/members`) or the closed-instance error. |
 | `HYPERION_COOKIE_SECURE` | `true` | Adds `Secure` to the `hyperion_session` cookie. Keep it `true` behind HTTPS; set `false` only for local development over plain HTTP, where the browser would otherwise drop the cookie. |
 | `HYPERION_TRUST_PROXY` | `false` | `true` makes the login throttle read the client address from the first `X-Forwarded-For` entry. Set it only behind a proxy that overwrites that header; otherwise a caller chooses its own address. `false` uses the socket address. |

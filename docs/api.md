@@ -34,9 +34,34 @@ Embed token claims: `{ "iss": "<embedKeyId>", "org": "<orgId>", "project": "<pro
 - `POST /v1/auth/signup` `{email, name, password, orgName}` → `201 {user, org}`. Allowed when no user exists
   or `HYPERION_OPEN_SIGNUP=true`; otherwise `403 permission_denied`. Password 12–256 chars. Sets the cookie.
 - `POST /v1/auth/login` `{email, password}` → `200 {user}`; wrong credentials `401 unauthenticated`. Sets the cookie.
+  A member whose only org requires SSO is refused `403 sso_required`; an owner of that org keeps password
+  login as the break glass.
 - `POST /v1/auth/logout` → `204`.
 - `GET /v1/me` → `{user, orgs: [{org, role}]}`.
 - User: `{id, email, name, isInstanceAdmin, createdAt}`.
+
+### OpenID Connect sign-in
+
+One connection per organisation, configured by an owner or admin. The issuer is read through
+`<issuer>/.well-known/openid-configuration`, whose `issuer` must equal the configured one; sign-in is an
+authorization-code flow with PKCE (S256), `state` and `nonce`, scopes `openid email profile`. The ID token
+must be signed by a key in the issuer's JWKS (`kid`; RS256 or ES256 only), name this client as its audience
+(and `azp` when there are several), be inside `exp`/`iat` with 60 s leeway, carry the flow's nonce, and
+prove `email_verified: true`. The callback sets the same session cookie as password login.
+
+- `GET /v1/auth/methods?org=<slug>` → `{password: bool, sso: bool}`; an unknown or disabled org is
+  `{password: true, sso: false}`.
+- `GET /v1/auth/sso/{orgSlug}/start?returnTo=/p/...` → `302` to the provider. An org without an enabled
+  connection is `404 not_found`. `returnTo` must be a same-origin path; anything else becomes `/`. It also
+  sets `hyperion_sso_state` (HttpOnly, `SameSite=Lax`, path `/v1/auth/sso`, 10 minutes) to the flow's `state`.
+- `GET /v1/auth/sso/callback?code&state` (or the provider's `error`/`error_description`) → `302` to the return
+  path with the session cookie, only when `hyperion_sso_state` matches `state`, so a callback URL started in
+  another browser cannot sign this one in (login CSRF). The flow cookie is cleared either way. Otherwise
+  `302 /login?ssoError=<code>`: `401 sso_failed`,
+  `403 sso_account_conflict`. No provider text is put in the URL.
+- A sign-in resolves to the user linked to `(connection, sub)`; else to an existing user with the same email
+  who is already a member of the org (then links it); else creates a passwordless user with the connection's
+  `defaultRole`. An email that belongs to a non-member is refused and never linked.
 
 ## Orgs, members, projects
 
@@ -48,6 +73,13 @@ Embed token claims: `{ "iss": "<embedKeyId>", "org": "<orgId>", "project": "<pro
 - `GET /v1/orgs/{orgId}/projects` · `POST /v1/orgs/{orgId}/projects` `{name, slug?}` → `201 Project`
 - `GET /v1/projects/{projectId}` · `PATCH /v1/projects/{projectId}` `{name?, settings?}`
 - `GET /v1/orgs/{orgId}/audit-events` → paged AuditEvent
+- `GET /v1/orgs/{orgId}/sso` → the connection or `404 not_found` · `PUT /v1/orgs/{orgId}/sso`
+  `{issuer, clientId, clientSecret?, defaultRole: "member"|"viewer", isRequired, isEnabled}` → `201|200`
+  (secret required on create, kept when omitted on replace) · `DELETE` → `204`. Owners and admins only.
+  `PUT` runs discovery and answers `400 invalid_request` at `issuer` when the document cannot be read or
+  does not match. The client secret is never returned. Audited as `sso.updated`, `sso.deleted` and
+  `sso.signed_in`.
+  SsoConnection: `{issuer, clientId, defaultRole, isRequired, isEnabled, redirectUri, signInUrl, createdAt, updatedAt}`.
 - Org: `{id, slug, name, externalId, createdAt, updatedAt}`. Project: `{id, orgId, slug, name, externalId, settings, createdAt, updatedAt}`.
   `settings`: `{retentionDays: number|null, redaction: {kinds: string[]}, budgetMicroUsdPerMonth: number|null}`.
 

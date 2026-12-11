@@ -83,6 +83,50 @@ pub struct Membership {
     pub updated_at: DateTime<Utc>,
 }
 
+/// One organisation's OpenID Connect connection. The client secret stays in the database and is
+/// decrypted only where it is sent to the identity provider.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct SsoConnection {
+    pub id: Uuid,
+    pub org_id: Uuid,
+    pub issuer: String,
+    pub client_id: String,
+    pub client_secret_ciphertext: Vec<u8>,
+    pub default_role: String,
+    pub is_required: bool,
+    pub is_enabled: bool,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// A user linked to an identity provider subject. A subject is unique only inside its issuer.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct SsoIdentity {
+    pub id: Uuid,
+    pub org_id: Uuid,
+    pub connection_id: Uuid,
+    pub subject: String,
+    pub user_id: Uuid,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// One authorization-code flow in flight. The state is stored as a hash; the PKCE verifier and
+/// the nonce are kept only until the callback consumes the row.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct SsoLoginAttempt {
+    pub id: Uuid,
+    pub org_id: Uuid,
+    pub connection_id: Uuid,
+    pub state_hash: String,
+    pub code_verifier: String,
+    pub nonce: String,
+    pub return_to: String,
+    pub expires_at: DateTime<Utc>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
 /// A member with the name and email the members screen shows.
 #[derive(Debug, Clone, sqlx::FromRow, Serialize)]
 #[serde(rename_all = "camelCase")]

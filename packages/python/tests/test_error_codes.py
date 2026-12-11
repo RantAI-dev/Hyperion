@@ -27,4 +27,4 @@ def test_error_code_is_literal_list():
     assert "invalid_request" in ERROR_CODES
     assert "run_not_finished" in ERROR_CODES
     assert "annotation_claimed" in ERROR_CODES
-    assert len(ERROR_CODES) == 20
+    assert len(ERROR_CODES) == 23

@@ -7,12 +7,21 @@ use rand::RngCore;
 use rand::distr::{Alphanumeric, SampleString};
 use sha2::{Digest, Sha256};
 
+/// SHA-256 of a value, as the 32 raw bytes PKCE and the cipher columns need.
+#[must_use]
+pub fn sha256(value: &[u8]) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(value);
+    let digest = hasher.finalize();
+    let mut bytes = [0_u8; 32];
+    bytes.copy_from_slice(&digest);
+    bytes
+}
+
 /// SHA-256 as lower hex; what the database stores for session and API key secrets.
 #[must_use]
 pub fn sha256_hex(value: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(value);
-    hex::encode(hasher.finalize())
+    hex::encode(sha256(value))
 }
 
 /// `len` characters of `A-Z a-z 0-9`: API key bodies and embed secrets.
