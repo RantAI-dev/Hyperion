@@ -7,4 +7,5 @@ pub mod filter;
 pub mod loader;
 pub mod logging;
 pub mod progress;
+pub mod scorer;
 pub mod serve;

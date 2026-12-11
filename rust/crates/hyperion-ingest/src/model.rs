@@ -125,9 +125,15 @@ pub struct SpanRow {
 ///
 /// - keeping the **earliest** `startedAt` and the **latest** `endedAt`;
 /// - **OR-ing** `hasError`;
-/// - setting the **root fields** (`name`, `input`, `output`, `model`) **only from a delta with
-///   `hasRootSpan`**. A delta without one carries `None` for them and never overwrites the stored
-///   root's fields.
+/// - setting `name` and `model` **only from a delta with `hasRootSpan`**;
+/// - treating `input`/`output` as explicit when the delta has no `*DerivedAt` time (a root's text)
+///   and letting them replace anything; a derived input replaces the stored one only when its
+///   candidate started earlier, and a derived output only when its candidate ended later. An
+///   explicit value is final.
+///
+/// A delta without a root still carries `input`/`output` when a model call or agent span can
+/// describe the turn: the latest user message of the earliest such span for input, and the final
+/// assistant text of the latest-ending one for output.
 ///
 /// `hasRootSpan` is true only when the request contains a span whose `parentSpanId` is empty. A
 /// span whose parent is merely absent from this request is not a root: the parent may arrive in a
@@ -153,8 +159,16 @@ pub struct TraceDelta {
     pub name: Option<String>,
     #[serde(default)]
     pub input: Option<String>,
+    /// When `input` was derived, the candidate span's start. `None` with an `input` means the text
+    /// is explicit (a root's `hyperion.input` or readable root text).
+    #[serde(default, with = "option_rfc3339_millis")]
+    pub input_derived_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub output: Option<String>,
+    /// When `output` was derived, the candidate span's end. `None` with an `output` means the text
+    /// is explicit.
+    #[serde(default, with = "option_rfc3339_millis")]
+    pub output_derived_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
@@ -251,7 +265,9 @@ mod tests {
             has_root_span: true,
             name: Some("chat".to_owned()),
             input: None,
+            input_derived_at: None,
             output: None,
+            output_derived_at: None,
             model: None,
             session_id: Some("sess".to_owned()),
             external_user_id: None,

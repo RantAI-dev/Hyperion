@@ -123,6 +123,11 @@ async fn create_case(
     if let Some(policy) = request.policy.as_deref() {
         spec.policy = parse_policy(policy)?;
     }
+    let mut tx = state.db().tenant(access.org_id).await?;
+    let suite = writable_case_suite(&mut tx, &access, path.suite_id).await?;
+    let defaults = suites::to_spec(&mut tx, access.org_id, suite.id)
+        .await?
+        .defaults;
     let mut check = Validation::new();
     if !hyperion_core::suite::is_kebab_key(&spec.key) {
         check.push(
@@ -130,10 +135,14 @@ async fn create_case(
             "Use lower-case letters, digits and single dashes.",
         );
     }
+    common::check_case(&mut check, "/spec", &spec, &defaults);
+    common::check_assertions_for_server(
+        &mut check,
+        "/spec/assert",
+        &spec.assert,
+        state.config().allow_private_networks,
+    );
     check.finish()?;
-
-    let mut tx = state.db().tenant(access.org_id).await?;
-    let suite = writable_case_suite(&mut tx, &access, path.suite_id).await?;
     let existing = cases::list(&mut tx, access.org_id, suite.id, true).await?;
     let position = existing
         .iter()
@@ -179,6 +188,18 @@ async fn patch_case(
     if let Some(policy) = request.policy.as_deref() {
         spec.policy = parse_policy(policy)?;
     }
+    let defaults = suites::to_spec(&mut tx, access.org_id, case.suite_id)
+        .await?
+        .defaults;
+    let mut check = Validation::new();
+    common::check_case(&mut check, "/spec", &spec, &defaults);
+    common::check_assertions_for_server(
+        &mut check,
+        "/spec/assert",
+        &spec.assert,
+        state.config().allow_private_networks,
+    );
+    check.finish()?;
     let updated = cases::update(&mut tx, access.org_id, case.id, &spec).await?;
     tx.commit().await?;
 

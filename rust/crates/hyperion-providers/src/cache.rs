@@ -205,14 +205,103 @@ impl Judge for CachedJudge {
     }
 }
 
-/// Judge-view of the output: only what the judge scores. The identity of
-/// the judge itself is already in the key via `cache_identity`.
+/// Everything the judge prompt reads: the assertion, the input, the output, the expected answer,
+/// the context, an optional system prompt, and the conversation (without it, a different
+/// transcript would reuse a cached verdict). The identity of the judge itself is already in the
+/// key via `cache_identity`.
 fn judge_request_part(req: &JudgeRequest) -> Value {
     serde_json::json!({
+        "assertion": req.assertion,
+        "input": req.input,
         "outputText": req.output.text,
         "toolCalls": req.output.tool_calls,
         "retrievedContext": req.output.retrieved_context,
+        "expected": req.expected,
+        "context": req.context,
+        "systemPrompt": req.system_prompt,
+        "conversation": req.conversation,
     })
+}
+
+/// A simulator wrapped with cache lookup, so a re-run of a simulated case reuses the simulated
+/// user's lines instead of re-rolling them.
+pub struct CachedSimulator {
+    inner: Arc<dyn crate::judge::Simulator>,
+    cache: Arc<dyn ResponseCache>,
+}
+
+impl CachedSimulator {
+    #[must_use]
+    pub fn new(inner: Arc<dyn crate::judge::Simulator>, cache: Arc<dyn ResponseCache>) -> Self {
+        Self { inner, cache }
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::judge::Simulator for CachedSimulator {
+    async fn next_message(
+        &self,
+        spec: &hyperion_core::SimulateSpec,
+        history: &[hyperion_core::Message],
+    ) -> Result<crate::judge::SimulatorStep, ProviderError> {
+        let request_part = serde_json::json!({
+            "persona": spec.persona,
+            "goal": spec.goal,
+            "language": spec.language,
+            "history": history,
+        });
+        let key = cache_key(&self.inner.cache_identity(), &request_part);
+        if let Some(stored) = self.cache.get(&key).await
+            && let Ok(mut step) = serde_json::from_value::<CachedSimulatorStep>(stored)
+        {
+            // A cache hit costs nothing: no model ran.
+            step.cost_micro_usd = Some(hyperion_core::MicroUsd(0));
+            return Ok(step.into_step());
+        }
+        let step = self.inner.next_message(spec, history).await?;
+        if let Ok(value) = serde_json::to_value(CachedSimulatorStep::of(&step)) {
+            self.cache.put(&key, &value).await;
+        }
+        Ok(step)
+    }
+
+    fn cache_identity(&self) -> Value {
+        self.inner.cache_identity()
+    }
+}
+
+/// The cacheable shape of [`crate::judge::SimulatorStep`]: everything except what cost tracking
+/// zeroes on a hit.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CachedSimulatorStep {
+    reply: String,
+    cost_micro_usd: Option<hyperion_core::MicroUsd>,
+    tokens: hyperion_core::TokenUsage,
+}
+
+impl CachedSimulatorStep {
+    fn of(step: &crate::judge::SimulatorStep) -> Self {
+        let reply = match &step.reply {
+            crate::judge::SimulatorReply::Message(text) => text.clone(),
+            crate::judge::SimulatorReply::Done => "<<done>>".to_owned(),
+            crate::judge::SimulatorReply::GaveUp => "<<gave_up>>".to_owned(),
+        };
+        Self {
+            reply,
+            cost_micro_usd: step.cost_micro_usd,
+            tokens: step.tokens.clone(),
+        }
+    }
+
+    fn into_step(self) -> crate::judge::SimulatorStep {
+        let reply = crate::judge::parse_simulator_reply(&self.reply);
+        crate::judge::SimulatorStep {
+            reply,
+            cost_micro_usd: self.cost_micro_usd,
+            tokens: self.tokens,
+        }
+    }
 }
 
 #[cfg(test)]

@@ -166,10 +166,10 @@ pub struct CaseSpec {
     pub description: Option<String>,
     /// The user message, or the full conversation. Exactly one of `input` and `simulate` must be
     /// present.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<CaseInput>,
     /// A model playing the user. Exactly one of `input` and `simulate` must be present.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub simulate: Option<SimulateSpec>,
     #[serde(default)]
     pub vars: BTreeMap<String, serde_json::Value>,
@@ -284,63 +284,13 @@ impl SuiteSpec {
             {
                 return invalid(format!("/cases/{i}/trials"), "must be between 1 and 100");
             }
-            if case.input.is_some() == case.simulate.is_some() {
-                return invalid(
-                    format!("/cases/{i}"),
-                    "exactly one of input and simulate must be present",
-                );
-            }
-            if let Some(simulate) = &case.simulate {
-                if simulate.persona.trim().is_empty() {
-                    return invalid(format!("/cases/{i}/simulate/persona"), "must not be empty");
-                }
-                if simulate.persona.chars().count() > 2_000 {
-                    return invalid(
-                        format!("/cases/{i}/simulate/persona"),
-                        "must be at most 2000 characters",
-                    );
-                }
-                if simulate.goal.trim().is_empty() {
-                    return invalid(format!("/cases/{i}/simulate/goal"), "must not be empty");
-                }
-                if simulate.goal.chars().count() > 2_000 {
-                    return invalid(
-                        format!("/cases/{i}/simulate/goal"),
-                        "must be at most 2000 characters",
-                    );
-                }
-                if !(1..=20).contains(&simulate.max_turns) {
-                    return invalid(
-                        format!("/cases/{i}/simulate/maxTurns"),
-                        "must be between 1 and 20",
-                    );
-                }
-                if let Some(opening) = &simulate.opening_message
-                    && opening.trim().is_empty()
-                {
-                    return invalid(
-                        format!("/cases/{i}/simulate/openingMessage"),
-                        "must not be empty",
-                    );
-                }
-                if let Some(language) = &simulate.language
-                    && !is_language_tag(language)
-                {
-                    return invalid(
-                        format!("/cases/{i}/simulate/language"),
-                        "must be a BCP 47 language tag, such as id or en",
-                    );
-                }
-            }
-            if let Some(CaseInput::Messages(messages)) = &case.input
-                && messages.is_empty()
+            if let Some((field, message)) = case
+                .field_errors(&self.defaults, &format!("/cases/{i}"))
+                .into_iter()
+                .next()
             {
-                return invalid(
-                    format!("/cases/{i}/input"),
-                    "must not be an empty message list",
-                );
+                return invalid(field, &message);
             }
-            validate_conversation_metric(case, &self.defaults, i)?;
             for (j, a) in case.assert.iter().enumerate() {
                 if let Some(t) = a.threshold
                     && !(0.0..=1.0).contains(&t)
@@ -362,13 +312,14 @@ impl SuiteSpec {
 
 /// A conversation metric (`knowledge_retention`, `conversation_completeness`, `turn_relevancy`)
 /// reads several turns, so on a single-turn case it is a validation error at the assertion's
-/// pointer. A simulated case always has several turns; a `Messages` case needs at least two
-/// assistant messages. Assertions inherited from `defaults` are checked per case too, and point
-/// at the case they fail on.
+/// pointer. A simulated case always has several turns; a `Messages` case needs at least one
+/// assistant message — including the answer the target is about to produce, that is two turns.
+/// Assertions inherited from `defaults` are checked per case too, and point at the case.
+/// `at` prefixes fields the way the caller names the case.
 fn validate_conversation_metric(
     case: &CaseSpec,
     defaults: &SuiteDefaults,
-    index: usize,
+    at: &impl Fn(&str) -> String,
 ) -> Result<(), SuiteError> {
     let multi = match (&case.input, &case.simulate) {
         (None, Some(_)) => true,
@@ -377,19 +328,20 @@ fn validate_conversation_metric(
                 .iter()
                 .filter(|m| m.role == crate::output::Role::Assistant)
                 .count()
-                >= 2
+                >= 1
         }
         _ => false,
     };
     if multi {
         return Ok(());
     }
-    for (j, assertion) in defaults.assert.iter().enumerate() {
+    for assertion in &defaults.assert {
         if assertion.kind.is_conversation() {
+            // Inherited from the suite's defaults: the case is the thing that fails.
             return Err(SuiteError::Invalid {
-                field: format!("/defaults/assert/{j}"),
+                field: at(""),
                 message: format!(
-                    "conversation metric {} needs a multi-turn case; case {index} has one turn",
+                    "conversation metric {} needs a multi-turn case",
                     assertion.metric_name()
                 ),
             });
@@ -398,7 +350,7 @@ fn validate_conversation_metric(
     for (j, assertion) in case.assert.iter().enumerate() {
         if assertion.kind.is_conversation() {
             return Err(SuiteError::Invalid {
-                field: format!("/cases/{index}/assert/{j}"),
+                field: at(&format!("/assert/{j}")),
                 message: format!(
                     "conversation metric {} needs a multi-turn case",
                     assertion.metric_name()
@@ -426,6 +378,77 @@ pub fn is_language_tag(tag: &str) -> bool {
     subtags.all(|sub| {
         !sub.is_empty() && sub.len() <= 8 && sub.bytes().all(|b| b.is_ascii_alphanumeric())
     })
+}
+
+impl CaseSpec {
+    /// Every invariant a case carries, as `(json-pointer-field, message)` pairs relative to the
+    /// case root: exactly one of `input` and `simulate`, the simulated fields' shapes, a non-empty
+    /// message list, and conversation metrics only on a multi-turn case. `defaults` matters when an
+    /// assertion is inherited from it. The HTTP handlers call this on every path that saves a case,
+    /// next to the server assertion checks, so a crafted request cannot bypass the file format's
+    /// invariants.
+    #[must_use]
+    pub fn field_errors(&self, defaults: &SuiteDefaults, prefix: &str) -> Vec<(String, String)> {
+        let mut errors: Vec<(String, String)> = Vec::new();
+        let at = |field: &str| format!("{prefix}{field}");
+        if self.input.is_some() == self.simulate.is_some() {
+            errors.push((
+                at(""),
+                "exactly one of input and simulate must be present".to_owned(),
+            ));
+        }
+        if let Some(simulate) = &self.simulate {
+            if simulate.persona.trim().is_empty() {
+                errors.push((at("/simulate/persona"), "must not be empty".to_owned()));
+            }
+            if simulate.persona.chars().count() > 2_000 {
+                errors.push((
+                    at("/simulate/persona"),
+                    "must be at most 2000 characters".to_owned(),
+                ));
+            }
+            if simulate.goal.trim().is_empty() {
+                errors.push((at("/simulate/goal"), "must not be empty".to_owned()));
+            }
+            if simulate.goal.chars().count() > 2_000 {
+                errors.push((
+                    at("/simulate/goal"),
+                    "must be at most 2000 characters".to_owned(),
+                ));
+            }
+            if !(1..=20).contains(&simulate.max_turns) {
+                errors.push((
+                    at("/simulate/maxTurns"),
+                    "must be between 1 and 20".to_owned(),
+                ));
+            }
+            if let Some(opening) = &simulate.opening_message
+                && opening.trim().is_empty()
+            {
+                errors.push((
+                    at("/simulate/openingMessage"),
+                    "must not be empty".to_owned(),
+                ));
+            }
+            if let Some(language) = &simulate.language
+                && !is_language_tag(language)
+            {
+                errors.push((
+                    at("/simulate/language"),
+                    "must be a BCP 47 language tag, such as id or en".to_owned(),
+                ));
+            }
+        }
+        if let Some(CaseInput::Messages(messages)) = &self.input
+            && messages.is_empty()
+        {
+            errors.push((at("/input"), "must not be an empty message list".to_owned()));
+        }
+        if let Err(error) = validate_conversation_metric(self, defaults, &at) {
+            errors.push((error.field, error.message));
+        }
+        errors
+    }
 }
 
 /// Lower kebab-case: `[a-z0-9]+(-[a-z0-9]+)*`, 1–64 characters.
@@ -640,6 +663,19 @@ cases:
         ] {
             assert!(!is_language_tag(tag), "{tag}");
         }
+    }
+
+    #[test]
+    fn an_ordinary_case_serialises_as_it_did_before_simulation() {
+        // `simulate: null` would break the suite schema and bump the content hash of every
+        // unchanged suite on the next sync.
+        let text = "version: 1\nkey: k\nname: N\ncases:\n  - key: c\n    input: hi\n";
+        let spec = SuiteSpec::from_yaml(text).unwrap();
+        let out = serde_norway::to_string(&spec).unwrap();
+        assert!(!out.contains("simulate"), "{out}");
+        assert!(out.contains("input: hi"), "{out}");
+        let back = SuiteSpec::from_yaml(&out).unwrap();
+        assert_eq!(back, spec);
     }
 
     #[test]

@@ -4,12 +4,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use clap::Args;
-use hyperion_core::{GateSpec, RunStatus, SuiteSpec};
+use hyperion_core::{Assertion, AssertionKind, GateSpec, RunStatus, SuiteSpec};
 use hyperion_eval::{EvalError, RunPlan, RunReport, Runner, finish};
 use hyperion_providers::{
-    CachedJudge, CachedTarget, ChatModel, ChatModelConfig, EgressPolicy, EnvSecrets, FsCache,
-    Judge, JudgeRequest, JudgeVerdict, LlmJudge, LlmSimulator, PriceTable, ProviderError,
-    ResponseCache, Simulator, SimulatorStep, Target, TargetConfig, build_client, build_target,
+    CachedJudge, CachedSimulator, CachedTarget, ChatModel, ChatModelConfig, CodeScorer,
+    EgressPolicy, EnvSecrets, FsCache, HttpCodeScorer, Judge, JudgeRequest, JudgeVerdict, LlmJudge,
+    LlmSimulator, PriceTable, ProviderError, ResponseCache, Simulator, SimulatorStep, Target,
+    TargetConfig, build_client, build_target,
 };
 use serde::Deserialize;
 
@@ -17,6 +18,7 @@ use crate::exit;
 use crate::filter;
 use crate::loader::{self, LoadedSuite};
 use crate::progress::Progress;
+use crate::scorer::ScriptScorer;
 use hyperion_eval::report::{html, json, junit};
 
 /// Where cached responses live when neither `--cache-dir` nor `--no-cache` is given.
@@ -139,6 +141,11 @@ async fn execute(args: RunArgs) -> Result<u8, Failure> {
                 skipped_required.join(", ")
             );
         }
+        // Script scorers run in the suite file's directory, with the user's environment.
+        let cwd = std::fs::canonicalize(path)
+            .ok()
+            .and_then(|canonical| canonical.parent().map(std::path::PathBuf::from))
+            .unwrap_or_else(|| PathBuf::from("."));
         plans.push((
             RunPlan {
                 suite,
@@ -148,15 +155,19 @@ async fn execute(args: RunArgs) -> Result<u8, Failure> {
                 concurrency: args.concurrency,
             },
             skipped_required,
+            cwd,
         ));
     }
 
     let mut reports = Vec::new();
-    for (plan, skipped_required) in &plans {
+    for (plan, skipped_required, cwd) in &plans {
         let target = build_suite_target(&plan.suite, &client, &policy, &prices, cache.clone())?;
         let (judge, simulator) =
             build_suite_judge_and_simulator(&plan.suite, &client, &policy, &prices, cache.clone())?;
-        let runner = Runner::new(target, judge, simulator, Arc::clone(&prices));
+        let scorers = build_suite_scorers(&plan.suite, &client, &policy, cwd)?;
+        let runner = Runner::new(target, judge, Arc::clone(&prices))
+            .with_code_scorers(scorers)
+            .with_simulator(simulator);
 
         let expected: BTreeMap<String, u32> = plan
             .suite
@@ -337,8 +348,12 @@ fn build_suite_judge_and_simulator(
         }
     };
     // One model, two roles: the judge scores assertions, the simulator plays the user.
-    let simulator: Arc<dyn Simulator> = Arc::new(LlmSimulator::new(model.clone()));
+    let plain_simulator: Arc<dyn Simulator> = Arc::new(LlmSimulator::new(model.clone()));
     let judge: Arc<dyn Judge> = Arc::new(LlmJudge::new(model));
+    let simulator: Arc<dyn Simulator> = match cache.clone() {
+        Some(cache) => Arc::new(CachedSimulator::new(plain_simulator, cache)),
+        None => plain_simulator,
+    };
     Ok((
         Some(match cache {
             Some(cache) => Arc::new(CachedJudge::new(judge, cache)),
@@ -346,6 +361,41 @@ fn build_suite_judge_and_simulator(
         }),
         Some(simulator),
     ))
+}
+
+/// The code scorers of a suite: the local script scorer (from the suite file's directory) and
+/// the HTTP scorer, whose header secrets come from the user's environment like the target's.
+fn build_suite_scorers(
+    suite: &SuiteSpec,
+    client: &reqwest::Client,
+    policy: &EgressPolicy,
+    cwd: &std::path::Path,
+) -> Result<Vec<Arc<dyn CodeScorer>>, Failure> {
+    if !cfg!(unix)
+        && suite
+            .defaults
+            .assert
+            .iter()
+            .chain(suite.cases.iter().flat_map(|case| case.assert.iter()))
+            .any(|assertion| matches!(assertion.kind, AssertionKind::Script { .. }))
+    {
+        eprintln!(
+            "warning: script scorers are supported only on Unix; their scores will report that"
+        );
+    }
+    let assertions: Vec<Assertion> = suite
+        .defaults
+        .assert
+        .iter()
+        .chain(suite.cases.iter().flat_map(|case| case.assert.iter()))
+        .cloned()
+        .collect();
+    let http = HttpCodeScorer::new(client.clone(), policy.clone(), &EnvSecrets, &assertions)
+        .map_err(|error| Failure::Usage(format!("suite \"{}\": {error}", suite.key)))?;
+    Ok(vec![
+        Arc::new(ScriptScorer::new(cwd.to_path_buf())) as Arc<dyn CodeScorer>,
+        Arc::new(http),
+    ])
 }
 
 /// Stands in for a judge whose API key is not in the environment, so the run still measures the

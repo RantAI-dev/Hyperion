@@ -145,6 +145,15 @@ fn every_assertion_kind() -> Vec<AssertionKind> {
         AssertionKind::Toxicity,
         AssertionKind::Bias,
         AssertionKind::FactualityVsExpected,
+        AssertionKind::Http {
+            url: "https://example.com/score".into(),
+            headers: std::collections::BTreeMap::new(),
+            timeout_ms: None,
+        },
+        AssertionKind::Script {
+            command: vec!["score.sh".into()],
+            timeout_ms: None,
+        },
     ]
 }
 
@@ -154,7 +163,7 @@ fn every_assertion_kind_validates_against_the_schema_and_round_trips() {
     let assertion_schema = schema.pointer("/$defs/assertion").unwrap().clone();
     let validator = jsonschema::validator_for(&assertion_schema).unwrap();
     let kinds = every_assertion_kind();
-    assert_eq!(kinds.len(), 33, "every AssertionKind variant is covered");
+    assert_eq!(kinds.len(), 35, "every AssertionKind variant is covered");
     for kind in kinds {
         let assertion = Assertion {
             kind,

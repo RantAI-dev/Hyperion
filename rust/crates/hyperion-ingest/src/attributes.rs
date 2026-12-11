@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
+use crate::text::role_name_matches;
 use crate::value::text_of;
 
 /// The two attribute maps a field may live in. A span attribute wins over a resource attribute,
@@ -12,14 +13,36 @@ use crate::value::text_of;
 pub(crate) struct Mapper<'a> {
     span: &'a BTreeMap<String, Value>,
     resource: &'a BTreeMap<String, Value>,
+    /// One past the highest `llm.*_messages.<index>` this span may use. The API passes
+    /// [`Limits::max_message_index`](crate::Limits::max_message_index); tests that build a map
+    /// directly see no cap.
+    max_message_index: u64,
 }
 
 impl<'a> Mapper<'a> {
+    #[cfg(test)]
     pub(crate) fn new(
         span: &'a BTreeMap<String, Value>,
         resource: &'a BTreeMap<String, Value>,
     ) -> Self {
-        Self { span, resource }
+        Self {
+            span,
+            resource,
+            max_message_index: u64::MAX,
+        }
+    }
+
+    /// [`Mapper::new`] with the configured bound on OpenInference message indices.
+    pub(crate) fn with_max_message_index(
+        span: &'a BTreeMap<String, Value>,
+        resource: &'a BTreeMap<String, Value>,
+        max_message_index: u64,
+    ) -> Self {
+        Self {
+            span,
+            resource,
+            max_message_index,
+        }
     }
 
     /// The value of the first listed key that is present, span attributes first.
@@ -88,6 +111,75 @@ impl<'a> Mapper<'a> {
         }
         best.and_then(|(_, value)| text_of(value))
     }
+
+    /// The text of the highest-numbered OpenInference message for `role`, from
+    /// `llm.input_messages.<n>.message.role` and its `.message.content` or
+    /// `.message.contents.<part>.message_content.text`.
+    ///
+    /// OpenInference sends one attribute per field rather than one document, so the message
+    /// cannot be read as JSON; the last matching role is the turn the producer just sent. One
+    /// pass collects every indexed key into maps, so a span with many messages costs one scan,
+    /// and an index above [`Mapper::max_message_index`] is ignored before it can allocate.
+    pub(crate) fn indexed_message(&self, prefix: &str, role: &str) -> Option<String> {
+        let mut roles: BTreeMap<u64, &str> = BTreeMap::new();
+        let mut contents: BTreeMap<u64, &Value> = BTreeMap::new();
+        let mut parts: BTreeMap<(u64, u64), &Value> = BTreeMap::new();
+        for (key, value) in self.span {
+            let Some(rest) = key.strip_prefix(prefix) else {
+                continue;
+            };
+            if let Some(index) = rest
+                .strip_suffix(".message.role")
+                .and_then(parse_index)
+                .filter(|index| *index <= self.max_message_index)
+            {
+                if let Some(written) = value.as_str() {
+                    roles.insert(index, written);
+                }
+                continue;
+            }
+            if let Some(index) = rest
+                .strip_suffix(".message.content")
+                .and_then(parse_index)
+                .filter(|index| *index <= self.max_message_index)
+            {
+                contents.insert(index, value);
+                continue;
+            }
+            let Some((index, part)) = rest
+                .strip_suffix(".message_content.text")
+                .and_then(|rest| rest.split_once(".message.contents."))
+                .and_then(|(index, part)| Some((parse_index(index)?, parse_index(part)?)))
+                .filter(|(index, _)| *index <= self.max_message_index)
+            else {
+                continue;
+            };
+            parts.insert((index, part), value);
+        }
+
+        roles
+            .into_iter()
+            .rev()
+            .filter(|(_, written)| role_name_matches(written, role))
+            .find_map(|(index, _)| {
+                if let Some(text) = contents.get(&index).and_then(|value| text_of(value))
+                    && !text.trim().is_empty()
+                {
+                    return Some(text);
+                }
+                let texts: Vec<String> = parts
+                    .range((index, u64::MIN)..=(index, u64::MAX))
+                    .filter_map(|(_, value)| text_of(value))
+                    .filter(|text| !text.trim().is_empty())
+                    .collect();
+                (!texts.is_empty()).then(|| texts.join("\n"))
+            })
+    }
+}
+
+/// Parses `<n>`.
+fn parse_index(raw: &str) -> Option<u64> {
+    raw.parse().ok()
 }
 
 #[cfg(test)]
@@ -182,5 +274,111 @@ mod tests {
         let resource = BTreeMap::new();
         let mapper = Mapper::new(&span, &resource);
         assert_eq!(mapper.integer(&["flag"]), None);
+    }
+
+    #[test]
+    fn the_last_indexed_message_for_a_role_wins() {
+        let span = map(&[
+            ("llm.input_messages.0.message.role", json!("user")),
+            ("llm.input_messages.0.message.content", json!("first")),
+            ("llm.input_messages.1.message.role", json!("assistant")),
+            ("llm.input_messages.2.message.role", json!("user")),
+            ("llm.input_messages.2.message.content", json!("second")),
+        ]);
+        let resource = BTreeMap::new();
+        let mapper = Mapper::new(&span, &resource);
+        assert_eq!(
+            mapper
+                .indexed_message("llm.input_messages.", "user")
+                .as_deref(),
+            Some("second")
+        );
+        assert_eq!(
+            mapper.indexed_message("llm.input_messages.", "assistant"),
+            None
+        );
+    }
+
+    #[test]
+    fn indexed_message_parts_are_joined_when_there_is_no_content() {
+        let span = map(&[
+            ("llm.output_messages.0.message.role", json!("assistant")),
+            (
+                "llm.output_messages.0.message.contents.0.message_content.text",
+                json!("one"),
+            ),
+            (
+                "llm.output_messages.0.message.contents.1.message_content.text",
+                json!("two"),
+            ),
+        ]);
+        let resource = BTreeMap::new();
+        let mapper = Mapper::new(&span, &resource);
+        assert_eq!(
+            mapper
+                .indexed_message("llm.output_messages.", "assistant")
+                .as_deref(),
+            Some("one\ntwo")
+        );
+    }
+
+    #[test]
+    fn an_empty_tool_call_message_falls_back_to_the_previous_one_with_text() {
+        let span = map(&[
+            ("llm.output_messages.0.message.role", json!("assistant")),
+            ("llm.output_messages.0.message.content", json!("earlier")),
+            ("llm.output_messages.1.message.role", json!("assistant")),
+            (
+                "llm.output_messages.1.message.contents.0.message_content.type",
+                json!("tool_call"),
+            ),
+        ]);
+        let resource = BTreeMap::new();
+        let mapper = Mapper::new(&span, &resource);
+        assert_eq!(
+            mapper
+                .indexed_message("llm.output_messages.", "assistant")
+                .as_deref(),
+            Some("earlier")
+        );
+    }
+
+    #[test]
+    fn a_sparse_message_index_is_ignored_quickly() {
+        let mut span = BTreeMap::new();
+        for index in 0..50_000 {
+            span.insert(format!("custom.k{index:05}"), json!(index));
+        }
+        span.insert(
+            "llm.input_messages.4000000000.message.role".to_owned(),
+            json!("user"),
+        );
+        span.insert(
+            "llm.input_messages.4000000000.message.content".to_owned(),
+            json!("too far"),
+        );
+        span.insert(
+            "llm.input_messages.3.message.role".to_owned(),
+            json!("user"),
+        );
+        span.insert(
+            "llm.input_messages.3.message.content".to_owned(),
+            json!("within"),
+        );
+        let resource = BTreeMap::new();
+
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mapper = Mapper::with_max_message_index(
+                &span,
+                &resource,
+                crate::Limits::default().max_message_index,
+            );
+            let _ = sender.send(mapper.indexed_message("llm.input_messages.", "user"));
+        });
+        let found = receiver
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap();
+        assert_eq!(found.as_deref(), Some("within"));
     }
 }

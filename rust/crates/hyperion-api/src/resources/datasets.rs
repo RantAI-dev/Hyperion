@@ -21,7 +21,7 @@ use crate::access::{Need, ProjectAccess};
 use crate::error::{ApiResult, AppError};
 use crate::extract::{JsonBody, List, PaginationQuery, PathParams, QueryParams, RawBody};
 use crate::resources::cases::writable_case_suite;
-use crate::resources::common::Validation;
+use crate::resources::common::{self, Validation};
 use crate::state::AppState;
 use crate::views::library::{DatasetDetailView, DatasetItemView, DatasetView};
 use crate::views::suite::CaseView;
@@ -443,11 +443,22 @@ async fn to_suite(
 ) -> ApiResult<(StatusCode, Json<List<CaseView>>)> {
     access.require(Need::Write)?;
     let assertions = request.assertions.unwrap_or_default();
+    let mut check = Validation::new();
+    common::check_assertions_for_server(
+        &mut check,
+        "/assert",
+        &assertions,
+        state.config().allow_private_networks,
+    );
+    check.finish()?;
     let mut tx = state.db().tenant(access.org_id).await?;
     let dataset = resolve(&mut tx, &access, path.dataset_id).await?;
     // The same check `POST …/suites/{id}/cases` applies, so to-suite cannot reach a suite that a
     // direct case write would refuse.
     let suite = writable_case_suite(&mut tx, &access, request.suite_id).await?;
+    let defaults = suites::to_spec(&mut tx, access.org_id, suite.id)
+        .await?
+        .defaults;
     let items = datasets::all_items(&mut tx, access.org_id, dataset.id).await?;
     if items.is_empty() {
         return Err(AppError::field(
@@ -478,6 +489,15 @@ async fn to_suite(
             trials: None,
             source_trace_id: item.source_trace_id.clone(),
         };
+        let mut check = Validation::new();
+        common::check_case(&mut check, "/spec", &spec, &defaults);
+        common::check_assertions_for_server(
+            &mut check,
+            "/assert",
+            &assertions,
+            state.config().allow_private_networks,
+        );
+        check.finish()?;
         let case = cases::create(&mut tx, Some(access.org_id), suite.id, &spec, position).await?;
         position = position.saturating_add(1);
         created.push(CaseView::from(case));

@@ -93,6 +93,13 @@ impl Assertions {
             Self::Many(assertions) => assertions,
         }
     }
+
+    fn as_slice(&self) -> &[Assertion] {
+        match self {
+            Self::One(assertion) => std::slice::from_ref(assertion),
+            Self::Many(assertions) => assertions,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -263,12 +270,9 @@ async fn case_from_trace(
         .map(|case| case.key)
         .collect();
     let key = unique_key(&requested, &existing);
-    let mut check = Validation::new();
-    if !hyperion_core::suite::is_kebab_key(&key) {
-        check.push("/key", "Use lower-case letters, digits and single dashes.");
-    }
-    check.finish()?;
-
+    let defaults = suites::to_spec(&mut tx, access.org_id, suite.id)
+        .await?
+        .defaults;
     let spec = CaseSpec {
         key: key.clone(),
         description: None,
@@ -283,6 +287,20 @@ async fn case_from_trace(
         trials: None,
         source_trace_id: Some(trace.trace_id.clone()),
     };
+    let mut check = Validation::new();
+    if !hyperion_core::suite::is_kebab_key(&key) {
+        check.push("/key", "Use lower-case letters, digits and single dashes.");
+    }
+    common::check_case(&mut check, "/spec", &spec, &defaults);
+    if let Some(assertions) = &request.assert {
+        common::check_assertions_for_server(
+            &mut check,
+            "/assert",
+            assertions.as_slice(),
+            state.config().allow_private_networks,
+        );
+    }
+    check.finish()?;
     let case =
         cases::create_from_trace(&mut tx, access.org_id, suite.id, &spec, &trace.trace_id).await?;
     tx.commit().await?;

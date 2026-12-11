@@ -4,12 +4,14 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use hyperion_core::{
-    CasePolicy, GateSpec, RunStatus, Score, ScoreSource, SuiteSpec, TrialResult, resolve, summarize,
+    Assertion, CasePolicy, GateSpec, RunStatus, Score, ScoreSource, SuiteSpec, TrialResult,
+    resolve, summarize,
 };
 use hyperion_db::models::ops::ClaimedJob;
 use hyperion_db::models::run::{Run, ScoreRecord, Trial};
 use hyperion_db::repo::{jobs, judges, runs, scores, suites, trials};
 use hyperion_eval::{RunPlan, RunReport, Runner, finish};
+use hyperion_providers::HttpCodeScorer;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -174,6 +176,7 @@ fn score_source(source: &str) -> ScoreSource {
         "judge" => ScoreSource::Judge,
         "human" => ScoreSource::Human,
         "feedback" => ScoreSource::Feedback,
+        "code" => ScoreSource::Code,
         _ => ScoreSource::Rule,
     }
 }
@@ -350,6 +353,29 @@ pub(super) async fn execute(
         },
         None => (None, None),
     };
+    // Only an HTTP scorer runs here: a script assertion smuggled past the API is refused as a
+    // trial error by the runner, because no scorer in this list supports it.
+    let assertions: Vec<Assertion> = suite
+        .defaults
+        .assert
+        .iter()
+        .chain(suite.cases.iter().flat_map(|case| case.assert.iter()))
+        .cloned()
+        .collect();
+    let code_scorer = match HttpCodeScorer::new(
+        worker.client.clone(),
+        worker.config.egress.clone(),
+        &secrets,
+        &assertions,
+    ) {
+        Ok(scorer) => Arc::new(scorer),
+        Err(error) => {
+            let mut tx = worker.db.tenant(org_id).await.map_err(JobError::from)?;
+            fail_run(&mut tx, org_id, run.id, "internal").await?;
+            tx.commit().await.map_err(JobError::from)?;
+            return Err(error.into());
+        }
+    };
 
     let plan = RunPlan {
         suite,
@@ -386,7 +412,9 @@ pub(super) async fn execute(
         Arc::clone(&cancelled),
     );
     let watcher = observer.watch_cancellation();
-    let runner = Runner::new(target, judge, simulator, Arc::clone(&prices));
+    let runner = Runner::new(target, judge, Arc::clone(&prices))
+        .with_code_scorers(vec![code_scorer])
+        .with_simulator(simulator);
     let result = runner.run(&plan, &observer).await;
     watcher.abort();
     let mut report = match result {

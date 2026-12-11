@@ -8,8 +8,8 @@ use hyperion_core::{
     evaluate_rule, render_case, summarize, trial_passed,
 };
 use hyperion_providers::{
-    Judge, JudgeRequest, PriceTable, ProviderError, Simulator, SimulatorReply, Target,
-    TargetRequest,
+    CodeRequest, CodeScorer, Judge, JudgeRequest, PriceTable, ProviderError, Simulator,
+    SimulatorReply, Target, TargetRequest,
 };
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
@@ -23,8 +23,11 @@ use crate::report::{RunReport, finish};
 pub struct Runner {
     target: Arc<dyn Target>,
     judge: Option<Arc<dyn Judge>>,
+    /// Plays the user of a simulated case; absent when the suite names no judge.
     simulator: Option<Arc<dyn Simulator>>,
     prices: Arc<PriceTable>,
+    /// Code scorers tried in order for each code assertion; the first that supports the kind runs.
+    code_scorers: Vec<Arc<dyn CodeScorer>>,
 }
 
 impl Runner {
@@ -32,15 +35,30 @@ impl Runner {
     pub fn new(
         target: Arc<dyn Target>,
         judge: Option<Arc<dyn Judge>>,
-        simulator: Option<Arc<dyn Simulator>>,
         prices: Arc<PriceTable>,
     ) -> Self {
         Self {
             target,
             judge,
-            simulator,
+            simulator: None,
             prices,
+            code_scorers: Vec::new(),
         }
+    }
+
+    /// Adds the simulated user a run may use, built from the same configuration as the judge.
+    #[must_use]
+    pub fn with_simulator(mut self, simulator: Arc<dyn Simulator>) -> Self {
+        self.simulator = Some(simulator);
+        self
+    }
+
+    /// Adds the code scorers a run may use. The worker passes an HTTP scorer; the CLI also passes
+    /// its local script scorer. A code assertion without a supporting scorer fails the trial.
+    #[must_use]
+    pub fn with_code_scorers(mut self, scorers: Vec<Arc<dyn CodeScorer>>) -> Self {
+        self.code_scorers = scorers;
+        self
     }
 
     /// What this runner's price table says the plan would cost.
@@ -149,6 +167,7 @@ impl Runner {
                 let target = Arc::clone(&self.target);
                 let judge = self.judge.clone();
                 let simulator = self.simulator.clone();
+                let code_scorers = self.code_scorers.clone();
                 let defaults = Arc::clone(&defaults);
                 join.spawn(async move {
                     let _permit = permit;
@@ -157,6 +176,7 @@ impl Runner {
                             target.as_ref(),
                             judge.as_deref(),
                             simulator.as_deref(),
+                            &code_scorers,
                             &case,
                             index,
                             &defaults,
@@ -223,20 +243,31 @@ impl Runner {
     }
 }
 
-/// One trial: target, then rules, then judges.
+/// One trial: target, then rules, then code scorers, then judges. A simulated case runs the
+/// conversation loop instead (see [`run_simulated_trial`]).
 async fn run_trial(
     target: &dyn Target,
     judge: Option<&dyn Judge>,
     simulator: Option<&dyn Simulator>,
+    code_scorers: &[Arc<dyn CodeScorer>],
     case: &CaseSpec,
     index: u32,
     defaults: &SuiteDefaults,
 ) -> TrialResult {
     if case.simulate.is_some() {
-        return run_simulated_trial(target, judge, simulator, case, index, defaults).await;
+        return run_simulated_trial(
+            target,
+            judge,
+            simulator,
+            code_scorers,
+            case,
+            index,
+            defaults,
+        )
+        .await;
     }
     let request = TargetRequest {
-        messages: input_messages(&case.input),
+        messages: messages_for(&case.input),
         vars: vars_for(defaults, case),
         trial_index: index,
         timeout_ms: defaults.timeout_ms,
@@ -244,7 +275,7 @@ async fn run_trial(
     };
     let output = match target.call(&request).await {
         Ok(output) => output,
-        Err(error) => return failed_trial(case, index, describe(&error)),
+        Err(error) => return failed_trial(case, index, describe(&error, "The target")),
     };
 
     let judge_request = JudgeRequest {
@@ -260,10 +291,10 @@ async fn run_trial(
             output.retrieved_context.clone()
         },
         system_prompt: None,
-        conversation: conversation_of(&case.input),
+        conversation: conversation_of(&case.input, &output),
     };
     let (scores, error, judge_cost) =
-        score_trial(judge, defaults, case, &output, &judge_request).await;
+        score_output(judge, code_scorers, defaults, case, &output, &judge_request).await;
 
     TrialResult {
         case_key: case.key.clone(),
@@ -287,11 +318,12 @@ fn placeholder_assertion() -> Assertion {
     }
 }
 
-/// The shared assertions pass of one trial: rules first, then the judges that remain, unless
-/// `skipJudgesOnRuleFailure` drops them. Without a judge, every judge assertion scores 0 with
-/// `judge_not_configured`. A judge failure becomes the trial error and stops the loop.
-async fn score_trial(
+/// The shared assertions pass of one trial: rules first, then code scorers, then judges unless
+/// `skipJudgesOnRuleFailure` drops them. A code assertion without a supporting scorer refuses the
+/// trial; a judge failure becomes the trial error and stops the loop.
+async fn score_output(
     judge: Option<&dyn Judge>,
+    code_scorers: &[Arc<dyn CodeScorer>],
     defaults: &SuiteDefaults,
     case: &CaseSpec,
     output: &TargetOutput,
@@ -299,62 +331,128 @@ async fn score_trial(
 ) -> (Vec<Score>, Option<String>, Option<MicroUsd>) {
     let mut scores: Vec<Score> = Vec::new();
     let mut judge_assertions: Vec<&Assertion> = Vec::new();
+    let mut code_assertions: Vec<&Assertion> = Vec::new();
     for assertion in defaults.assert.iter().chain(case.assert.iter()) {
         match evaluate_rule(assertion, &RuleContext { output, case }) {
             Some(score) => scores.push(score),
-            None => judge_assertions.push(assertion),
+            None => {
+                if assertion.kind.family() == hyperion_core::MetricFamily::Code {
+                    code_assertions.push(assertion);
+                } else {
+                    judge_assertions.push(assertion);
+                }
+            }
         }
     }
-    let rules_failed = scores.iter().any(|score| !score.is_passed);
-    // A skipped judge records no score at all, so it cannot tilt a metric mean.
-    let skipped = rules_failed && defaults.skip_judges_on_rule_failure;
-    let mut judge_cost = Some(MicroUsd(0));
     let mut error: Option<String> = None;
-    if !skipped {
+    for assertion in code_assertions {
+        let Some(scorer) = code_scorers
+            .iter()
+            .find(|scorer| scorer.supports(&assertion.kind))
+        else {
+            // The server's runs never see a script scorer: refuse the trial instead of scoring it.
+            error = Some("Script scorers run only in `hyperion eval run`.".to_owned());
+            break;
+        };
+        let request = CodeRequest {
+            assertion: assertion.clone(),
+            case_key: case.key.clone(),
+            input: serde_json::to_value(&case.input).unwrap_or(serde_json::Value::Null),
+            output: output.clone(),
+            expected: case.expected.clone(),
+            context: if output.retrieved_context.is_empty() {
+                case.context.clone()
+            } else {
+                output.retrieved_context.clone()
+            },
+            metadata: serde_json::json!({
+                "tags": case.tags,
+                "sourceTraceId": case.source_trace_id,
+            }),
+            vars: vars_for(defaults, case),
+        };
+        scores.push(score_with_code(scorer.as_ref(), assertion, &request).await);
+    }
+    let rules_failed = scores.iter().any(|score| !score.is_passed);
+    let mut judge_cost = Some(MicroUsd(0));
+    // A skipped judge records no score at all, so it cannot tilt a metric mean.
+    if !(rules_failed && defaults.skip_judges_on_rule_failure) {
         for assertion in judge_assertions {
             // The request carries the assertion through the judge's prompt builders.
             let request = JudgeRequest {
                 assertion: (*assertion).clone(),
                 ..judge_request.clone()
             };
-            let Some(judge) = judge else {
-                scores.push(Score {
+            match judge {
+                None => scores.push(Score {
                     metric: assertion.metric_name().to_owned(),
                     value: 0.0,
                     is_passed: false,
                     source: ScoreSource::Judge,
                     reason: Some("judge_not_configured".to_owned()),
                     cost_micro_usd: Some(MicroUsd(0)),
-                });
-                continue;
-            };
-            match judge.judge(&request).await {
-                Ok(verdict) => {
-                    let value = verdict.value.clamp(0.0, 1.0);
-                    // One unpriced judge call makes the trial's judge cost unknown, not zero; the
-                    // score itself already carries what its own call cost.
-                    judge_cost = match (judge_cost, verdict.cost_micro_usd) {
-                        (Some(total), Some(cost)) => Some(total.saturating_add(cost)),
-                        _ => None,
-                    };
-                    scores.push(Score {
-                        metric: assertion.metric_name().to_owned(),
-                        value,
-                        is_passed: value >= assertion.effective_threshold(),
-                        source: ScoreSource::Judge,
-                        reason: Some(verdict.reason),
-                        cost_micro_usd: verdict.cost_micro_usd,
-                    });
-                }
-                Err(judge_error) => {
-                    // `TrialResult.error` covers a failed judge as well as a failed target.
-                    error = Some(describe(&judge_error));
-                    break;
-                }
+                }),
+                Some(judge) => match judge.judge(&request).await {
+                    Ok(verdict) => {
+                        let value = verdict.value.clamp(0.0, 1.0);
+                        // One unpriced judge call makes the trial's judge cost unknown, not
+                        // zero; the score itself already carries what its own call cost.
+                        judge_cost = match (judge_cost, verdict.cost_micro_usd) {
+                            (Some(total), Some(cost)) => Some(total.saturating_add(cost)),
+                            _ => None,
+                        };
+                        scores.push(Score {
+                            metric: assertion.metric_name().to_owned(),
+                            value,
+                            is_passed: value >= assertion.effective_threshold(),
+                            source: ScoreSource::Judge,
+                            reason: Some(verdict.reason),
+                            cost_micro_usd: verdict.cost_micro_usd,
+                        });
+                    }
+                    Err(judge_error) => {
+                        // `TrialResult.error` covers a failed judge as well as a failed target.
+                        error = Some(describe(&judge_error, "The judge"));
+                        break;
+                    }
+                },
             }
         }
     }
     (scores, error, judge_cost)
+}
+
+/// Scores one code assertion. A scorer that cannot answer fails the assertion with its reason at
+/// value 0; the trial still counts every other score.
+async fn score_with_code(
+    scorer: &dyn CodeScorer,
+    assertion: &Assertion,
+    request: &CodeRequest,
+) -> Score {
+    let metric = assertion.metric_name().to_owned();
+    match scorer.score(request).await {
+        Ok(verdict) => {
+            let value = verdict.value.clamp(0.0, 1.0);
+            Score {
+                metric,
+                value,
+                is_passed: verdict
+                    .is_passed
+                    .unwrap_or(value >= assertion.effective_threshold()),
+                source: ScoreSource::Code,
+                reason: verdict.reason,
+                cost_micro_usd: Some(MicroUsd(0)),
+            }
+        }
+        Err(reason) => Score {
+            metric,
+            value: 0.0,
+            is_passed: false,
+            source: ScoreSource::Code,
+            reason: Some(reason),
+            cost_micro_usd: Some(MicroUsd(0)),
+        },
+    }
 }
 
 /// One simulated trial: the user talks, the target answers, until a sentinel or `maxTurns`.
@@ -365,6 +463,7 @@ async fn run_simulated_trial(
     target: &dyn Target,
     judge: Option<&dyn Judge>,
     simulator: Option<&dyn Simulator>,
+    code_scorers: &[Arc<dyn CodeScorer>],
     case: &CaseSpec,
     index: u32,
     defaults: &SuiteDefaults,
@@ -383,6 +482,14 @@ async fn run_simulated_trial(
             "The simulated user needs a judge, and none is configured.".to_owned(),
         );
     };
+    // The format's bound, repeated here so a case saved around the validator cannot loop.
+    if !(1..=20).contains(&simulate.max_turns) {
+        return failed_trial(
+            case,
+            index,
+            "The simulated case has an invalid maxTurns; it must be between 1 and 20.".to_owned(),
+        );
+    }
     let max_turns = simulate.max_turns;
     let mut history: Vec<Message> = Vec::new();
     let mut transcript: Vec<ConversationMessage> = Vec::new();
@@ -434,7 +541,7 @@ async fn run_simulated_trial(
                     tokens,
                     transcript,
                     last_output,
-                    describe(&error),
+                    describe(&error, "The simulated user"),
                 );
             }
         }
@@ -476,7 +583,7 @@ async fn run_simulated_trial(
                     tokens,
                     transcript,
                     last_output,
-                    describe(&error),
+                    describe(&error, "The target"),
                 );
             }
         }
@@ -501,7 +608,7 @@ async fn run_simulated_trial(
                     tokens,
                     transcript,
                     last_output,
-                    describe(&error),
+                    describe(&error, "The simulated user"),
                 );
             }
         }
@@ -529,7 +636,7 @@ async fn run_simulated_trial(
         conversation: Some(history.clone()),
     };
     let (scores, error, judged_cost) =
-        score_trial(judge, defaults, case, &output, &judge_request).await;
+        score_output(judge, code_scorers, defaults, case, &output, &judge_request).await;
     // The simulator's cost rides in judge cost, like a judge call's.
     let judge_cost = match (judge_cost, judged_cost) {
         (Some(total), Some(extra)) => Some(total.saturating_add(extra)),
@@ -668,7 +775,7 @@ pub(crate) fn trial_cost(trial: &TrialResult) -> Option<MicroUsd> {
     }
 }
 
-fn input_messages(input: &Option<CaseInput>) -> Vec<Message> {
+fn messages_for(input: &Option<CaseInput>) -> Vec<Message> {
     match input {
         Some(CaseInput::Text(text)) => vec![Message {
             role: Role::User,
@@ -692,11 +799,18 @@ fn input_text(input: &Option<CaseInput>) -> String {
     }
 }
 
-/// The conversation a judge reads for a `Messages` input, so conversation metrics work on a
-/// replayed conversation as well as a simulated one.
-fn conversation_of(input: &Option<CaseInput>) -> Option<Vec<Message>> {
+/// The conversation a judge reads for a `Messages` input: the replayed messages plus the answer
+/// the target just produced, so conversation metrics judge the whole conversation.
+fn conversation_of(input: &Option<CaseInput>, output: &TargetOutput) -> Option<Vec<Message>> {
     match input {
-        Some(CaseInput::Messages(messages)) => Some(messages.clone()),
+        Some(CaseInput::Messages(messages)) => {
+            let mut conversation = messages.clone();
+            conversation.push(Message {
+                role: Role::Assistant,
+                content: output.text.clone(),
+            });
+            Some(conversation)
+        }
         _ => None,
     }
 }
@@ -712,17 +826,18 @@ fn vars_for(
     vars
 }
 
-/// A failure a report and a terminal can show: no upstream body, no secret, no stack trace.
-fn describe(error: &ProviderError) -> String {
+/// A failure a report and a terminal can show: no upstream body, no secret, no stack trace. `who`
+/// names the party that failed, so a simulated user's failure never reads as the target's.
+fn describe(error: &ProviderError, who: &str) -> String {
     match error {
-        ProviderError::Config(_) => "The target is not configured correctly.".to_owned(),
-        ProviderError::Template(_) => "The target request could not be built.".to_owned(),
+        ProviderError::Config(_) => format!("{who} is not configured correctly."),
+        ProviderError::Template(_) => format!("{who} request could not be built."),
         ProviderError::Upstream { status } => {
-            format!("The target returned an error (status {status}).")
+            format!("{who} returned an error (status {status}).")
         }
-        ProviderError::Response(_) => "The target response could not be read.".to_owned(),
-        ProviderError::Timeout => "The target did not answer before the timeout.".to_owned(),
-        ProviderError::Network(_) => "The target could not be reached.".to_owned(),
+        ProviderError::Response(_) => format!("{who} response could not be read."),
+        ProviderError::Timeout => format!("{who} did not answer before the timeout."),
+        ProviderError::Network(_) => format!("{who} could not be reached."),
         // The name is configuration, not a value; an operator needs it to know what to set.
         ProviderError::MissingSecret(name) => format!("The secret {name} is not set."),
     }

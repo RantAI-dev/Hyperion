@@ -1545,6 +1545,114 @@
           "type": "object",
           "additionalProperties": false,
           "required": [
+            "type",
+            "url"
+          ],
+          "properties": {
+            "type": {
+              "const": "http"
+            },
+            "url": {
+              "type": "string",
+              "pattern": "^https?://"
+            },
+            "headers": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "timeoutMs": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1000,
+              "maximum": 30000
+            },
+            "metric": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "threshold": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "minimum": 0,
+              "maximum": 1
+            },
+            "negate": {
+              "type": "boolean",
+              "default": false
+            },
+            "weight": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "command"
+          ],
+          "properties": {
+            "type": {
+              "const": "script"
+            },
+            "command": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "timeoutMs": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1000,
+              "maximum": 30000
+            },
+            "metric": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "threshold": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "minimum": 0,
+              "maximum": 1
+            },
+            "negate": {
+              "type": "boolean",
+              "default": false
+            },
+            "weight": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
             "type"
           ],
           "properties": {
@@ -1561,13 +1669,13 @@
               "type": [
                 "number",
                 "null"
-              ]
+              ],
+              "minimum": 0,
+              "maximum": 1
             },
             "negate": {
-              "type": [
-                "boolean",
-                "null"
-              ]
+              "type": "boolean",
+              "default": false
             },
             "weight": {
               "type": [
@@ -1597,13 +1705,13 @@
               "type": [
                 "number",
                 "null"
-              ]
+              ],
+              "minimum": 0,
+              "maximum": 1
             },
             "negate": {
-              "type": [
-                "boolean",
-                "null"
-              ]
+              "type": "boolean",
+              "default": false
             },
             "weight": {
               "type": [
@@ -1633,13 +1741,13 @@
               "type": [
                 "number",
                 "null"
-              ]
+              ],
+              "minimum": 0,
+              "maximum": 1
             },
             "negate": {
-              "type": [
-                "boolean",
-                "null"
-              ]
+              "type": "boolean",
+              "default": false
             },
             "weight": {
               "type": [

@@ -6,6 +6,7 @@
 //! call the agent again.
 pub mod cache;
 pub mod chat;
+pub mod code_scorer;
 pub mod error;
 pub mod http_client;
 pub mod judge;
@@ -13,8 +14,14 @@ pub mod price;
 pub mod target;
 pub mod template;
 
-pub use cache::{CachedJudge, CachedTarget, FsCache, MemoryCache, ResponseCache, cache_key};
+pub use cache::{
+    CachedJudge, CachedSimulator, CachedTarget, FsCache, MemoryCache, ResponseCache, cache_key,
+};
 pub use chat::{ChatCompletion, ChatModel, ChatModelConfig};
+pub use code_scorer::{
+    CodeRequest, CodeScorer, CodeVerdict, HttpCodeScorer, MAX_SCORER_ANSWER_BYTES,
+    parse_scorer_answer, scorer_payload,
+};
 pub use error::ProviderError;
 pub use http_client::{EgressPolicy, build_client};
 pub use judge::{

@@ -391,6 +391,7 @@ fn render_trials(out: &mut String, trials: &[&TrialResult]) {
                 trial.index,
                 escape(error)
             );
+            render_conversation_row(out, trial);
             continue;
         }
         let latency = trial.output.as_ref().map_or(0, |output| output.latency_ms);
@@ -427,23 +428,29 @@ fn render_trials(out: &mut String, trials: &[&TrialResult]) {
             out,
             "</td><td class=\"num\">{latency} ms</td><td class=\"num\">{cost}</td></tr>"
         );
-        if let Some(conversation) = trial
-            .output
-            .as_ref()
-            .and_then(|output| output.conversation.as_ref())
-        {
-            let ended = trial
-                .output
-                .as_ref()
-                .and_then(|output| output.conversation_end);
-            let _ = writeln!(
-                out,
-                "<tr class=\"detail\"><td colspan=\"4\">{}</td></tr>",
-                conversation_html(conversation, ended)
-            );
-        }
+        render_conversation_row(out, trial);
     }
     out.push_str("</tbody>\n</table>\n");
+}
+
+/// The transcript row for a trial that carries one: also for a failed trial, where the
+/// conversation explains the failure.
+fn render_conversation_row(out: &mut String, trial: &TrialResult) {
+    if let Some(conversation) = trial
+        .output
+        .as_ref()
+        .and_then(|output| output.conversation.as_ref())
+    {
+        let ended = trial
+            .output
+            .as_ref()
+            .and_then(|output| output.conversation_end);
+        let _ = writeln!(
+            out,
+            "<tr class=\"detail\"><td colspan=\"4\">{}</td></tr>",
+            conversation_html(conversation, ended)
+        );
+    }
 }
 
 /// A simulated trial's transcript as a readable conversation, with how it ended.

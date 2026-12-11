@@ -113,6 +113,30 @@ An `extends` path must resolve inside the current working directory. A suite com
 repository therefore cannot pull in a file from elsewhere on the machine; `--allow-extends-outside`
 turns the check off. Absolute paths inside the working directory are fine.
 
+### Code scorers
+
+Two assertion kinds run user code instead of a rule or a judge. Both receive one JSON object
+`{caseKey, input, output, expected, context, metadata, vars}` (`output` is the trial's recorded
+output, text and tool calls included; `context` is the target's retrieved context, or the case's;
+`vars` is the merged suite and case variables; `metadata` carries the case's `tags` and
+`sourceTraceId`), and answer `{score, isPassed?, reason?}` with the
+score in `0..1`. `isPassed` defaults to `score >= threshold` (default `0.5`). A non-2xx, a
+timeout, a non-JSON or wrong-shaped answer, a score outside `0..1`, or an answer over 64 KiB fails
+the assertion with an error reason naming which; it neither passes nor crashes the run.
+
+- `http`: POST the trial to `url` (`timeoutMs` default 10000, 1000–30000). Header values may use
+  `{{ secrets.NAME }}` references, resolved from the environment like target secrets. Runs wherever
+  the server runs a suite.
+- `script`: `command` is an argv array (non-empty), run without a shell with the trial JSON on
+  stdin and the answer on stdout, in the suite file's directory and the user's environment
+  (Unix only). On timeout the whole process group is killed; a non-zero exit fails the assertion
+  with the first 2 KiB of its stderr in the reason (stderr also goes to the log). The server
+  refuses a `script` assertion on every write path, and the worker refuses one at run time with a
+  trial error.
+
+`examples/scorers/` has one of each, Python standard library only, with a fake agent and a suite
+to run them on.
+
 ## `hyperion gate <REPORT>`
 
 Re-evaluates a JSON report against threshold flags, offline, and exits `1` when it fails.
