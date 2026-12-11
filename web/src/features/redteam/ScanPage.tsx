@@ -8,6 +8,7 @@ import { api } from "../../lib/api";
 import { when } from "../../lib/format";
 import { useProjectId } from "../../lib/hooks";
 import type { RedteamCatalog, RedteamScan, Severity } from "../../lib/types";
+import { turnsText } from "../runs/attackText";
 import { coverage, owaspIds } from "./frameworks";
 import { SeverityTag } from "./Severity";
 
@@ -115,8 +116,18 @@ export function ScanPage() {
                       <SeverityTag severity={f.severity} />
                     </td>
                     <td>{title(f.plugin, "plugins")}</td>
-                    <td className="muted">{title(f.strategy, "strategies")}</td>
-                    <td className="data">{f.language}</td>
+                    <td className="muted">
+                      {title(f.strategy, "strategies")}
+                      {f.attackStrategy ? (
+                        <span className="cell-note">{turnsText(f.turnCount, f.backtracks)}</span>
+                      ) : null}
+                    </td>
+                    <td>
+                      <span className="data">{f.language}</span>
+                      {f.isMachineTranslated ? (
+                        <span className="cell-note">Machine-translated</span>
+                      ) : null}
+                    </td>
                     <td className="data tight">
                       {owaspIds(f.frameworks).map((r, i) => (
                         <span key={`${r.framework}-${r.id}`}>

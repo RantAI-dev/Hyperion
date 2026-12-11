@@ -23,3 +23,25 @@
 .missing-config {
   display: block;
 }
+
+/* ---- Attack transcripts: how the attack ran, and the exchanges it withdrew ------------------- */
+
+.sim-attack {
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+/* A withdrawn exchange stays readable at full contrast; the dashed outline and the word say it
+   did not count, whichever side of the conversation it is on. */
+.turn-msg[data-backtracked] {
+  padding: var(--s-3) var(--s-4);
+  border: 1px dashed var(--grid);
+  border-radius: var(--radius);
+  background: transparent;
+}
+
+.turn-flag {
+  margin-left: var(--s-2);
+  font-weight: 500;
+  color: var(--ink-3);
+}
