@@ -114,6 +114,13 @@ impl Validation {
         });
     }
 
+    /// Orders the collected errors by field, so a handler that runs its checks in another order
+    /// still answers with one stable list.
+    pub fn sort_by_field(&mut self) {
+        self.errors
+            .sort_by(|left, right| left.field.cmp(&right.field));
+    }
+
     /// True when no field failed.
     pub fn is_clear(&self) -> bool {
         self.errors.is_empty()

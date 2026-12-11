@@ -254,6 +254,132 @@ async fn a_calibration_value_outside_the_unit_range_is_refused() {
 }
 
 #[tokio::test]
+async fn an_unknown_setting_is_refused_at_its_key() {
+    let app = TestApp::new().await;
+    let (cookie, signup) = app.signup("owner@example.com", "Acme").await;
+    let org = common::id_of(&signup, "/org/id");
+    let project = project(&app, &cookie, &org).await;
+
+    let refused = app
+        .post(
+            &format!("/v1/projects/{project}/judges"),
+            json!({
+                "key": "grader",
+                "name": "Grader",
+                "provider": "openai",
+                "model": "gpt-4o-mini",
+                "config": {"temprature": 0.2}
+            }),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    refused.assert_invalid_fields(&["/config/temprature"]);
+
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn every_bad_setting_is_reported_together() {
+    let app = TestApp::new().await;
+    let (cookie, signup) = app.signup("owner@example.com", "Acme").await;
+    let org = common::id_of(&signup, "/org/id");
+    let project = project(&app, &cookie, &org).await;
+
+    // The out-of-range temperature, the missing secret and the misspelt key are all reported in the
+    // one response: a config error must not hide a secret problem.
+    let refused = app
+        .post(
+            &format!("/v1/projects/{project}/judges"),
+            json!({
+                "key": "grader",
+                "name": "Grader",
+                "provider": "openai",
+                "model": "gpt-4o-mini",
+                "config": {"temperature": 3.0, "apiKeySecret": "NOT_SET", "temprature": 0.2}
+            }),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    refused.assert_invalid_fields(&[
+        "/config/apiKeySecret",
+        "/config/temperature",
+        "/config/temprature",
+    ]);
+
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_setting_of_the_wrong_type_is_refused_at_its_key() {
+    let app = TestApp::new().await;
+    let (cookie, signup) = app.signup("owner@example.com", "Acme").await;
+    let org = common::id_of(&signup, "/org/id");
+    let project = project(&app, &cookie, &org).await;
+
+    let refused = app
+        .post(
+            &format!("/v1/projects/{project}/judges"),
+            json!({
+                "key": "grader",
+                "name": "Grader",
+                "provider": "openai",
+                "model": "gpt-4o-mini",
+                "config": {"baseUrl": 12, "temperature": "hot"}
+            }),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    refused.assert_invalid_fields(&["/config/baseUrl", "/config/temperature"]);
+
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_stored_judge_with_an_unknown_setting_still_reads() {
+    let app = TestApp::new().await;
+    let (cookie, signup) = app.signup("owner@example.com", "Acme").await;
+    let org = common::id_of(&signup, "/org/id");
+    let project = project(&app, &cookie, &org).await;
+
+    let judge_id = Uuid::now_v7();
+    let mut tx = app
+        .db
+        .db
+        .tenant(Uuid::parse_str(&org).unwrap())
+        .await
+        .unwrap();
+    sqlx::query(
+        "insert into judges (id, org_id, project_id, key, name, provider, model, config, is_default)
+         values ($1, $2, $3, 'stored', 'Stored', 'openai', 'gpt-4o-mini', $4, true)",
+    )
+    .bind(judge_id)
+    .bind(Uuid::parse_str(&org).unwrap())
+    .bind(Uuid::parse_str(&project).unwrap())
+    .bind(json!({
+        "baseUrl": "https://api.example.com/v1",
+        "temperature": 0.2,
+        "temprature": 0.5
+    }))
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    let listed = app
+        .get(
+            &format!("/v1/projects/{project}/judges"),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    assert_eq!(listed.status, StatusCode::OK, "{}", listed.body);
+    let judge = listed.json()["data"][0].clone();
+    assert_eq!(judge["config"]["baseUrl"], "https://api.example.com/v1");
+    assert_eq!(judge["config"]["temperature"], 0.2);
+
+    app.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_judge_base_url_cannot_point_at_a_private_or_metadata_address() {
     let app = TestApp::new().await;
     let (cookie, signup) = app.signup("owner@example.com", "Acme").await;

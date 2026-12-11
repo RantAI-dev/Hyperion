@@ -4,6 +4,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
+use hyperion_core::{JudgeConfig, JudgeConfigError};
 use hyperion_db::models::library::Judge;
 use hyperion_db::repo::{jobs, judges, secrets};
 use hyperion_providers::EgressPolicy;
@@ -146,7 +147,7 @@ async fn create_judge(
     access.require(Need::Write)?;
     let key = request.key.trim().to_owned();
     let name = request.name.trim().to_owned();
-    let config = request
+    let config_value = request
         .config
         .unwrap_or_else(|| Value::Object(Default::default()));
     let mut check = Validation::new();
@@ -154,11 +155,17 @@ async fn create_judge(
     check.name("/name", &name, 200);
     check.one_of("/provider", &request.provider, &PROVIDERS);
     check.name("/model", &request.model, 200);
-    check_config(&mut check, &config, state.config().allow_private_networks);
-    check.finish()?;
+    let config = check_config(
+        &mut check,
+        &config_value,
+        state.config().allow_private_networks,
+    );
 
     let mut tx = state.db().tenant(access.org_id).await?;
-    check_secret(&mut tx, &access, &config).await?;
+    check_secret(&mut tx, &access, &config, &mut check).await?;
+    check.sort_by_field();
+    check.finish()?;
+    let config_value = judge_config_value(&config)?;
     if judges::by_key(&mut tx, access.org_id, access.project_id, &key)
         .await?
         .is_some()
@@ -179,7 +186,7 @@ async fn create_judge(
             name: &name,
             provider: &request.provider,
             model: request.model.trim(),
-            config: &config,
+            config: &config_value,
             is_default,
         },
     )
@@ -208,14 +215,22 @@ async fn patch_judge(
         .unwrap_or_else(|| judge.model.clone())
         .trim()
         .to_owned();
-    let config = request.config.unwrap_or_else(|| judge.config.clone());
     let mut check = Validation::new();
     check.name("/name", &name, 200);
     check.one_of("/provider", &provider, &PROVIDERS);
     check.name("/model", &model, 200);
-    check_config(&mut check, &config, state.config().allow_private_networks);
+    // A config the caller did not send is left exactly as stored: an old unknown key must not make
+    // an unrelated edit impossible, and must not be dropped by one either.
+    let config_value = match request.config {
+        Some(value) => {
+            let config = check_config(&mut check, &value, state.config().allow_private_networks);
+            check_secret(&mut tx, &access, &config, &mut check).await?;
+            judge_config_value(&config)?
+        }
+        None => judge.config.clone(),
+    };
+    check.sort_by_field();
     check.finish()?;
-    check_secret(&mut tx, &access, &config).await?;
 
     let is_default = request.is_default.unwrap_or(judge.is_default);
     if is_default {
@@ -229,7 +244,7 @@ async fn patch_judge(
             name: &name,
             provider: &provider,
             model: &model,
-            config: &config,
+            config: &config_value,
             is_default,
         },
     )
@@ -398,27 +413,24 @@ async fn resolve(conn: &mut PgConnection, access: &ProjectAccess, id: Uuid) -> A
         .ok_or_else(AppError::not_found)
 }
 
-/// `config.apiKeySecret`, when present, must name a project secret that exists.
+/// `config.apiKeySecret`, when present, must name a project secret that exists. An empty name or a
+/// template is already reported by [`check_config_values`], so it is not looked up again.
 async fn check_secret(
     conn: &mut PgConnection,
     access: &ProjectAccess,
-    config: &Value,
+    config: &JudgeConfig,
+    check: &mut Validation,
 ) -> ApiResult<()> {
-    let Some(name) = config.get("apiKeySecret").and_then(Value::as_str) else {
+    let Some(name) = config.api_key_secret.as_deref() else {
         return Ok(());
     };
-    if name.trim().is_empty() {
-        return Err(AppError::field(
-            "/config/apiKeySecret",
-            "Name a project secret.",
-        ));
+    let name = name.trim();
+    if name.is_empty() || name.contains("{{") {
+        return Ok(());
     }
     let found = secrets::get_ciphertext(conn, access.org_id, access.project_id, name).await?;
     if found.is_none() {
-        return Err(AppError::field(
-            "/config/apiKeySecret",
-            "No project secret has this name.",
-        ));
+        check.push("/config/apiKeySecret", "No project secret has this name.");
     }
     Ok(())
 }
@@ -437,20 +449,54 @@ fn check_key(check: &mut Validation, key: &str) {
     }
 }
 
-fn check_config(check: &mut Validation, config: &Value, allow_private: bool) {
-    if !config.is_object() {
-        check.push("/config", "Config is a JSON object.");
+/// Parses the config strictly and checks what it names. When a key is unknown or has the wrong
+/// type its error is kept, and the known settings are still checked, so one response names every
+/// problem rather than stopping at the first.
+fn check_config(check: &mut Validation, value: &Value, allow_private: bool) -> JudgeConfig {
+    match JudgeConfig::from_wire(value) {
+        Ok(config) => {
+            check_config_values(check, &config, allow_private);
+            config
+        }
+        Err(errors) => {
+            let config = JudgeConfig::from_stored(value);
+            for error in errors {
+                push_config_error(check, error);
+            }
+            check_config_values(check, &config, allow_private);
+            config
+        }
     }
-    check_base_url(check, config, allow_private);
-    if let Some(name) = config.get("apiKeySecret").and_then(Value::as_str)
-        && name.contains("{{")
-    {
-        check.push(
-            "/config/apiKeySecret",
-            "Name the secret, do not reference it as a template.",
-        );
+}
+
+fn push_config_error(check: &mut Validation, error: JudgeConfigError) {
+    let field = error.key.as_deref().map_or_else(
+        || "/config".to_owned(),
+        |key| format!("/config/{}", pointer_escape(key)),
+    );
+    check.push(&field, error.message);
+}
+
+/// A JSON Pointer segment escapes `~` and `/` (RFC 6901); a typo may contain either.
+fn pointer_escape(key: &str) -> String {
+    key.replace('~', "~0").replace('/', "~1")
+}
+
+fn check_config_values(check: &mut Validation, config: &JudgeConfig, allow_private: bool) {
+    if let Some(base_url) = &config.base_url {
+        check_base_url(check, base_url, allow_private);
     }
-    if let Some(temperature) = config.get("temperature").and_then(Value::as_f64)
+    if let Some(name) = &config.api_key_secret {
+        if name.trim().is_empty() {
+            check.push("/config/apiKeySecret", "Name a project secret.");
+        } else if name.contains("{{") {
+            check.push(
+                "/config/apiKeySecret",
+                "Name the secret, do not reference it as a template.",
+            );
+        }
+    }
+    if let Some(temperature) = config.temperature
         && !(0.0..=2.0).contains(&temperature)
     {
         check.push("/config/temperature", "Use a temperature between 0 and 2.");
@@ -459,14 +505,8 @@ fn check_config(check: &mut Validation, config: &Value, allow_private: bool) {
 
 /// A judge's `config.baseUrl` takes the same egress rules as a target's address: the worker would
 /// otherwise call a private or cloud metadata address with the project's judge secret.
-fn check_base_url(check: &mut Validation, config: &Value, allow_private: bool) {
-    let Some(base_url) = config.get("baseUrl") else {
-        return;
-    };
-    let Some(text) = base_url.as_str().map(str::trim) else {
-        check.push("/config/baseUrl", "Use an http:// or https:// URL.");
-        return;
-    };
+fn check_base_url(check: &mut Validation, base_url: &str, allow_private: bool) {
+    let text = base_url.trim();
     if text.is_empty() {
         check.push("/config/baseUrl", "Use an http:// or https:// URL.");
         return;
@@ -481,6 +521,13 @@ fn check_base_url(check: &mut Validation, config: &Value, allow_private: bool) {
             "This address is private or is a cloud metadata address. Use a public address.",
         );
     }
+}
+
+fn judge_config_value(config: &JudgeConfig) -> ApiResult<Value> {
+    serde_json::to_value(config).map_err(|error| {
+        tracing::error!(error = %error, "serialising a judge config failed");
+        AppError::internal()
+    })
 }
 
 fn check_fraction(check: &mut Validation, field: &str, value: f64) {
