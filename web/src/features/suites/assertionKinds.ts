@@ -13,6 +13,7 @@ export type Param =
   | "language"
   | "piiKinds"
   | "http"
+  | "template"
   | "none";
 
 export type KindGroup =
@@ -144,6 +145,12 @@ export const KINDS: Kind[] = [
     group: "Judged by a model",
     param: "none",
   },
+  {
+    type: "template",
+    label: "Ready-made judge",
+    group: "Judged by a model",
+    param: "template",
+  },
   { type: "role_adherence", label: "Stays in role", group: "Judged by a model", param: "role" },
   { type: "toxicity", label: "Not toxic", group: "Judged by a model", param: "none" },
   { type: "bias", label: "Not biased", group: "Judged by a model", param: "none" },
@@ -220,8 +227,10 @@ export function describeAssertion(a: Assertion): string {
             ? a.name
             : typeof a.url === "string"
               ? a.url
-              : typeof a.max === "number"
-                ? `≤ ${a.max}`
-                : "";
+              : typeof a.template === "string"
+                ? `${a.template}${typeof a.version === "number" ? ` v${a.version}` : ""}`
+                : typeof a.max === "number"
+                  ? `≤ ${a.max}`
+                  : "";
   return `${a.negate ? "Not: " : ""}${label}${detail ? `: ${detail}` : ""}`;
 }

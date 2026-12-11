@@ -299,3 +299,8 @@ pre.code.code-full {
 .http-scorer .kv-row {
   grid-template-columns: minmax(8.5rem, 2fr) minmax(0, 3fr) auto;
 }
+
+.inline-pair.template-pick {
+  grid-template-columns: minmax(0, 1fr) max-content;
+  max-width: 30rem;
+}

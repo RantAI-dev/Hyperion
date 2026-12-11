@@ -51,6 +51,13 @@ describe("assertionProblem", () => {
     expect(assertionProblem({ type: "http", url, headers: { "X Team": "a" } })).not.toBeNull();
   });
 
+  test("a ready-made judge must be chosen", () => {
+    expect(assertionProblem({ type: "template", template: "" })).toBe(
+      "Ready-made judge: choose which one.",
+    );
+    expect(assertionProblem({ type: "template", template: "helpfulness" })).toBeNull();
+  });
+
   test("kinds the editor does not know are left to the server", () => {
     expect(assertionProblem({ type: "custom_kind" })).toBeNull();
   });

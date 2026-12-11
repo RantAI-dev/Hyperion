@@ -21,6 +21,10 @@ export function assertionProblem(a: Assertion): string | null {
       return typeof a.max === "number" && a.max >= 0 ? null : `${kind.label}: enter a limit.`;
     case "http":
       return httpProblem(a, kind.label);
+    case "template":
+      return typeof a.template === "string" && a.template
+        ? null
+        : `${kind.label}: choose which one.`;
     default:
       return null;
   }
