@@ -110,7 +110,7 @@ async fn evaluate_one(
         tx.commit().await?;
         return Ok(false);
     }
-    let value = traces::indicator(
+    let indicator = traces::indicator(
         &mut tx,
         org_id,
         project_id,
@@ -119,19 +119,27 @@ async fn evaluate_one(
         &slo.indicator,
     )
     .await?;
+    let value = indicator.value;
     let state = state_for(&slo.comparator, slo.objective, value);
-    monitors::set_state(&mut tx, org_id, slo.id, state, value).await?;
+    monitors::set_state(&mut tx, org_id, slo.id, state, value, indicator.is_partial).await?;
     match state {
         "breached" => {
-            if let Some(alert) =
-                monitors::open_alert(&mut tx, org_id, project_id, slo.id, value).await?
+            if let Some(alert) = monitors::open_alert(
+                &mut tx,
+                org_id,
+                project_id,
+                slo.id,
+                value,
+                indicator.is_partial,
+            )
+            .await?
             {
                 events::emit(
                     &mut tx,
                     org_id,
                     Some(project_id),
                     "slo.breached",
-                    &slo_event(slo, value, alert.id),
+                    &slo_event(slo, value, indicator.is_partial, alert.id),
                 )
                 .await?;
             }
@@ -143,7 +151,7 @@ async fn evaluate_one(
                     org_id,
                     Some(project_id),
                     "slo.recovered",
-                    &slo_event(slo, value, alert.id),
+                    &slo_event(slo, value, indicator.is_partial, alert.id),
                 )
                 .await?;
             }
@@ -165,7 +173,12 @@ fn state_for(comparator: &str, objective: f64, value: Option<f64>) -> &'static s
     if breached { "breached" } else { "ok" }
 }
 
-fn slo_event(slo: &Slo, value: Option<f64>, alert_id: uuid::Uuid) -> serde_json::Value {
+fn slo_event(
+    slo: &Slo,
+    value: Option<f64>,
+    is_value_partial: bool,
+    alert_id: uuid::Uuid,
+) -> serde_json::Value {
     json!({
         "sloId": slo.id,
         "alertId": alert_id,
@@ -174,6 +187,7 @@ fn slo_event(slo: &Slo, value: Option<f64>, alert_id: uuid::Uuid) -> serde_json:
         "comparator": slo.comparator,
         "objective": slo.objective,
         "value": value,
+        "isValuePartial": is_value_partial,
         "windowMinutes": slo.window_minutes,
     })
 }

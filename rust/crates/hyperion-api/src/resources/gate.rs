@@ -14,6 +14,7 @@ use hyperion_core::{
 use hyperion_db::models::run::Run;
 use hyperion_db::repo::{runs, suites, target_versions};
 use serde::Deserialize;
+use serde_json::Value;
 use uuid::Uuid;
 
 use crate::access::{Need, ProjectAccess};
@@ -27,6 +28,9 @@ use crate::state::AppState;
 pub fn routes() -> Router<AppState> {
     Router::new().route("/v1/projects/{projectId}/gate", post(gate))
 }
+
+/// The reason a suite with no gate cannot pass, worded so a CI log says what to do.
+const NO_GATE: &str = "This suite has no gate. Set one in the suite or pass `gate` in the request.";
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -63,13 +67,13 @@ async fn gate(
     let wait_seconds = request.wait_seconds.unwrap_or(0);
     // The server kills a request after 30 s; 25 leaves room to answer before that.
     if wait_seconds > 25 {
-        return Err(AppError::field("waitSeconds", "Use at most 25 seconds."));
+        return Err(AppError::field("/waitSeconds", "Use at most 25 seconds."));
     }
     let named_run = request.run_id.is_some();
     let suite_form = request.suite_id.is_some() || request.target_id.is_some();
     if named_run && suite_form {
         return Err(AppError::field(
-            "runId",
+            "/runId",
             "Name either a run or a suite and target, not both.",
         ));
     }
@@ -79,7 +83,7 @@ async fn gate(
         None => {
             let (Some(suite_id), Some(target_id)) = (request.suite_id, request.target_id) else {
                 return Err(AppError::field(
-                    "runId",
+                    "/runId",
                     "Name a run, or a suite and a target.",
                 ));
             };
@@ -157,11 +161,23 @@ async fn gate(
     };
     let gate_spec = match request.gate {
         Some(gate) => gate,
-        None => serde_json::from_value::<GateSpec>(stored_gate(&state, &access, &run).await?)
-            .map_err(|error| {
+        None => {
+            // An empty object is no gate: the worker stores `null` as the run's gate result for
+            // such a suite, so evaluating the default `GateSpec` here would let a suite that never
+            // asked to be gated pass CI.
+            let stored = stored_gate(&state, &access, &run).await?;
+            let Some(configured) = configured_gate(&stored) else {
+                return Ok(Json(cannot_pass(
+                    run.id,
+                    GateReasonCode::NoGate,
+                    NO_GATE.to_owned(),
+                )));
+            };
+            serde_json::from_value::<GateSpec>(configured.clone()).map_err(|error| {
                 tracing::error!(run_id = %run.id, error = %error, "stored gate is not valid");
                 AppError::internal()
-            })?,
+            })?
+        }
     };
     let result: GateResult = evaluate_gate(
         &gate_spec,
@@ -180,18 +196,28 @@ async fn gate(
 
 /// A gate that cannot pass, with one reason naming why.
 fn not_gated(run_id: Uuid, message: String) -> GateResponse {
+    cannot_pass(run_id, GateReasonCode::RunNotSuccessful, message)
+}
+
+/// A gate that cannot pass, with the reason code that explains which precondition failed.
+fn cannot_pass(run_id: Uuid, code: GateReasonCode, message: String) -> GateResponse {
     GateResponse {
         is_passed: false,
-        reasons: vec![GateReason {
-            code: GateReasonCode::RunNotSuccessful,
-            message,
-        }],
+        reasons: vec![GateReason { code, message }],
         run_id,
         comparison: None,
     }
 }
 
-/// The suite's stored gate, or the default when the suite never set one.
+/// The suite's configured gate, or `None` when it never set one: an absent, `null` or empty object
+/// gate is not a set of thresholds to evaluate.
+fn configured_gate(gate: &Value) -> Option<&Value> {
+    gate.as_object()
+        .filter(|object| !object.is_empty())
+        .map(|_| gate)
+}
+
+/// The suite's stored gate; `{}` when it never set one.
 async fn stored_gate(
     state: &AppState,
     access: &ProjectAccess,

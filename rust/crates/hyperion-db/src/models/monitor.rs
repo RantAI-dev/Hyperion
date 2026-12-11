@@ -22,6 +22,8 @@ pub struct Slo {
     pub is_enabled: bool,
     pub state: String,
     pub last_value: Option<f64>,
+    /// True when `last_value` is a lower bound: the cost mean counts priced traces only.
+    pub is_value_partial: bool,
     pub last_evaluated_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -36,6 +38,8 @@ pub struct Alert {
     pub slo_id: Uuid,
     pub state: String,
     pub value: Option<f64>,
+    /// True when `value` is a lower bound: the cost mean counts priced traces only.
+    pub is_value_partial: bool,
     pub fired_at: DateTime<Utc>,
     pub resolved_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
@@ -52,6 +56,8 @@ pub struct AlertWithSlo {
     pub slo_id: Uuid,
     pub state: String,
     pub value: Option<f64>,
+    /// True when `value` is a lower bound: the cost mean counts priced traces only.
+    pub is_value_partial: bool,
     pub fired_at: DateTime<Utc>,
     pub resolved_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,

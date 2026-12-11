@@ -541,7 +541,7 @@ async fn trials_scores_and_cancelling_a_runs_jobs() {
                 judge_id: None,
                 user_id: None,
                 online_evaluator_id: None,
-                cost_micro_usd: 0,
+                cost_micro_usd: Some(0),
             },
         )
         .await

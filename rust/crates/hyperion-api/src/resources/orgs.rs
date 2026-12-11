@@ -100,7 +100,7 @@ async fn create_org(
     let user = caller.require_user()?;
     let name = request.name.trim().to_owned();
     let mut check = Validation::new();
-    check.name("name", &name, 200);
+    check.name("/name", &name, 200);
     if let Some(slug) = &request.slug {
         check_slug(&mut check, slug);
     }
@@ -148,7 +148,7 @@ async fn patch_org(
     access.require(Need::Admin)?;
     let name = request.name.trim().to_owned();
     let mut check = Validation::new();
-    check.name("name", &name, 200);
+    check.name("/name", &name, 200);
     check.finish()?;
 
     let mut tx = state.db().system().await?;
@@ -189,7 +189,7 @@ async fn create_project(
     access.require(Need::Write)?;
     let name = request.name.trim().to_owned();
     let mut check = Validation::new();
-    check.name("name", &name, 200);
+    check.name("/name", &name, 200);
     if let Some(slug) = &request.slug {
         check_slug(&mut check, slug);
     }
@@ -257,6 +257,6 @@ fn check_slug(check: &mut Validation, slug: &str) {
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
     if !valid {
-        check.push("slug", "Use lower-case letters, digits and single dashes.");
+        check.push("/slug", "Use lower-case letters, digits and single dashes.");
     }
 }

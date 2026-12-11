@@ -94,8 +94,9 @@ async fn every_error_uses_one_body_and_echoes_the_request_id() {
     assert_eq!(wrong_method.status, StatusCode::METHOD_NOT_ALLOWED);
     assert_eq!(wrong_method.code(), "method_not_allowed");
 
-    // A JSON body that does not match is 400, never 422.
-    let (cookie, _) = app.signup("owner@example.com", "Acme").await;
+    // A JSON body that does not match is 400, never 422, and names the field as a JSON Pointer
+    // into the body, the same rule a handler's own `errors[]` follows.
+    let (cookie, signup) = app.signup("owner@example.com", "Acme").await;
     let bad = app
         .send_raw(
             Method::POST,
@@ -105,8 +106,41 @@ async fn every_error_uses_one_body_and_echoes_the_request_id() {
             true,
         )
         .await;
-    assert_eq!(bad.status, StatusCode::BAD_REQUEST);
-    assert_eq!(bad.code(), "invalid_request");
+    bad.assert_invalid_fields(&["/name"]);
+
+    // The path serde reports is a pointer too, not only the name of a top-level field.
+    let org_id = common::id_of(&signup, "/org/id");
+    let project_id = app.create_project(&cookie, &org_id, "Support").await;
+    let nested = app
+        .post(
+            &format!("/v1/projects/{project_id}/suites"),
+            json!({
+                "key": "smoke",
+                "name": "Smoke",
+                "level": "org",
+                "defaults": {"trials": "many"}
+            }),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    nested.assert_invalid_fields(&["/defaults/trials"]);
+
+    let unknown = app
+        .post(
+            "/v1/orgs",
+            json!({"name": "Acme", "nope": 1}),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    unknown.assert_invalid_fields(&["/nope"]);
+    let missing = app
+        .post(
+            &format!("/v1/projects/{project_id}/judges"),
+            json!({"key": "grader", "provider": "openai", "model": "gpt-4o-mini"}),
+            Auth::Cookie(&cookie),
+        )
+        .await;
+    missing.assert_invalid_fields(&["/name"]);
 
     let not_json = app
         .send_raw(

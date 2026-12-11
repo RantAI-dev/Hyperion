@@ -158,9 +158,9 @@ async fn create_prompt(
     let description = request.description.unwrap_or_default().trim().to_owned();
     let mut check = Validation::new();
     check_key(&mut check, &key);
-    check.name("name", &name, 200);
+    check.name("/name", &name, 200);
     if let Some(template) = &request.template {
-        check_template(&mut check, "template", template);
+        check_template(&mut check, "/template", template);
     }
     check.finish()?;
 
@@ -261,7 +261,7 @@ async fn append_version(
 ) -> ApiResult<(StatusCode, Json<PromptVersionView>)> {
     access.require(Need::Write)?;
     let mut check = Validation::new();
-    check_template(&mut check, "template", &request.template);
+    check_template(&mut check, "/template", &request.template);
     check.finish()?;
     let config = config_json(request.model.as_deref(), request.params)?;
     let variables = template_variables(&request.template);
@@ -374,7 +374,7 @@ fn check_key(check: &mut Validation, key: &str) {
             .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'));
     if !valid {
         check.push(
-            "key",
+            "/key",
             "Use 1 to 100 letters, digits, dashes or underscores.",
         );
     }
@@ -408,7 +408,7 @@ fn config_json(model: Option<&str>, params: Option<Value>) -> ApiResult<Value> {
     let mut map = match params {
         None | Some(Value::Null) => Map::new(),
         Some(Value::Object(map)) => map,
-        Some(_) => return Err(AppError::field("params", "Params is a JSON object.")),
+        Some(_) => return Err(AppError::field("/params", "Params is a JSON object.")),
     };
     if let Some(model) = model {
         map.insert("model".to_owned(), Value::String(model.to_owned()));

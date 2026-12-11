@@ -60,9 +60,9 @@ async fn put_secret(
     let mut check = Validation::new();
     check_secret_name(&mut check, &path.name);
     if request.value.is_empty() {
-        check.push("value", "A secret needs a value.");
+        check.push("/value", "A secret needs a value.");
     } else if request.value.len() > MAX_VALUE_BYTES {
-        check.push("value", &format!("Use at most {MAX_VALUE_BYTES} bytes."));
+        check.push("/value", &format!("Use at most {MAX_VALUE_BYTES} bytes."));
     }
     check.finish()?;
 

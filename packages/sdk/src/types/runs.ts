@@ -122,6 +122,8 @@ export interface Score {
   source: "rule" | "judge" | "human" | "feedback";
   reason: string | null;
   judgeId: Id | null;
+  /** `null` when the judge's model has no price row; `0` for a rule or a human verdict. */
+  costMicroUsd: number | null;
   createdAt: Instant;
 }
 

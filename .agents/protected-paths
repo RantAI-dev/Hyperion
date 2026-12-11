@@ -22,6 +22,8 @@
 ^migrations/0008_guard_policies\.sql$
 ^migrations/0009_run_trials_and_idempotency_scope\.sql$
 ^migrations/0010_cost_unknown\.sql$
+^migrations/0011_scores_cost_unknown\.sql$
+^migrations/0012_slo_cost_partial\.sql$
 ^rust/Cargo\.toml$
 ^rust/Cargo\.lock$
 ^rust/crates/hyperion-api/src/error_codes\.rs$

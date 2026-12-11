@@ -68,14 +68,14 @@ async fn signup(
     let org_name = request.org_name.trim().to_owned();
     let mut check = Validation::new();
     if !is_email(&email) {
-        check.push("email", "Use a valid email address.");
+        check.push("/email", "Use a valid email address.");
     }
-    check.name("name", &name, MAX_NAME_CHARS);
-    check.name("orgName", &org_name, MAX_NAME_CHARS);
+    check.name("/name", &name, MAX_NAME_CHARS);
+    check.name("/orgName", &org_name, MAX_NAME_CHARS);
     let password_chars = request.password.chars().count();
     if !(password::MIN_PASSWORD_CHARS..=password::MAX_PASSWORD_CHARS).contains(&password_chars) {
         check.push(
-            "password",
+            "/password",
             &format!(
                 "Use between {} and {} characters.",
                 password::MIN_PASSWORD_CHARS,

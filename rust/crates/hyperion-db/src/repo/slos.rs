@@ -157,8 +157,8 @@ pub async fn alerts(
 ) -> Result<Page<AlertWithSlo>, DbError> {
     let (after_at, after_id) = request.after();
     let rows = sqlx::query_as::<_, AlertWithSlo>(
-        "select a.id, a.org_id, a.project_id, a.slo_id, a.state, a.value, a.fired_at,
-                a.resolved_at, a.created_at, a.updated_at, s.name as slo_name
+        "select a.id, a.org_id, a.project_id, a.slo_id, a.state, a.value, a.is_value_partial,
+                a.fired_at, a.resolved_at, a.created_at, a.updated_at, s.name as slo_name
          from alerts a join slos s on s.id = a.slo_id
          where a.org_id = $1 and a.project_id = $2
            and ($3::text is null or a.state = $3)

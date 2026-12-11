@@ -102,10 +102,10 @@ async fn create_webhook(
         state.config().allow_private_networks,
     );
     if request.event_types.is_empty() {
-        check.push("eventTypes", "Subscribe to at least one event.");
+        check.push("/eventTypes", "Subscribe to at least one event.");
     }
-    for event_type in &request.event_types {
-        check.one_of("eventTypes", event_type, &EVENT_TYPES);
+    for (index, event_type) in request.event_types.iter().enumerate() {
+        check.one_of(&format!("/eventTypes/{index}"), event_type, &EVENT_TYPES);
     }
     check.finish()?;
 
@@ -228,17 +228,17 @@ fn check_url(check: &mut Validation, url: &str, allow_insecure: bool, allow_priv
         match lower.strip_prefix("http://") {
             Some(rest) => rest,
             None => {
-                check.push("url", "Use an http:// or https:// URL.");
+                check.push("/url", "Use an http:// or https:// URL.");
                 return;
             }
         }
     } else {
-        check.push("url", "Use an https:// URL.");
+        check.push("/url", "Use an https:// URL.");
         return;
     };
     let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
     if host.is_empty() || url.contains(char::is_whitespace) || host.contains('@') {
-        check.push("url", "Use a URL with a host and no spaces.");
+        check.push("/url", "Use a URL with a host and no spaces.");
         return;
     }
     let policy = EgressPolicy {
@@ -247,7 +247,7 @@ fn check_url(check: &mut Validation, url: &str, allow_insecure: bool, allow_priv
     };
     if policy.check_url(url).is_err() {
         check.push(
-            "url",
+            "/url",
             "This address is private or is a cloud metadata address. Use a public address.",
         );
     }

@@ -54,15 +54,18 @@ pub async fn set_state(
     id: Uuid,
     state: &str,
     value: Option<f64>,
+    is_value_partial: bool,
 ) -> Result<(), DbError> {
     sqlx::query(
-        "update slos set state = $3, last_value = $4, last_evaluated_at = now()
+        "update slos
+         set state = $3, last_value = $4, is_value_partial = $5, last_evaluated_at = now()
          where org_id = $1 and id = $2",
     )
     .bind(org_id)
     .bind(id)
     .bind(state)
     .bind(value)
+    .bind(is_value_partial)
     .execute(&mut *conn)
     .await?;
     Ok(())
@@ -81,10 +84,12 @@ pub async fn open_alert(
     project_id: Uuid,
     slo_id: Uuid,
     value: Option<f64>,
+    is_value_partial: bool,
 ) -> Result<Option<Alert>, DbError> {
     let alert = sqlx::query_as::<_, Alert>(
-        "insert into alerts (id, org_id, project_id, slo_id, state, value, fired_at)
-         select $1, $2, $3, $4, 'firing', $5, now()
+        "insert into alerts
+           (id, org_id, project_id, slo_id, state, value, is_value_partial, fired_at)
+         select $1, $2, $3, $4, 'firing', $5, $6, now()
          where not exists (
            select 1 from alerts
            where org_id = $2 and slo_id = $4 and state = 'firing'
@@ -96,6 +101,7 @@ pub async fn open_alert(
     .bind(project_id)
     .bind(slo_id)
     .bind(value)
+    .bind(is_value_partial)
     .fetch_optional(&mut *conn)
     .await?;
     Ok(alert)

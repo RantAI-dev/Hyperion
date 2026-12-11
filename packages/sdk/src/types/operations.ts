@@ -37,6 +37,8 @@ export interface Slo {
   isEnabled: boolean;
   state: "ok" | "breached" | "no_data";
   lastValue: number | null;
+  /** True when `lastValue` is a lower bound: the cost mean counts priced traces only. */
+  isValuePartial: boolean;
   lastEvaluatedAt: Instant | null;
   createdAt: Instant;
 }
@@ -46,6 +48,8 @@ export interface Alert {
   sloId: Id;
   state: "firing" | "resolved";
   value: number | null;
+  /** True when `value` is a lower bound: the cost mean counts priced traces only. */
+  isValuePartial: boolean;
   firedAt: Instant;
   resolvedAt: Instant | null;
   slo: { id: Id; name: string };

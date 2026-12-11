@@ -126,7 +126,7 @@ async fn create_case(
     let mut check = Validation::new();
     if !hyperion_core::suite::is_kebab_key(&spec.key) {
         check.push(
-            "spec/key",
+            "/spec/key",
             "Use lower-case letters, digits and single dashes.",
         );
     }
@@ -172,7 +172,7 @@ async fn patch_case(
     };
     if spec.key != case.key {
         return Err(AppError::field(
-            "spec/key",
+            "/spec/key",
             "A case keeps its key once created.",
         ));
     }
@@ -229,7 +229,7 @@ async fn add_opt_out(
     access.require(Need::Write)?;
     let reason = request.reason.trim().to_owned();
     let mut check = Validation::new();
-    check.name("reason", &reason, 500);
+    check.name("/reason", &reason, 500);
     check.finish()?;
 
     let mut tx = state.db().tenant(access.org_id).await?;
@@ -239,7 +239,7 @@ async fn add_opt_out(
         .ok_or_else(AppError::not_found)?;
     if case.suite_id == suite.id {
         return Err(AppError::field(
-            "caseId",
+            "/caseId",
             "A suite cannot opt out of its own case.",
         ));
     }
@@ -294,6 +294,6 @@ fn parse_policy(text: &str) -> ApiResult<CasePolicy> {
     match text {
         "default" => Ok(CasePolicy::Default),
         "required" => Ok(CasePolicy::Required),
-        _ => Err(AppError::field("policy", "Use default or required.")),
+        _ => Err(AppError::field("/policy", "Use default or required.")),
     }
 }

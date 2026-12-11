@@ -42,7 +42,7 @@ reviewed, merged into `main` by the lead and pushed.
 | M6-c | API fixes from the web/API contract audit | api, worker, sdk | done |
 | M6-d | Model prices: admin API, stored table everywhere, unknown cost shown as unknown, price editor | api, worker, `web/` | done |
 | M7-a | Python SDK: sync and async client, embed tokens, OpenTelemetry setup | `packages/python/` | done |
-| M7-b | API consistency: JSON Pointer field paths, unknown judge cost, gate with no gate, redaction kinds | api, worker, sdk | in progress |
+| M7-b | API consistency: JSON Pointer field paths, unknown judge cost, gate with no gate, redaction kinds | api, worker, sdk | done |
 | M7-c | OIDC sign-in per organisation: discovery, PKCE, JIT members, require-SSO, sign-in screens | api, db, `web/` | in progress |
 
 ## Later work

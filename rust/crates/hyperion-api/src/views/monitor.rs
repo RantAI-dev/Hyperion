@@ -18,6 +18,8 @@ pub struct SloView {
     pub is_enabled: bool,
     pub state: String,
     pub last_value: Option<f64>,
+    /// True when `last_value` is a lower bound: the cost mean counts priced traces only.
+    pub is_value_partial: bool,
     #[serde(serialize_with = "hyperion_db::time::serialize_option")]
     pub last_evaluated_at: Option<DateTime<Utc>>,
     #[serde(serialize_with = "hyperion_db::time::serialize")]
@@ -38,6 +40,7 @@ impl From<Slo> for SloView {
             is_enabled: slo.is_enabled,
             state: slo.state,
             last_value: slo.last_value,
+            is_value_partial: slo.is_value_partial,
             last_evaluated_at: slo.last_evaluated_at,
             created_at: slo.created_at,
         }
@@ -58,6 +61,8 @@ pub struct AlertView {
     pub slo_id: Uuid,
     pub state: String,
     pub value: Option<f64>,
+    /// True when `value` is a lower bound: the cost mean counts priced traces only.
+    pub is_value_partial: bool,
     #[serde(serialize_with = "hyperion_db::time::serialize")]
     pub fired_at: DateTime<Utc>,
     #[serde(serialize_with = "hyperion_db::time::serialize_option")]
@@ -72,6 +77,7 @@ impl From<AlertWithSlo> for AlertView {
             slo_id: alert.slo_id,
             state: alert.state,
             value: alert.value,
+            is_value_partial: alert.is_value_partial,
             fired_at: alert.fired_at,
             resolved_at: alert.resolved_at,
             slo: SloRefView {

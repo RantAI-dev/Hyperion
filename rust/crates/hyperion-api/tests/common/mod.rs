@@ -54,6 +54,24 @@ impl Reply {
     pub fn header(&self, name: header::HeaderName) -> Option<&str> {
         self.headers.get(name).and_then(|value| value.to_str().ok())
     }
+
+    /// Asserts a `400 invalid_request` whose `errors[]` name exactly `fields`, in order.
+    pub fn assert_invalid_fields(&self, fields: &[&str]) {
+        assert_eq!(self.status, StatusCode::BAD_REQUEST, "{}", self.body);
+        assert_eq!(self.code(), "invalid_request");
+        let body = self.json();
+        let actual: Vec<&str> = body
+            .pointer("/error/errors")
+            .and_then(Value::as_array)
+            .map(|errors| {
+                errors
+                    .iter()
+                    .filter_map(|error| error.get("field").and_then(Value::as_str))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(actual, fields, "{}", self.body);
+    }
 }
 
 /// A migrated database and the router on top of it.
@@ -146,7 +164,7 @@ impl TestApp {
             web_dir,
             embed_dir,
             max_body_bytes: 10 * 1024 * 1024,
-            max_payload_bytes: 65_536,
+            max_guard_text_bytes: 65_536,
             allow_insecure_webhooks: false,
             allow_private_networks,
         };
