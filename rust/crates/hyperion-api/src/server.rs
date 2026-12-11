@@ -124,12 +124,27 @@ pub async fn serve_until(
     listener: TcpListener,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), ApiStartError> {
-    let listen = listener.local_addr().map_err(ApiStartError::Bind)?;
     let state = AppState::new(db, config).map_err(ApiStartError::Config)?;
+    serve_router(listener, router(state), shutdown).await
+}
+
+/// Serves an already-built router on an already-bound `listener` until `shutdown` resolves. The
+/// composition root (`hyperion-cli`) uses this when it mounts its own routes (the MCP server)
+/// beside the API's.
+///
+/// # Errors
+/// [`ApiStartError::Bind`] when the address cannot be read, [`ApiStartError::Serve`] when the
+/// server stops with an error.
+pub async fn serve_router(
+    listener: TcpListener,
+    router: Router,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> Result<(), ApiStartError> {
+    let listen = listener.local_addr().map_err(ApiStartError::Bind)?;
     tracing::info!(%listen, "listening");
     axum::serve(
         listener,
-        router(state).into_make_service_with_connect_info::<SocketAddr>(),
+        router.into_make_service_with_connect_info::<SocketAddr>(),
     )
     .with_graceful_shutdown(shutdown)
     .await

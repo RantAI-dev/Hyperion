@@ -39,6 +39,7 @@ Embed token claims: `{ "iss": "<embedKeyId>", "org": "<orgId>", "project": "<pro
 - `POST /v1/auth/logout` → `204`.
 - `GET /v1/me` → `{user, orgs: [{org, role}]}`.
 - User: `{id, email, name, isInstanceAdmin, createdAt}`.
+- `GET /v1/identity` (API key) → `{orgId, projectId, scopes}`; `projectId` is `null` for an org-level key. A program client asks this to learn its project.
 
 ### OpenID Connect sign-in
 
