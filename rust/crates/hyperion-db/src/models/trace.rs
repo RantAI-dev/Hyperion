@@ -54,6 +54,10 @@ pub struct Span {
     pub operation: Option<String>,
     pub model: Option<String>,
     pub provider: Option<String>,
+    /// The prompt a call used, when the producer named it with `hyperion.prompt.key`.
+    pub prompt_key: Option<String>,
+    /// The prompt version a call used, when the producer named it.
+    pub prompt_version: Option<i32>,
     pub status: String,
     pub status_message: Option<String>,
     pub input: Option<String>,

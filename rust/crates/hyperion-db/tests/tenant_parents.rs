@@ -9,7 +9,7 @@
 
 use hyperion_core::{CaseInput, CaseSpec, ScoreSource, SuiteDefaults};
 use hyperion_db::DbError;
-use hyperion_db::repo::{api_keys, cases, runs, scores, secrets, suites, targets, trials};
+use hyperion_db::repo::{api_keys, cases, prompts, runs, scores, secrets, suites, targets, trials};
 use hyperion_db::testing::{TestDb, seed_org};
 use serde_json::json;
 use uuid::Uuid;
@@ -35,6 +35,7 @@ struct OrgB {
     suite_id: Uuid,
     case_id: Uuid,
     trial_id: Uuid,
+    prompt_id: Uuid,
 }
 
 async fn seed_org_b(test: &TestDb) -> OrgB {
@@ -121,6 +122,18 @@ async fn seed_org_b(test: &TestDb) -> OrgB {
     )
     .await
     .unwrap();
+    let prompt = prompts::create(
+        &mut tx,
+        &prompts::NewPrompt {
+            org_id,
+            project_id,
+            key: "b-prompt",
+            name: "B prompt",
+            description: "",
+        },
+    )
+    .await
+    .unwrap();
     tx.commit().await.unwrap();
 
     OrgB {
@@ -128,6 +141,7 @@ async fn seed_org_b(test: &TestDb) -> OrgB {
         suite_id: suite.id,
         case_id: case.id,
         trial_id: trial.id,
+        prompt_id: prompt.id,
     }
 }
 
@@ -321,6 +335,61 @@ async fn a_tenant_cannot_name_another_tenants_parent() {
         .await;
         assert!(matches!(refused, Err(DbError::NotFound)));
     }
+
+    test.drop_db().await;
+}
+
+#[tokio::test]
+async fn a_label_event_cannot_name_another_tenants_prompt() {
+    let test = TestDb::new().await;
+    let db = &test.db;
+    let org_b = seed_org_b(&test).await;
+    let (org_a, project_a) = seed_org(db, "org-a").await;
+
+    let mut tx = db.tenant(org_a).await.unwrap();
+    let refused = sqlx::query(
+        "insert into prompt_label_events
+           (id, org_id, prompt_id, label, version, previous_version, actor_kind, actor_id, actor_name)
+         values ($1, $2, $3, 'production', 1, null, 'user', $1, 'Smuggler')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(org_a)
+    .bind(org_b.prompt_id)
+    .execute(&mut *tx)
+    .await;
+    let error = refused.expect_err("another org's prompt must be refused");
+    assert!(
+        matches!(error, sqlx::Error::Database(ref database) if database.is_foreign_key_violation()),
+        "expected a foreign-key violation, got {error:?}"
+    );
+    // The failed insert aborted this transaction; the positive control gets a fresh one.
+    drop(tx);
+
+    let mut tx = db.tenant(org_a).await.unwrap();
+    let own_prompt = prompts::create(
+        &mut tx,
+        &prompts::NewPrompt {
+            org_id: org_a,
+            project_id: project_a,
+            key: "a-prompt",
+            name: "A prompt",
+            description: "",
+        },
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "insert into prompt_label_events
+           (id, org_id, prompt_id, label, version, previous_version, actor_kind, actor_id, actor_name)
+         values ($1, $2, $3, 'production', 1, null, 'user', $1, 'Owner')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(org_a)
+    .bind(own_prompt.id)
+    .execute(&mut *tx)
+    .await
+    .expect("a label event on the tenant's own prompt is accepted");
+    tx.rollback().await.unwrap();
 
     test.drop_db().await;
 }

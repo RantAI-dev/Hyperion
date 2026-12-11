@@ -5,14 +5,15 @@ use std::collections::{BTreeMap, HashMap};
 
 use chrono::{DateTime, TimeDelta, Utc};
 use hyperion_core::{
-    CaseInput, CasePolicy, CaseSpec, Message, MetricFamily, Role, RuleContext, TargetOutput,
-    evaluate_rule,
+    Assertion, CaseInput, CasePolicy, CaseSpec, Message, MetricFamily, Role, RuleContext,
+    TargetOutput, evaluate_rule,
 };
 use hyperion_db::models::library::Judge;
 use hyperion_db::models::monitor::OnlineEvaluator;
 use hyperion_db::models::ops::ClaimedJob;
 use hyperion_db::models::trace::Trace;
 use hyperion_db::repo::{judges, online_evaluators, scores, traces};
+use hyperion_providers::HttpCodeScorer;
 use uuid::Uuid;
 
 use crate::error::JobError;
@@ -21,7 +22,7 @@ use crate::secrets::Resolver;
 use crate::worker::Worker;
 
 use super::eval_run::{check_lease, secrets_for};
-use super::online_eval::{Scored, matches_filter, sampled, score_with_judge};
+use super::online_eval::{Scored, matches_filter, sampled, score_with_code, score_with_judge};
 
 /// How many of the newest traces one session score reads. Longer conversations are scored on their
 /// most recent part and the reason says so.
@@ -81,38 +82,38 @@ pub async fn handle(worker: &Worker, job: &ClaimedJob, session_id: &str) -> Resu
         if !sampled(&evaluator, session_id) {
             continue;
         }
-        let assertion = match payloads::assertion(&evaluator.assertion) {
-            Ok(assertion) => assertion,
-            Err(error) => {
-                failure = Some(error);
-                break;
-            }
+        let Some(assertion) = loaded.assertions.get(&evaluator.id) else {
+            continue;
         };
         let judge = loaded
             .chosen
             .get(&evaluator.id)
             .and_then(Option::as_ref)
             .or(loaded.default_judge.as_ref());
-        let result = if assertion.kind.family() == MetricFamily::Judge {
-            score_with_judge(
-                worker,
-                judge,
-                &loaded.secrets,
-                &conversation.transcript,
-                &output,
-                &assertion,
-            )
-            .await
-        } else {
-            evaluate_rule(
-                &assertion,
+        let result = match assertion.kind.family() {
+            MetricFamily::Judge => {
+                score_with_judge(
+                    worker,
+                    judge,
+                    &loaded.secrets,
+                    &conversation.transcript,
+                    &output,
+                    assertion,
+                )
+                .await
+            }
+            MetricFamily::Code => {
+                Ok(score_with_code(&loaded.code_scorer, assertion, &case, &output).await)
+            }
+            MetricFamily::Rule => evaluate_rule(
+                assertion,
                 &RuleContext {
                     output: &output,
                     case: &case,
                 },
             )
             .map(|score| (score, None, Some(0)))
-            .ok_or_else(|| JobError::broken("the assertion is not a rule"))
+            .ok_or_else(|| JobError::broken("the assertion is not a rule")),
         };
         match result {
             Ok((mut score, judge_id, cost_micro_usd)) => {
@@ -177,6 +178,8 @@ struct Loaded {
     project_id: Uuid,
     traces: Vec<Trace>,
     evaluators: Vec<OnlineEvaluator>,
+    assertions: HashMap<Uuid, Assertion>,
+    code_scorer: HttpCodeScorer,
     secrets: Resolver,
     default_judge: Option<Judge>,
     chosen: BTreeMap<Uuid, Option<Judge>>,
@@ -210,6 +213,20 @@ async fn read(worker: &Worker, job: &ClaimedJob, session_id: &str) -> Result<Loa
         }
     }
     let secrets = secrets_for(worker, &mut tx, org_id, project_id).await?;
+    let mut assertions = HashMap::new();
+    for evaluator in &evaluators {
+        if evaluator.scope == "session" {
+            let assertion = payloads::assertion(&evaluator.assertion)?;
+            assertions.insert(evaluator.id, assertion);
+        }
+    }
+    let ready: Vec<Assertion> = assertions.values().cloned().collect();
+    let code_scorer = HttpCodeScorer::new(
+        worker.client.clone(),
+        worker.config.egress.clone(),
+        &secrets,
+        &ready,
+    )?;
     let default_judge = judges::default_for_project(&mut tx, org_id, project_id)
         .await
         .map_err(JobError::from)?;
@@ -229,6 +246,8 @@ async fn read(worker: &Worker, job: &ClaimedJob, session_id: &str) -> Result<Loa
         project_id,
         traces,
         evaluators,
+        assertions,
+        code_scorer,
         secrets,
         default_judge,
         chosen,

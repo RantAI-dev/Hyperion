@@ -5,11 +5,12 @@ from __future__ import annotations
 import os
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
 from urllib.parse import quote
 
 from hyperion.http import Http, HyperionError
+from hyperion.prompts import Prompts
 from hyperion.types import (
     EndUser,
     EndUserDetail,
@@ -19,6 +20,7 @@ from hyperion.types import (
     Page,
     Project,
     Run,
+    Score,
     Suite,
     Target,
     TraceDetail,
@@ -282,6 +284,27 @@ class Feedbacks:
         return self._client._http.request("POST", self._client._project("/feedback"), body=payload)
 
 
+class Scores:
+    def __init__(self, client: Hyperion) -> None:
+        self._client = client
+
+    def create(
+        self,
+        entries: list[dict[str, Any]],
+        *,
+        idempotency_key: str | None = None,
+    ) -> list[Score]:
+        """Post scores production code produced for traces (1–100 items, all or nothing)."""
+        key = idempotency_key or _random_key()
+        result = self._client._http.request(
+            "POST",
+            self._client._project("/scores"),
+            body={"scores": entries},
+            idempotency_key=key,
+        )
+        return result["data"] if isinstance(result, dict) else result
+
+
 class Provisioning:
     def __init__(self, client: Hyperion) -> None:
         self._client = client
@@ -336,6 +359,7 @@ class Hyperion:
         max_retries: int | None = None,
         transport: Any | None = None,
         client: Any | None = None,
+        now: Callable[[], float] | None = None,
     ) -> None:
         base = base_url or _env("HYPERION_URL")
         if not base:
@@ -355,6 +379,7 @@ class Hyperion:
             client=client,
         )
         self._project_id = project or _env("HYPERION_PROJECT")
+        self._prompts = Prompts(self._http, self._project, lambda: self._project_id or "", now)
 
     def _project(self, path: str) -> str:
         if not self._project_id:
@@ -412,6 +437,15 @@ class Hyperion:
     @property
     def feedback(self) -> Feedbacks:
         return Feedbacks(self)
+
+    @property
+    def prompts(self) -> Prompts:
+        """Fetch a prompt by label or version, with a cache and a fallback."""
+        return self._prompts
+
+    @property
+    def scores(self) -> Scores:
+        return Scores(self)
 
     @property
     def provisioning(self) -> Provisioning:

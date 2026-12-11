@@ -1,4 +1,5 @@
 import { Http, type HttpOptions, HyperionError, sleep } from "./http";
+import { Prompts } from "./prompts";
 import type {
   ComparisonReport,
   EndUser,
@@ -10,6 +11,7 @@ import type {
   Page,
   Project,
   Run,
+  Score,
   Suite,
   Target,
   TargetVersion,
@@ -26,6 +28,8 @@ export interface HyperionOptions
   baseUrl?: string;
   /** Project id for project routes. Defaults to `HYPERION_PROJECT`. */
   project?: string;
+  /** Current time in milliseconds; inject a fixed clock to test the prompt cache. */
+  now?: () => number;
 }
 
 export interface PublishVersion {
@@ -54,6 +58,8 @@ const env = (name: string): string | undefined =>
 export class Hyperion {
   private readonly http: Http;
   private readonly projectId: string | undefined;
+  /** Fetches a prompt by label or version, with a cache and a fallback. */
+  readonly prompts: Prompts;
 
   constructor(options: HyperionOptions = {}) {
     const baseUrl = options.baseUrl ?? env("HYPERION_URL");
@@ -68,6 +74,12 @@ export class Hyperion {
     if (options.timeoutMs !== undefined) http.timeoutMs = options.timeoutMs;
     this.http = new Http(http);
     this.projectId = options.project ?? env("HYPERION_PROJECT");
+    this.prompts = new Prompts(
+      this.http,
+      (path) => this.project(path),
+      options.now ?? (() => Date.now()),
+      () => this.projectId ?? "",
+    );
   }
 
   private project(path: string): string {
@@ -218,6 +230,30 @@ export class Hyperion {
     /** A user's thumbs up (1) or down (-1) on one traced answer. */
     create: (body: { traceId: string; value: 1 | -1; comment?: string; externalUserId?: string }) =>
       this.http.request<Feedback>("POST", this.project("/feedback"), { body }),
+  };
+
+  readonly scores = {
+    /**
+     * Posts scores production code produced for traces. One to 100 items; the whole batch is
+     * stored or none of it. A trace that has not arrived yet still gets its scores.
+     */
+    create: (
+      entries: {
+        traceId: string;
+        spanId?: string;
+        metric: string;
+        value: number;
+        isPassed?: boolean;
+        reason?: string;
+      }[],
+      idempotencyKey = randomKey(),
+    ) =>
+      this.http
+        .request<{ data: Score[] }>("POST", this.project("/scores"), {
+          body: { scores: entries },
+          idempotencyKey,
+        })
+        .then((r) => r.data),
   };
 
   /**

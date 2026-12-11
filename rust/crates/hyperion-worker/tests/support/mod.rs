@@ -514,6 +514,33 @@ pub fn negated_contains(value: &str) -> Assertion {
     }
 }
 
+pub fn http_scorer(url: &str) -> Assertion {
+    Assertion {
+        kind: AssertionKind::Http {
+            url: url.to_owned(),
+            headers: BTreeMap::new(),
+            timeout_ms: None,
+        },
+        metric: None,
+        threshold: None,
+        negate: false,
+        weight: None,
+    }
+}
+
+pub fn script_scorer(command: &[&str]) -> Assertion {
+    Assertion {
+        kind: AssertionKind::Script {
+            command: command.iter().map(ToString::to_string).collect(),
+            timeout_ms: None,
+        },
+        metric: None,
+        threshold: None,
+        negate: false,
+        weight: None,
+    }
+}
+
 pub fn case(key: &str, input: &str, assert: Vec<Assertion>) -> CaseSpec {
     CaseSpec {
         key: key.to_owned(),

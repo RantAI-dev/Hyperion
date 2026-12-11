@@ -153,6 +153,7 @@ class PromptVersion(TypedDict):
     id: Id
     version: int
     template: Any
+    variables: list[str]
     model: str | None
     params: dict[str, Any]
     note: str

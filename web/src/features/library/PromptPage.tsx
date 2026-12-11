@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useParams } from "@tanstack/react-router";
+import { Link, useParams } from "@tanstack/react-router";
 import { useState } from "react";
 import { useTopbar } from "../../app/Shell";
 import { ErrorCallout, SkeletonRows } from "../../components/Feedback";
@@ -11,6 +11,7 @@ import { diffLines } from "../../lib/diff";
 import { when } from "../../lib/format";
 import { useProjectId } from "../../lib/hooks";
 import type { PromptDetail, PromptVersion } from "../../lib/types";
+import { PromptLabels } from "./PromptLabels";
 
 const text = (v: PromptVersion) =>
   typeof v.template === "string"
@@ -57,7 +58,8 @@ export function PromptPage() {
       api.put(`/v1/projects/${projectId}/prompts/${id}/labels/${name}`, { version }),
     onSuccess: (_, v) => {
       refresh();
-      toast(`${v.name} now points at v${v.version}`);
+      client.invalidateQueries({ queryKey: ["prompt-label-history", projectId, id, v.name] });
+      toast(`${v.name} now serves v${v.version}`);
     },
   });
 
@@ -160,47 +162,69 @@ export function PromptPage() {
             <p className="faint">No versions yet.</p>
           )}
         </Section>
-        <Section title="History">
-          {label.error ? <ErrorCallout error={label.error} /> : null}
-          <ol className="version-list">
-            {p.versions.map((v) => (
-              <li key={v.id}>
-                <div className="version-line">
-                  <strong>v{v.version}</strong>
-                  {labelsOf(v.version).map((l) => (
-                    <span key={l} className="tag" data-zone={l === "production" ? "ok" : undefined}>
-                      {l}
-                    </span>
-                  ))}
-                  <span className="faint">{when(v.createdAt)}</span>
-                </div>
-                {v.note ? <p className="muted">{v.note}</p> : null}
-                <div className="version-actions">
-                  {v.version !== latest?.version ? (
-                    <button
-                      type="button"
+        <div className="prompt-side">
+          <Section title="Labels">
+            {label.error ? <ErrorCallout error={label.error} /> : null}
+            <PromptLabels
+              projectId={projectId}
+              promptId={p.id}
+              labels={labels}
+              isMoving={label.isPending}
+              onMove={(name, version) => label.mutate({ name, version })}
+            />
+          </Section>
+          <Section title="Versions">
+            <ol className="version-list">
+              {p.versions.map((v) => (
+                <li key={v.id}>
+                  <div className="version-line">
+                    <strong>v{v.version}</strong>
+                    {labelsOf(v.version).map((l) => (
+                      <span
+                        key={l}
+                        className="tag"
+                        data-zone={l === "production" ? "ok" : undefined}
+                      >
+                        {l}
+                      </span>
+                    ))}
+                    <span className="faint">{when(v.createdAt)}</span>
+                  </div>
+                  {v.note ? <p className="muted">{v.note}</p> : null}
+                  <div className="version-actions">
+                    {v.version !== latest?.version ? (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-ghost"
+                        aria-pressed={compare === v.version}
+                        onClick={() => setCompare(compare === v.version ? null : v.version)}
+                      >
+                        {compare === v.version ? "Hide changes" : "Compare with latest"}
+                      </button>
+                    ) : null}
+                    {labels.production !== v.version ? (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-ghost"
+                        disabled={label.isPending}
+                        onClick={() => label.mutate({ name: "production", version: v.version })}
+                      >
+                        Make production
+                      </button>
+                    ) : null}
+                    <Link
                       className="btn btn-sm btn-ghost"
-                      aria-pressed={compare === v.version}
-                      onClick={() => setCompare(compare === v.version ? null : v.version)}
+                      to={`${base}/traces`}
+                      search={{ promptKey: p.key, promptVersion: v.version }}
                     >
-                      {compare === v.version ? "Hide changes" : "Compare with latest"}
-                    </button>
-                  ) : null}
-                  {labels.production !== v.version ? (
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-ghost"
-                      disabled={label.isPending}
-                      onClick={() => label.mutate({ name: "production", version: v.version })}
-                    >
-                      Make production
-                    </button>
-                  ) : null}
-                </div>
-              </li>
-            ))}
-          </ol>
-        </Section>
+                      Traces
+                    </Link>
+                  </div>
+                </li>
+              ))}
+            </ol>
+          </Section>
+        </div>
       </div>
     </>
   );

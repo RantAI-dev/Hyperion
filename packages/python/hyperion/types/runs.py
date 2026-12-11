@@ -117,7 +117,7 @@ class Score(TypedDict):
     metric: str
     value: float
     isPassed: bool
-    source: Literal["rule", "judge", "human", "feedback"]
+    source: Literal["rule", "judge", "human", "feedback", "code"]
     reason: str | None
     sessionId: str | None
     judgeId: Id | None

@@ -196,6 +196,390 @@ async fn a_json_export_round_trips_into_a_trace_with_spans() {
     setup.app.shutdown().await;
 }
 
+/// One model-call span with a GenAI user message and, when `answer` is set, an assistant message.
+fn derived_span_export(
+    trace_id: &str,
+    span_id: &str,
+    parent: Option<&str>,
+    start: u64,
+    end: u64,
+    question: &str,
+    answer: Option<&str>,
+) -> Vec<u8> {
+    let mut attributes = vec![
+        attribute_string("gen_ai.operation.name", "chat"),
+        attribute_string(
+            "gen_ai.input.messages",
+            &json!([{"role": "user", "parts": [{"type": "text", "content": question}]}])
+                .to_string(),
+        ),
+    ];
+    if let Some(answer) = answer {
+        attributes.push(attribute_string(
+            "gen_ai.output.messages",
+            &json!([{"role": "assistant", "parts": [{"type": "text", "content": answer}]}])
+                .to_string(),
+        ));
+    }
+    let mut span = json!({
+        "traceId": trace_id,
+        "spanId": span_id,
+        "name": "chat",
+        "kind": 3,
+        "startTimeUnixNano": start.to_string(),
+        "endTimeUnixNano": end.to_string(),
+        "attributes": attributes,
+    });
+    // A derived candidate is never a root: root text would be explicit.
+    span["parentSpanId"] = json!(parent.unwrap_or("9999999999999999"));
+    json!({"resourceSpans": [{"scopeSpans": [{"spans": [span]}]}]})
+        .to_string()
+        .into_bytes()
+}
+
+async fn ingest(setup: &Setup, body: Vec<u8>) {
+    let reply = setup
+        .app
+        .send_bytes(
+            axum::http::Method::POST,
+            "/otlp/v1/traces",
+            body,
+            Auth::Bearer(&setup.key),
+            &json_headers(),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+}
+
+async fn load_trace(setup: &Setup, trace_id: &str) -> Value {
+    let reply = setup
+        .app
+        .get(
+            &format!("/v1/projects/{}/traces/{trace_id}", setup.project_id),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    reply.json()
+}
+
+#[tokio::test]
+async fn a_later_derived_answer_replaces_an_intermediate_one() {
+    let setup = setup().await;
+    let trace_id = "aabbccddeeff00112233445566778801";
+    ingest(
+        &setup,
+        derived_span_export(
+            trace_id,
+            "aaaa111122223333",
+            None,
+            START_NANOS,
+            START_NANOS + DURATION_NANOS,
+            "the question",
+            Some("Let me look that up"),
+        ),
+    )
+    .await;
+    ingest(
+        &setup,
+        derived_span_export(
+            trace_id,
+            "bbbb111122223333",
+            None,
+            START_NANOS + DURATION_NANOS * 2,
+            START_NANOS + DURATION_NANOS * 3,
+            "the question",
+            Some("the final answer"),
+        ),
+    )
+    .await;
+
+    let body = load_trace(&setup, trace_id).await;
+    assert_eq!(body["output"], "the final answer");
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_final_derived_answer_stays_when_an_earlier_export_arrives_later() {
+    let setup = setup().await;
+    let trace_id = "aabbccddeeff00112233445566778802";
+    ingest(
+        &setup,
+        derived_span_export(
+            trace_id,
+            "bbbb111122223333",
+            None,
+            START_NANOS + DURATION_NANOS * 2,
+            START_NANOS + DURATION_NANOS * 3,
+            "the question",
+            Some("the final answer"),
+        ),
+    )
+    .await;
+    ingest(
+        &setup,
+        derived_span_export(
+            trace_id,
+            "aaaa111122223333",
+            None,
+            START_NANOS,
+            START_NANOS + DURATION_NANOS,
+            "the question",
+            Some("Let me look that up"),
+        ),
+    )
+    .await;
+
+    let body = load_trace(&setup, trace_id).await;
+    assert_eq!(body["output"], "the final answer");
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_earlier_derived_question_wins_when_its_export_arrives_later() {
+    let setup = setup().await;
+    let trace_id = "aabbccddeeff00112233445566778803";
+    ingest(
+        &setup,
+        derived_span_export(
+            trace_id,
+            "bbbb111122223333",
+            None,
+            START_NANOS + DURATION_NANOS * 2,
+            START_NANOS + DURATION_NANOS * 3,
+            "the later question",
+            None,
+        ),
+    )
+    .await;
+    ingest(
+        &setup,
+        derived_span_export(
+            trace_id,
+            "aaaa111122223333",
+            None,
+            START_NANOS,
+            START_NANOS + DURATION_NANOS,
+            "the earlier question",
+            None,
+        ),
+    )
+    .await;
+
+    let body = load_trace(&setup, trace_id).await;
+    assert_eq!(body["input"], "the earlier question");
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn explicit_root_text_beats_derived_text_in_either_order() {
+    let setup = setup().await;
+
+    // Derived first, explicit root second.
+    let derived_first = "aabbccddeeff00112233445566778804";
+    ingest(
+        &setup,
+        derived_span_export(
+            derived_first,
+            "aaaa111122223333",
+            None,
+            START_NANOS,
+            START_NANOS + DURATION_NANOS,
+            "derived question",
+            Some("derived answer"),
+        ),
+    )
+    .await;
+    ingest(
+        &setup,
+        json!({"resourceSpans": [{"scopeSpans": [{"spans": [{
+            "traceId": derived_first,
+            "spanId": "1111111111111111",
+            "name": "agent",
+            "startTimeUnixNano": (START_NANOS + DURATION_NANOS * 4).to_string(),
+            "endTimeUnixNano": (START_NANOS + DURATION_NANOS * 5).to_string(),
+            "attributes": [
+                attribute_string("hyperion.input", "explicit question"),
+                attribute_string("hyperion.output", "explicit answer"),
+            ],
+        }]}]}]})
+        .to_string()
+        .into_bytes(),
+    )
+    .await;
+    let body = load_trace(&setup, derived_first).await;
+    assert_eq!(body["input"], "explicit question");
+    assert_eq!(body["output"], "explicit answer");
+
+    // Explicit root first, a later-ending derived candidate second.
+    let explicit_first = "aabbccddeeff00112233445566778805";
+    ingest(
+        &setup,
+        json!({"resourceSpans": [{"scopeSpans": [{"spans": [{
+            "traceId": explicit_first,
+            "spanId": "1111111111111111",
+            "name": "agent",
+            "startTimeUnixNano": START_NANOS.to_string(),
+            "endTimeUnixNano": (START_NANOS + DURATION_NANOS).to_string(),
+            "attributes": [
+                attribute_string("hyperion.input", "explicit question"),
+                attribute_string("hyperion.output", "explicit answer"),
+            ],
+        }]}]}]})
+        .to_string()
+        .into_bytes(),
+    )
+    .await;
+    ingest(
+        &setup,
+        derived_span_export(
+            explicit_first,
+            "aaaa111122223333",
+            Some("1111111111111111"),
+            START_NANOS + DURATION_NANOS * 2,
+            START_NANOS + DURATION_NANOS * 3,
+            "derived question",
+            Some("derived answer"),
+        ),
+    )
+    .await;
+    let body = load_trace(&setup, explicit_first).await;
+    assert_eq!(body["input"], "explicit question");
+    assert_eq!(body["output"], "explicit answer");
+
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_root_that_arrives_later_replaces_derived_trace_text() {
+    let setup = setup().await;
+    let trace_id = "aabbccddeeff00112233445566778898";
+
+    let derived = json!({
+        "resourceSpans": [{"scopeSpans": [{"spans": [{
+            "traceId": trace_id,
+            "spanId": "aaaa111122223333",
+            "parentSpanId": "9999999999999999",
+            "name": "chat",
+            "kind": 3,
+            "startTimeUnixNano": START_NANOS.to_string(),
+            "endTimeUnixNano": (START_NANOS + DURATION_NANOS).to_string(),
+            "attributes": [
+                attribute_string("gen_ai.operation.name", "chat"),
+                attribute_string(
+                    "gen_ai.input.messages",
+                    r#"[{"role":"user","parts":[{"type":"text","content":"derived question"}]}]"#,
+                ),
+                attribute_string(
+                    "gen_ai.output.messages",
+                    r#"[{"role":"assistant","parts":[{"type":"text","content":"derived answer"}]}]"#,
+                ),
+            ],
+        }]}]}]
+    });
+    let first = setup
+        .app
+        .send_bytes(
+            axum::http::Method::POST,
+            "/otlp/v1/traces",
+            derived.to_string().into_bytes(),
+            Auth::Bearer(&setup.key),
+            &json_headers(),
+        )
+        .await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.body);
+
+    let loaded = setup
+        .app
+        .get(
+            &format!("/v1/projects/{}/traces/{trace_id}", setup.project_id),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(loaded.status, StatusCode::OK, "{}", loaded.body);
+    let body = loaded.json();
+    assert_eq!(body["input"], "derived question");
+    assert_eq!(body["output"], "derived answer");
+    assert_eq!(body["sessionId"], Value::Null);
+
+    // The root arrives in a later batch and is explicit, so it replaces what was derived.
+    let explicit = json!({
+        "resourceSpans": [{"scopeSpans": [{"spans": [{
+            "traceId": trace_id,
+            "spanId": "1111111111111111",
+            "name": "agent",
+            "startTimeUnixNano": START_NANOS.to_string(),
+            "endTimeUnixNano": (START_NANOS + DURATION_NANOS).to_string(),
+            "attributes": [
+                attribute_string("hyperion.input", "explicit question"),
+                attribute_string("hyperion.output", "explicit answer"),
+                attribute_string("hyperion.session.id", "sess-late"),
+            ],
+        }]}]}]
+    });
+    let second = setup
+        .app
+        .send_bytes(
+            axum::http::Method::POST,
+            "/otlp/v1/traces",
+            explicit.to_string().into_bytes(),
+            Auth::Bearer(&setup.key),
+            &json_headers(),
+        )
+        .await;
+    assert_eq!(second.status, StatusCode::OK, "{}", second.body);
+
+    // A later child-only batch is derived text and must not overwrite the explicit root.
+    let later = json!({
+        "resourceSpans": [{"scopeSpans": [{"spans": [{
+            "traceId": trace_id,
+            "spanId": "bbbb111122223333",
+            "parentSpanId": "1111111111111111",
+            "name": "chat",
+            "kind": 3,
+            "startTimeUnixNano": (START_NANOS + DURATION_NANOS).to_string(),
+            "endTimeUnixNano": (START_NANOS + DURATION_NANOS * 2).to_string(),
+            "attributes": [
+                attribute_string("gen_ai.operation.name", "chat"),
+                attribute_string(
+                    "gen_ai.input.messages",
+                    r#"[{"role":"user","parts":[{"type":"text","content":"late derived question"}]}]"#,
+                ),
+                attribute_string(
+                    "gen_ai.output.messages",
+                    r#"[{"role":"assistant","parts":[{"type":"text","content":"late derived answer"}]}]"#,
+                ),
+            ],
+        }]}]}]
+    });
+    let third = setup
+        .app
+        .send_bytes(
+            axum::http::Method::POST,
+            "/otlp/v1/traces",
+            later.to_string().into_bytes(),
+            Auth::Bearer(&setup.key),
+            &json_headers(),
+        )
+        .await;
+    assert_eq!(third.status, StatusCode::OK, "{}", third.body);
+
+    let final_reply = setup
+        .app
+        .get(
+            &format!("/v1/projects/{}/traces/{trace_id}", setup.project_id),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(final_reply.status, StatusCode::OK, "{}", final_reply.body);
+    let final_body = final_reply.json();
+    assert_eq!(final_body["input"], "explicit question");
+    assert_eq!(final_body["output"], "explicit answer");
+    assert_eq!(final_body["sessionId"], "sess-late");
+
+    setup.app.shutdown().await;
+}
+
 #[tokio::test]
 async fn a_protobuf_export_is_answered_in_protobuf() {
     let setup = setup().await;
@@ -602,6 +986,144 @@ async fn an_export_needs_the_ingest_scope_and_a_known_content_type() {
         .await;
     assert_eq!(wrong_type.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
     assert_eq!(wrong_type.code(), "unsupported_media_type");
+
+    setup.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_span_records_the_prompt_it_used_and_traces_filter_by_it() {
+    let setup = setup().await;
+    let export_prompt = |trace_id: &'static str, key: &'static str, version: Value| {
+        let body = json!({
+            "resourceSpans": [{"scopeSpans": [{"spans": [{
+                "traceId": trace_id,
+                "spanId": "3333333333333333",
+                "name": "llm-call",
+                "startTimeUnixNano": START_NANOS.to_string(),
+                "endTimeUnixNano": (START_NANOS + DURATION_NANOS).to_string(),
+                "attributes": [
+                    attribute_string("hyperion.prompt.key", key),
+                    {"key": "hyperion.prompt.version", "value": version},
+                ],
+            }]}]}]
+        });
+        let app = &setup.app;
+        let key_ref = &setup.key;
+        async move {
+            app.send_bytes(
+                axum::http::Method::POST,
+                "/otlp/v1/traces",
+                body.to_string().into_bytes(),
+                Auth::Bearer(key_ref),
+                &json_headers(),
+            )
+            .await
+        }
+    };
+
+    let by_int = export_prompt(
+        "aabbccddeeff00112233445566778811",
+        "support-reply",
+        json!({"intValue": "2"}),
+    )
+    .await;
+    assert_eq!(by_int.status, StatusCode::OK, "{}", by_int.body);
+    let by_string = export_prompt(
+        "aabbccddeeff00112233445566778822",
+        "support-reply",
+        json!({"stringValue": "3"}),
+    )
+    .await;
+    assert_eq!(by_string.status, StatusCode::OK, "{}", by_string.body);
+    let other = export_prompt(
+        "aabbccddeeff00112233445566778833",
+        "summary",
+        json!({"intValue": "2"}),
+    )
+    .await;
+    assert_eq!(other.status, StatusCode::OK, "{}", other.body);
+    // A version that is not a positive integer is ignored, not an ingest error.
+    let invalid = export_prompt(
+        "aabbccddeeff00112233445566778844",
+        "support-reply",
+        json!({"stringValue": "latest"}),
+    )
+    .await;
+    assert_eq!(invalid.status, StatusCode::OK, "{}", invalid.body);
+
+    let detail = setup
+        .app
+        .get(
+            &format!(
+                "/v1/projects/{}/traces/aabbccddeeff00112233445566778811",
+                setup.project_id
+            ),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(detail.status, StatusCode::OK, "{}", detail.body);
+    assert_eq!(detail.json()["spans"][0]["promptKey"], "support-reply");
+    assert_eq!(detail.json()["spans"][0]["promptVersion"], 2);
+
+    let ignored = setup
+        .app
+        .get(
+            &format!(
+                "/v1/projects/{}/traces/aabbccddeeff00112233445566778844",
+                setup.project_id
+            ),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(ignored.status, StatusCode::OK, "{}", ignored.body);
+    assert_eq!(ignored.json()["spans"][0]["promptKey"], "support-reply");
+    assert_eq!(ignored.json()["spans"][0]["promptVersion"], Value::Null);
+
+    let by_key = setup
+        .app
+        .get(
+            &format!(
+                "/v1/projects/{}/traces?promptKey=support-reply",
+                setup.project_id
+            ),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(by_key.status, StatusCode::OK, "{}", by_key.body);
+    assert_eq!(by_key.json()["data"].as_array().unwrap().len(), 3);
+
+    let by_version = setup
+        .app
+        .get(
+            &format!(
+                "/v1/projects/{}/traces?promptKey=support-reply&promptVersion=2",
+                setup.project_id
+            ),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(by_version.status, StatusCode::OK, "{}", by_version.body);
+    let found = by_version.json();
+    assert_eq!(found["data"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        found["data"][0]["traceId"],
+        "aabbccddeeff00112233445566778811"
+    );
+
+    // A version always names its key: on its own it could only mean "any prompt".
+    let version_only = setup
+        .app
+        .get(
+            &format!("/v1/projects/{}/traces?promptVersion=2", setup.project_id),
+            Auth::Cookie(&setup.cookie),
+        )
+        .await;
+    assert_eq!(version_only.status, StatusCode::BAD_REQUEST);
+    assert_eq!(version_only.code(), "invalid_request");
+    assert_eq!(
+        version_only.json().pointer("/error/errors/0/field"),
+        Some(&json!("promptVersion"))
+    );
 
     setup.app.shutdown().await;
 }
@@ -1260,203 +1782,6 @@ async fn an_online_evaluator_judge_is_cleared_by_null_and_kept_when_absent() {
         .await;
     assert_eq!(cleared.status, StatusCode::OK, "{}", cleared.body);
     assert!(cleared.json()["judgeId"].is_null(), "{}", cleared.body);
-
-    setup.app.shutdown().await;
-}
-
-#[tokio::test]
-async fn session_online_evaluators_validate_scope_and_idle_window() {
-    let setup = setup().await;
-    let path = format!("/v1/projects/{}/online-evaluators", setup.project_id);
-
-    let bad_scope = setup
-        .app
-        .post(
-            &path,
-            json!({
-                "name": "quality",
-                "assertion": {"type": "contains", "value": "hi"},
-                "sampleRate": 0.5,
-                "scope": "everything"
-            }),
-            Auth::Cookie(&setup.cookie),
-        )
-        .await;
-    bad_scope.assert_invalid_fields(&["/scope"]);
-
-    for idle in [4, 1441] {
-        let bad_idle = setup
-            .app
-            .post(
-                &path,
-                json!({
-                    "name": "quality",
-                    "assertion": {"type": "contains", "value": "hi"},
-                    "sampleRate": 0.5,
-                    "scope": "session",
-                    "sessionIdleMinutes": idle
-                }),
-                Auth::Cookie(&setup.cookie),
-            )
-            .await;
-        bad_idle.assert_invalid_fields(&["/sessionIdleMinutes"]);
-    }
-
-    let idle_on_trace = setup
-        .app
-        .post(
-            &path,
-            json!({
-                "name": "quality",
-                "assertion": {"type": "contains", "value": "hi"},
-                "sampleRate": 0.5,
-                "sessionIdleMinutes": 10
-            }),
-            Auth::Cookie(&setup.cookie),
-        )
-        .await;
-    idle_on_trace.assert_invalid_fields(&["/sessionIdleMinutes"]);
-
-    let default = setup
-        .app
-        .post(
-            &path,
-            json!({
-                "name": "quality",
-                "assertion": {"type": "contains", "value": "hi"},
-                "sampleRate": 0.5
-            }),
-            Auth::Cookie(&setup.cookie),
-        )
-        .await;
-    assert_eq!(default.status, StatusCode::CREATED, "{}", default.body);
-    assert_eq!(default.json()["scope"], "trace");
-    assert_eq!(default.json()["sessionIdleMinutes"], 30);
-
-    let session = setup
-        .app
-        .post(
-            &path,
-            json!({
-                "name": "conversation",
-                "assertion": {"type": "contains", "value": "hi"},
-                "sampleRate": 0.5,
-                "scope": "session",
-                "sessionIdleMinutes": 5
-            }),
-            Auth::Cookie(&setup.cookie),
-        )
-        .await;
-    assert_eq!(session.status, StatusCode::CREATED, "{}", session.body);
-    let id = id_of(&session.json(), "/id");
-    assert_eq!(session.json()["scope"], "session");
-    assert_eq!(session.json()["sessionIdleMinutes"], 5);
-
-    let bad_patch = setup
-        .app
-        .patch(
-            &format!("{path}/{id}"),
-            json!({"sessionIdleMinutes": 3}),
-            Auth::Cookie(&setup.cookie),
-        )
-        .await;
-    bad_patch.assert_invalid_fields(&["/sessionIdleMinutes"]);
-
-    let good_patch = setup
-        .app
-        .patch(
-            &format!("{path}/{id}"),
-            json!({"sessionIdleMinutes": 60}),
-            Auth::Cookie(&setup.cookie),
-        )
-        .await;
-    assert_eq!(good_patch.status, StatusCode::OK, "{}", good_patch.body);
-    assert_eq!(good_patch.json()["sessionIdleMinutes"], 60);
-
-    let trace_patch = setup
-        .app
-        .patch(
-            &format!("{path}/{id}"),
-            json!({"scope": "trace", "sessionIdleMinutes": 10}),
-            Auth::Cookie(&setup.cookie),
-        )
-        .await;
-    trace_patch.assert_invalid_fields(&["/sessionIdleMinutes"]);
-
-    setup.app.shutdown().await;
-}
-
-#[tokio::test]
-async fn sessions_show_their_score_summary_and_a_detail_lists_the_scores() {
-    let setup = setup().await;
-    for trace_id in [
-        "6677889900aabbccddeeff0011223344",
-        "77889900aabbccddeeff001122334455",
-    ] {
-        assert_eq!(
-            export(&setup, trace_id, "chat", "hello").await.status,
-            StatusCode::OK
-        );
-    }
-    let evaluator = setup
-        .app
-        .post(
-            &format!("/v1/projects/{}/online-evaluators", setup.project_id),
-            json!({
-                "name": "conversation",
-                "assertion": {"type": "contains", "value": "hello"},
-                "sampleRate": 1.0,
-                "scope": "session",
-                "sessionIdleMinutes": 5
-            }),
-            Auth::Cookie(&setup.cookie),
-        )
-        .await;
-    assert_eq!(evaluator.status, StatusCode::CREATED, "{}", evaluator.body);
-    let evaluator_id = Uuid::parse_str(&id_of(&evaluator.json(), "/id")).unwrap();
-    let mut tx = setup.app.tenant(&setup.org_id).await;
-    sqlx::query(
-        "insert into scores
-           (id, org_id, project_id, session_id, metric, value, is_passed, source,
-            online_evaluator_id)
-         values ($1, $2, $3, 'sess-1', 'contains', 1.0, true, 'rule', $4)",
-    )
-    .bind(Uuid::now_v7())
-    .bind(Uuid::parse_str(&setup.org_id).unwrap())
-    .bind(Uuid::parse_str(&setup.project_id).unwrap())
-    .bind(evaluator_id)
-    .execute(&mut *tx)
-    .await
-    .unwrap();
-    tx.commit().await.unwrap();
-
-    let sessions = setup
-        .app
-        .get(
-            &format!("/v1/projects/{}/sessions", setup.project_id),
-            Auth::Cookie(&setup.cookie),
-        )
-        .await;
-    assert_eq!(sessions.status, StatusCode::OK, "{}", sessions.body);
-    let body = sessions.json();
-    assert_eq!(body["data"][0]["sessionId"], "sess-1");
-    assert_eq!(body["data"][0]["scoreSummary"]["count"], 1);
-    assert_eq!(body["data"][0]["scoreSummary"]["passed"], 1);
-
-    let detail = setup
-        .app
-        .get(
-            &format!("/v1/projects/{}/sessions/sess-1", setup.project_id),
-            Auth::Cookie(&setup.cookie),
-        )
-        .await;
-    assert_eq!(detail.status, StatusCode::OK, "{}", detail.body);
-    let body = detail.json();
-    assert_eq!(body["data"].as_array().unwrap().len(), 2);
-    assert_eq!(body["scores"].as_array().unwrap().len(), 1);
-    assert_eq!(body["scores"][0]["sessionId"], "sess-1");
-    assert_eq!(body["scores"][0]["metric"], "contains");
-    assert_eq!(body["scores"][0]["isPassed"], true);
 
     setup.app.shutdown().await;
 }

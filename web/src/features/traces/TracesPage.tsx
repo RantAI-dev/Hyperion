@@ -1,4 +1,5 @@
-import { Link, useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate, useSearch } from "@tanstack/react-router";
+import { X } from "lucide-react";
 import { useState } from "react";
 import { useTopbar } from "../../app/Shell";
 import { Empty, ErrorCallout, SkeletonRows } from "../../components/Feedback";
@@ -9,6 +10,7 @@ import { Tabs } from "../../components/Tabs";
 import { ago, cost, count, ms, truncate } from "../../lib/format";
 import { usePaged, useProjectId } from "../../lib/hooks";
 import type { SessionRow, Trace } from "../../lib/types";
+import { promptFilter } from "./prompts";
 
 type View = "traces" | "sessions";
 
@@ -42,6 +44,7 @@ export function TracesPage() {
 
 function TraceList({ projectId }: { projectId: string }) {
   const navigate = useNavigate();
+  const { promptKey, promptVersion } = promptFilter(useSearch({ strict: false }));
   const [q, setQ] = useState("");
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("");
@@ -50,9 +53,11 @@ function TraceList({ projectId }: { projectId: string }) {
     q: query || undefined,
     status: status || undefined,
     hasFeedback: feedback === "negative" ? true : undefined,
+    promptKey,
+    promptVersion,
   });
   const base = `/p/${projectId}`;
-  const isFiltered = Boolean(query || status || feedback);
+  const isFiltered = Boolean(query || status || feedback || promptKey);
   return (
     <>
       <search>
@@ -99,6 +104,22 @@ function TraceList({ projectId }: { projectId: string }) {
             <option value="">Any feedback</option>
             <option value="negative">With user feedback</option>
           </select>
+          {promptKey ? (
+            <span className="filter-pill">
+              <span>
+                Prompt <span className="data">{promptKey}</span>
+                {promptVersion !== undefined ? ` v${promptVersion}` : ""}
+              </span>
+              <button
+                type="button"
+                className="filter-pill-clear"
+                aria-label={`Show traces from every prompt, not only ${promptKey}`}
+                onClick={() => navigate({ to: ".", search: {} })}
+              >
+                <X size={14} aria-hidden="true" />
+              </button>
+            </span>
+          ) : null}
         </form>
       </search>
       {traces.isPending ? (

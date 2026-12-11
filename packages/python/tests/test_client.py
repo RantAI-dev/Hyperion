@@ -209,6 +209,40 @@ def test_feedback_create():
     assert captured["body"] == {"traceId": "t1", "value": 1, "comment": "ok"}
 
 
+def test_scores_create_posts_batch():
+    captured = {}
+
+    def handler(req: httpx.Request):
+        import json
+
+        captured["body"] = json.loads(req.content)
+        captured["key"] = req.headers.get("Idempotency-Key")
+        return httpx.Response(
+            201,
+            json={
+                "data": [
+                    {
+                        "id": "s1",
+                        "metric": "spawn_answer",
+                        "value": 0.8,
+                        "isPassed": True,
+                        "source": "code",
+                    }
+                ],
+                "nextCursor": None,
+            },
+        )
+
+    c = client_with(httpx.MockTransport(handler))
+    scores = c.scores.create([{"traceId": "t1", "metric": "spawn_answer", "value": 0.8}])
+    assert scores[0]["metric"] == "spawn_answer"
+    assert scores[0]["source"] == "code"
+    assert captured["key"]
+    assert captured["body"] == {
+        "scores": [{"traceId": "t1", "metric": "spawn_answer", "value": 0.8}]
+    }
+
+
 def test_traces_get_and_targets_get_quality_runs_get_cancel():
     seq = [
         httpx.Response(200, json={"id": "t"}),

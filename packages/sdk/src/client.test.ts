@@ -32,6 +32,28 @@ describe("Hyperion", () => {
     expect(() => client(fetcher, null).targets.get("x")).toThrow(TypeError);
   });
 
+  test("scores.create posts the batch and returns the stored scores", async () => {
+    const { calls, fetcher } = fakeFetch([
+      Response.json(
+        {
+          data: [{ id: "s1", metric: "spawn_answer", value: 0.8, isPassed: true, source: "code" }],
+          nextCursor: null,
+        },
+        { status: 201 },
+      ),
+    ]);
+    const scores = await client(fetcher).scores.create([
+      { traceId: "t1", metric: "spawn_answer", value: 0.8, reason: "ok" },
+    ]);
+    expect(scores[0]?.metric).toBe("spawn_answer");
+    expect(scores[0]?.source).toBe("code");
+    expect(calls[0]?.method).toBe("POST");
+    expect(calls[0]?.url).toBe("https://h.example/v1/projects/p1/scores");
+    expect(calls[0]?.headers.get("Idempotency-Key")).toMatch(/^[0-9a-f-]{36}$/);
+    const body = JSON.parse(calls[0]?.body ?? "{}");
+    expect(body.scores[0].traceId).toBe("t1");
+  });
+
   test("paginate follows nextCursor until it is null", async () => {
     const { calls, fetcher } = fakeFetch([
       Response.json({ data: [{ id: "a" }], nextCursor: "c1" }),

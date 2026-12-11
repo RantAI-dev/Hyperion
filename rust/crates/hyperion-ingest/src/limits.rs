@@ -22,6 +22,10 @@ pub struct Limits {
     pub max_key_bytes: usize,
     /// Events kept on one span; the rest are dropped.
     pub max_events_per_span: usize,
+    /// Highest OpenInference message index read from one span. A producer can send
+    /// `llm.input_messages.4000000000.message.role`; scanning for it must not cost more than a
+    /// bounded number of indices.
+    pub max_message_index: u64,
 }
 
 impl Default for Limits {
@@ -34,6 +38,7 @@ impl Default for Limits {
             max_attributes_per_span: 256,
             max_key_bytes: 256,
             max_events_per_span: 128,
+            max_message_index: 10_000,
         }
     }
 }

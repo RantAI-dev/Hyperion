@@ -16,9 +16,9 @@ use hyperion_core::{
     RunStatus, SuiteDefaults, SuiteSpec, TargetOutput,
 };
 use hyperion_providers::{
-    ChatModel, ChatModelConfig, EgressPolicy, HttpTargetConfig, Judge, LlmJudge, MapSecrets,
-    OpenAiConfig, PriceTable, ProviderError, ResponseMapping, Target, TargetConfig, TargetRequest,
-    build_client, build_target,
+    ChatModel, ChatModelConfig, CodeScorer, EgressPolicy, HttpCodeScorer, HttpTargetConfig, Judge,
+    LlmJudge, MapSecrets, OpenAiConfig, PriceTable, ProviderError, ResponseMapping, Target,
+    TargetConfig, TargetRequest, build_client, build_target,
 };
 use serde_json::{Value, json};
 use wiremock::matchers::{body_partial_json, method, path};
@@ -806,4 +806,132 @@ fn empty_suite_estimates_to_zero() {
     let priced = estimate(&plan_for(suite(Vec::new())), &prices(), Some(TARGET_MODEL));
     assert_eq!((priced.cases, priced.trials), (0, 0));
     assert_eq!(priced.estimated_cost_micro_usd, MicroUsd(0));
+}
+
+// ---- code scorers -------------------------------------------------------------------------------
+
+fn http_scorer_assertion(uri: &str) -> Assertion {
+    assertion(AssertionKind::Http {
+        url: format!("{uri}/score"),
+        headers: BTreeMap::new(),
+        timeout_ms: None,
+    })
+}
+
+fn http_scorer(assertions: &[Assertion]) -> Arc<dyn CodeScorer> {
+    Arc::new(
+        HttpCodeScorer::new(
+            client(),
+            EgressPolicy::default(),
+            &MapSecrets::default(),
+            assertions,
+        )
+        .unwrap(),
+    )
+}
+
+#[tokio::test]
+async fn an_http_scorer_gives_a_code_score() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/turn"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"output": "a helpful answer"})),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/score"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"score": 0.9, "reason": "clear"})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let assertion = http_scorer_assertion(&server.uri());
+    let plan = plan_for(suite(vec![case(
+        "answer-quality",
+        "help",
+        vec![assertion.clone()],
+    )]));
+    let runner = Runner::new(http_target(&server.uri()), None, prices())
+        .with_code_scorers(vec![http_scorer(&[assertion])]);
+    let report = runner.run(&plan, &NoopObserver).await.unwrap();
+
+    assert_eq!(report.status, RunStatus::Succeeded);
+    let trial = &report.trials[0];
+    assert!(trial.error.is_none());
+    assert_eq!(trial.scores.len(), 1);
+    let score = &trial.scores[0];
+    assert_eq!(score.metric, "http");
+    assert_eq!(score.source, hyperion_core::ScoreSource::Code);
+    assert!((score.value - 0.9).abs() < 1e-9);
+    assert!(score.is_passed, "0.9 clears the 0.5 default threshold");
+    assert_eq!(score.reason.as_deref(), Some("clear"));
+    assert_eq!(score.cost_micro_usd, Some(MicroUsd(0)));
+    assert!(trial.is_passed);
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn a_failing_http_scorer_fails_the_assertion_not_the_trial() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/turn"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"output": "answer"})))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/score"))
+        .respond_with(ResponseTemplate::new(500).set_body_string("secret internal detail"))
+        .mount(&server)
+        .await;
+    let assertion = http_scorer_assertion(&server.uri());
+    let plan = plan_for(suite(vec![case(
+        "answer-quality",
+        "help",
+        vec![assertion.clone()],
+    )]));
+    let runner = Runner::new(http_target(&server.uri()), None, prices())
+        .with_code_scorers(vec![http_scorer(&[assertion])]);
+    let report = runner.run(&plan, &NoopObserver).await.unwrap();
+
+    let trial = &report.trials[0];
+    assert!(
+        trial.error.is_none(),
+        "a scorer failure is a score, not a trial error"
+    );
+    assert!(!trial.is_passed);
+    let score = &trial.scores[0];
+    assert_eq!(score.value, 0.0);
+    assert!(!score.is_passed);
+    let reason = score.reason.as_deref().unwrap();
+    assert!(reason.contains("500"), "{reason}");
+    assert!(!reason.contains("secret internal"), "{reason}");
+    assert!(trial.output.is_some(), "the target output survives");
+}
+
+#[tokio::test]
+async fn a_script_assertion_without_a_scorer_is_a_trial_error() {
+    // The worker (server) passes no script scorer, so a script assertion smuggled past the API
+    // refuses the trial.
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/turn"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"output": "answer"})))
+        .mount(&server)
+        .await;
+    let script = assertion(AssertionKind::Script {
+        command: vec!["python3".to_owned()],
+        timeout_ms: None,
+    });
+    let plan = plan_for(suite(vec![case("answer-quality", "help", vec![script])]));
+    let runner = Runner::new(http_target(&server.uri()), None, prices());
+    let report = runner.run(&plan, &NoopObserver).await.unwrap();
+
+    let trial = &report.trials[0];
+    assert!(trial.scores.is_empty());
+    let error = trial.error.as_deref().unwrap();
+    assert!(error.contains("Script scorers run only"), "{error}");
+    assert_eq!(report.status, RunStatus::Failed);
 }

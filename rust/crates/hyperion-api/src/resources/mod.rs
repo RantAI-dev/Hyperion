@@ -33,6 +33,7 @@ pub mod reports;
 pub mod run_data;
 pub mod runs;
 pub mod schemas;
+pub mod scores;
 pub mod secrets;
 pub mod sso;
 pub mod suite_import;
@@ -81,6 +82,7 @@ pub fn router() -> Router<AppState> {
         .merge(otlp::routes())
         .merge(traces::routes())
         .merge(users::routes())
+        .merge(scores::routes())
         .merge(feedback::routes())
         .merge(online_evaluators::routes())
         .merge(redteam::routes())

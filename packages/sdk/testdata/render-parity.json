@@ -1,0 +1,155 @@
+{
+  "comment": "The renderer in rust/crates/hyperion-providers/src/template.rs is the oracle. The Rust test, the TypeScript and the Python SDK tests all read this file; add a case here, never in only one place. `tsSkip` marks a case JavaScript cannot reproduce because it has no float/integer distinction.",
+  "cases": [
+    {
+      "template": "Hello {{ name }}",
+      "vars": { "name": "Ada" },
+      "expected": "Hello Ada"
+    },
+    {
+      "template": "{{name}}",
+      "vars": { "name": "Ada" },
+      "expected": "Ada"
+    },
+    {
+      "template": "{{  name  }}",
+      "vars": { "name": "Ada" },
+      "expected": "Ada"
+    },
+    {
+      "template": "{{ name }} and {{ name }}",
+      "vars": { "name": "Ada" },
+      "expected": "Ada and Ada"
+    },
+    {
+      "template": "no variables here",
+      "vars": {},
+      "expected": "no variables here"
+    },
+    {
+      "template": "{{ empty }}",
+      "vars": { "empty": "" },
+      "expected": ""
+    },
+    {
+      "template": "{{ count }}",
+      "vars": { "count": 3 },
+      "expected": "3"
+    },
+    {
+      "template": "{{ negative }}",
+      "vars": { "negative": -3 },
+      "expected": "-3"
+    },
+    {
+      "template": "{{ ratio }}",
+      "vars": { "ratio": 3.0 },
+      "expected": "3.0",
+      "tsSkip": "JS parses 3.0 as an integer-valued number, so it renders as 3"
+    },
+    {
+      "template": "{{ ratio }}",
+      "vars": { "ratio": 2.5 },
+      "expected": "2.5"
+    },
+    {
+      "template": "{{ ratio }}",
+      "vars": { "ratio": 0.1 },
+      "expected": "0.1"
+    },
+    {
+      "template": "{{ ratio }}",
+      "vars": { "ratio": -2.5 },
+      "expected": "-2.5"
+    },
+    {
+      "template": "{{ ratio }}",
+      "vars": { "ratio": 1e-7 },
+      "expected": "0.0000001"
+    },
+    {
+      "template": "{{ ratio }}",
+      "vars": { "ratio": 1e21 },
+      "expected": "1000000000000000000000.0",
+      "tsSkip": "JS sees 1e21 as an integer-valued number and shortens it to 1e+21"
+    },
+    {
+      "template": "{{ flag }}/{{ off }}",
+      "vars": { "flag": true, "off": false },
+      "expected": "true/false"
+    },
+    {
+      "template": "a{{ nothing }}b",
+      "vars": { "nothing": null },
+      "expected": "ab"
+    },
+    {
+      "template": "{{ user.name }}",
+      "vars": { "user": { "name": "Ada" } },
+      "expected": "Ada"
+    },
+    {
+      "template": "{{ user }}",
+      "vars": { "user": { "zeta": 1, "alpha": { "b": 2, "a": null } } },
+      "expected": "{'alpha': {'a': '', 'b': 2}, 'zeta': 1}"
+    },
+    {
+      "template": "{{ items }}",
+      "vars": { "items": [1, 2] },
+      "expected": "[1, 2]"
+    },
+    {
+      "template": "{{ items }}",
+      "vars": { "items": ["a", "b"] },
+      "expected": "['a', 'b']"
+    },
+    {
+      "template": "{{ items }}",
+      "vars": { "items": [true, false, null] },
+      "expected": "[True, False, '']"
+    },
+    {
+      "template": "{{ items }}",
+      "vars": { "items": [[1, 2], []] },
+      "expected": "[[1, 2], []]"
+    },
+    {
+      "template": "{{ items }}",
+      "vars": { "items": [1.0, 2.5] },
+      "expected": "[1.0, 2.5]",
+      "tsSkip": "JS parses 1.0 as an integer, so the list renders as [1, 2.5]"
+    },
+    {
+      "template": "{{ items }}",
+      "vars": { "items": ["x'y", "q\"r"] },
+      "expected": "[\"x'y\", 'q\"r']"
+    },
+    {
+      "template": "{{ items }}",
+      "vars": { "items": ["both'\"quotes", "back\\slash", "line\nbreak"] },
+      "expected": "['both\\'\"quotes', 'back\\\\slash', 'line\\nbreak']"
+    },
+    {
+      "template": "{{ user }}",
+      "vars": { "user": {} },
+      "expected": "{}"
+    },
+    {
+      "template": "{{ items }}",
+      "vars": { "items": [] },
+      "expected": "[]"
+    },
+    {
+      "template": "{{ missing }}",
+      "vars": {},
+      "error": "missing",
+      "name": "missing"
+    },
+    {
+      "template": "{{ user.email }}",
+      "vars": { "user": { "name": "Ada" } },
+      "error": "missing",
+      "name": "user.email"
+    }
+  ]
+}

@@ -112,7 +112,7 @@ impl PreparedAssertion {
     }
 }
 
-/// Evaluate one assertion as a rule metric, or `None` when it is a judge kind.
+/// Evaluate one assertion as a rule metric, or `None` when it is a judge or code kind.
 #[must_use]
 pub fn evaluate_rule(assertion: &Assertion, ctx: &RuleContext<'_>) -> Option<Score> {
     evaluate_rule_with(assertion, None, ctx)
@@ -123,7 +123,7 @@ fn evaluate_rule_with(
     compiled_regex: Option<&regex::Regex>,
     ctx: &RuleContext<'_>,
 ) -> Option<Score> {
-    if assertion.kind.family() == MetricFamily::Judge {
+    if assertion.kind.family() != MetricFamily::Rule {
         return None;
     }
     let metric = assertion.metric_name().to_owned();
@@ -161,7 +161,7 @@ fn evaluate_rule_with(
         AssertionKind::Refusal => safety::refusal(ctx),
         AssertionKind::PromptInjection => prompt_injection::prompt_injection(ctx),
         AssertionKind::Language { value } => language::language(ctx, value),
-        // Judge kinds returned above; the compiler still needs an arm.
+        // Judge and code kinds returned above; the compiler still needs an arm.
         _ => return None,
     };
 

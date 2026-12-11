@@ -130,6 +130,12 @@ async fn create_case(
             "Use lower-case letters, digits and single dashes.",
         );
     }
+    common::check_assertions_for_server(
+        &mut check,
+        "/spec/assert",
+        &spec.assert,
+        state.config().allow_private_networks,
+    );
     check.finish()?;
 
     let mut tx = state.db().tenant(access.org_id).await?;
@@ -179,6 +185,14 @@ async fn patch_case(
     if let Some(policy) = request.policy.as_deref() {
         spec.policy = parse_policy(policy)?;
     }
+    let mut check = Validation::new();
+    common::check_assertions_for_server(
+        &mut check,
+        "/spec/assert",
+        &spec.assert,
+        state.config().allow_private_networks,
+    );
+    check.finish()?;
     let updated = cases::update(&mut tx, access.org_id, case.id, &spec).await?;
     tx.commit().await?;
 

@@ -5,7 +5,7 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use crate::error::DbError;
-use crate::models::library::{Prompt, PromptLabel, PromptVersion};
+use crate::models::library::{Prompt, PromptLabel, PromptLabelEvent, PromptVersion};
 use crate::page::{Cursor, Page, PageRequest, build};
 
 /// What a new prompt needs.
@@ -273,4 +273,131 @@ pub async fn labeled_version(
     .fetch_optional(&mut *conn)
     .await?;
     Ok(version)
+}
+
+/// Who moved a label: a person or an API key, with the name to keep in the history.
+pub struct LabelActor<'a> {
+    /// `user` or `api_key`, which is also the stored value.
+    pub kind: &'a str,
+    pub id: Uuid,
+    pub name: &'a str,
+}
+
+/// Points a label at a version and appends the move to its history, in one transaction.
+///
+/// The prompt row is locked first, so two moves of one label cannot both read the same previous
+/// version. Moving a label to the version it already has changes nothing and appends nothing, which
+/// is `Ok(None)`.
+///
+/// # Errors
+/// `DbError::NotFound` when the prompt is not this tenant's.
+pub async fn move_label(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    prompt_id: Uuid,
+    label: &str,
+    version_id: Uuid,
+    version: i32,
+    actor: &LabelActor<'_>,
+) -> Result<Option<PromptLabelEvent>, DbError> {
+    sqlx::query_scalar::<_, Uuid>(
+        "select id from prompts where org_id = $1 and id = $2 for update",
+    )
+    .bind(org_id)
+    .bind(prompt_id)
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or(DbError::NotFound)?;
+    let previous = sqlx::query_as::<_, (i32, Uuid)>(
+        "select v.version, v.id
+         from prompt_labels l join prompt_versions v on v.id = l.prompt_version_id
+         where l.org_id = $1 and l.prompt_id = $2 and l.label = $3",
+    )
+    .bind(org_id)
+    .bind(prompt_id)
+    .bind(label)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if previous
+        .as_ref()
+        .is_some_and(|(_, current_id)| *current_id == version_id)
+    {
+        return Ok(None);
+    }
+    set_label(conn, org_id, prompt_id, label, version_id).await?;
+    let event = sqlx::query_as::<_, PromptLabelEvent>(
+        "insert into prompt_label_events
+           (id, org_id, prompt_id, label, version, previous_version, actor_kind, actor_id, actor_name)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         returning *",
+    )
+    .bind(Uuid::now_v7())
+    .bind(org_id)
+    .bind(prompt_id)
+    .bind(label)
+    .bind(version)
+    .bind(previous.map(|(number, _)| number))
+    .bind(actor.kind)
+    .bind(actor.id)
+    .bind(actor.name)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(Some(event))
+}
+
+/// One page of a label's history, newest move first.
+///
+/// # Errors
+/// A driver error.
+pub async fn label_history(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    prompt_id: Uuid,
+    label: &str,
+    request: &PageRequest,
+) -> Result<Page<PromptLabelEvent>, DbError> {
+    let (after_at, after_id) = request.after();
+    let rows = sqlx::query_as::<_, PromptLabelEvent>(
+        "select * from prompt_label_events
+         where org_id = $1 and prompt_id = $2 and label = $3
+           and ($4::timestamptz is null or (created_at, id) < ($4, $5::uuid))
+         order by created_at desc, id desc
+         limit $6",
+    )
+    .bind(org_id)
+    .bind(prompt_id)
+    .bind(label)
+    .bind(after_at)
+    .bind(after_id)
+    .bind(request.fetch_limit())
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(build(rows, request, |event| Cursor {
+        created_at: event.created_at,
+        id: event.id,
+    }))
+}
+
+/// Whether the label ever had a move, which tells a label this prompt never had from an empty page.
+///
+/// # Errors
+/// A driver error.
+pub async fn has_label_history(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    prompt_id: Uuid,
+    label: &str,
+) -> Result<bool, DbError> {
+    let exists = sqlx::query_scalar::<_, bool>(
+        "select exists (
+           select 1 from prompt_label_events
+           where org_id = $1 and prompt_id = $2 and label = $3
+         )",
+    )
+    .bind(org_id)
+    .bind(prompt_id)
+    .bind(label)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(exists)
 }

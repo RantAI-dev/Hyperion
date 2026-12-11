@@ -119,7 +119,7 @@ export interface Score {
   metric: string;
   value: number;
   isPassed: boolean;
-  source: "rule" | "judge" | "human" | "feedback";
+  source: "rule" | "judge" | "human" | "feedback" | "code";
   reason: string | null;
   /** Set on a session score; such a score has no trace. */
   sessionId: string | null;

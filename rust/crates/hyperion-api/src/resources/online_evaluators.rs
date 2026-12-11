@@ -101,7 +101,12 @@ async fn create_evaluator(
     let session_idle_minutes = request.session_idle_minutes.unwrap_or(30);
     let mut check = Validation::new();
     check.name("/name", &name, 200);
-    check_assertion(&mut check, "/assertion", &request.assertion);
+    check_assertion(
+        &mut check,
+        "/assertion",
+        &request.assertion,
+        state.config().allow_private_networks,
+    );
     check_rate(&mut check, request.sample_rate);
     check_filter(&mut check, &filter);
     check_scope(
@@ -181,7 +186,12 @@ async fn update_evaluator(
     let judge_id = request.judge_id.unwrap_or(existing.judge_id);
     let mut check = Validation::new();
     check.name("/name", &name, 200);
-    check_assertion(&mut check, "/assertion", &assertion);
+    check_assertion(
+        &mut check,
+        "/assertion",
+        &assertion,
+        state.config().allow_private_networks,
+    );
     check_rate(&mut check, sample_rate);
     if let Some(filter) = &request.filter {
         check_filter(&mut check, filter);
@@ -254,7 +264,7 @@ async fn delete_evaluator(
     Ok(StatusCode::NO_CONTENT)
 }
 
-fn check_assertion(check: &mut Validation, field: &str, value: &Value) {
+fn check_assertion(check: &mut Validation, field: &str, value: &Value, allow_private: bool) {
     match serde_json::from_value::<Assertion>(value.clone()) {
         Ok(assertion) => {
             if let Some(threshold) = assertion.threshold
@@ -262,6 +272,12 @@ fn check_assertion(check: &mut Validation, field: &str, value: &Value) {
             {
                 check.push(&format!("{field}/threshold"), "Use between 0 and 1.");
             }
+            common::check_assertions_for_server(
+                check,
+                field,
+                std::slice::from_ref(&assertion),
+                allow_private,
+            );
         }
         Err(_) => check.push(field, "Use a hyperion assertion object."),
     }

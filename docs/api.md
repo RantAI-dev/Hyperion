@@ -130,6 +130,12 @@ prove `email_verified: true`. The callback sets the same session cookie as passw
   isAutoAttached, source, revision, isArchived, caseCount, createdAt, updatedAt}`.
 - Case: `{id, suiteId, key, spec: CaseSpec, policy, position, sourceTraceId, isArchived, createdAt, updatedAt}`.
 - `SuiteSpec`, `CaseSpec`, `Assertion`, `GateSpec` are the `hyperion-core` types (JSON Schema at `GET /v1/schemas/suite`).
+- Assertions can be code scorers: `http` (POST trial to the URL) runs everywhere, `script` (a local command)
+  runs only in `hyperion eval run`. The server refuses a `script` assertion on every write (suite and case
+  create and patch, `PUT …/by-key/{key}/source`, import) with `400 invalid_request` at the assertion's pointer.
+  An `http` assertion's `url` must be http(s) inside the `HYPERION_ALLOW_PRIVATE_NETWORKS` egress rule, and its
+  `headers` values must be `{{ secrets.NAME }}` references and nothing secret otherwise — the same rule as target
+  credentials. The worker re-checks the URL at call time (DNS rebinding).
 
 ## Runs
 
@@ -185,8 +191,12 @@ prove `email_verified: true`. The callback sets the same session cookie as passw
   `ingest`. Responds per the OTLP spec (`ExportTraceServiceResponse`, partial success when spans were rejected).
   When the project's `settings.redaction.kinds` is non-empty, span and trace `input`, `output` and `statusMessage`,
   every span-attribute and span-event string, and feedback comments are redacted before storage; each match becomes
-  `[REDACTED:<kind>]`. Empty or missing `kinds` stores the text unchanged.
-- `GET /v1/projects/{p}/traces` (`sessionId`, `targetKey`, `status`, `q`, `from`, `to`, `hasFeedback`) paged
+  `[REDACTED:<kind>]`. Empty or missing `kinds` stores the text unchanged. A span's `hyperion.prompt.key`
+  (string) and `hyperion.prompt.version` (integer, or a string holding one) are stored on that span; a version that
+  is not a positive integer is ignored, not an ingest error.
+- `GET /v1/projects/{p}/traces` (`sessionId`, `targetKey`, `status`, `q`, `from`, `to`, `hasFeedback`,
+  `promptKey`, `promptVersion`) paged. `promptKey` keeps the traces with at least one span that used that prompt;
+  `promptVersion` narrows that to one version and needs `promptKey` (`400 invalid_request` at `promptVersion`).
 - `GET …/traces/{traceId}` → Trace with `spans: Span[]` (flat, with `parentSpanId`), `scores`, `feedback`
 - `GET …/sessions` paged `{sessionId, traceCount, firstAt, lastAt, externalUserId, scoreSummary: {count, passed}|null}`;
   `GET …/sessions/{sessionId}` → `{data: Trace[], nextCursor: null, scores: Score[]}`, traces in order and the
@@ -194,6 +204,12 @@ prove `email_verified: true`. The callback sets the same session cookie as passw
 - `POST …/traces/{traceId}/cases` `{suiteId, key?, assert?}` → `201 Case` with `sourceTraceId`
 - `POST /v1/projects/{p}/feedback` `{traceId, value: 1|-1, comment?, externalUserId?}` → `201 Feedback`; a `-1`
   also queues an annotation item in the project's default queue.
+- `POST /v1/projects/{p}/scores` `{scores: [{traceId, spanId?, metric, value, isPassed?, reason?}]}` (1–100) →
+  `201 {data: [Score]}` from production code (source `code`; `isPassed` defaults to a `0.5` threshold; `reason`
+  at most 4 KiB). API key with `ingest` or `write`, or a member session. Any invalid item rejects the whole
+  batch with field errors at `/scores/<i>/<field>`. A `traceId` not ingested yet is stored anyway — the score
+  joins its trace when the trace arrives. Accepts `Idempotency-Key`. These scores appear in `GET …/traces/{traceId}`
+  and count toward the `online_metric:<metric>` and `online_pass_rate` SLO indicators beside the online evaluators'.
 - `GET/POST …/online-evaluators`, `PATCH/DELETE …/online-evaluators/{id}`
   `{name, assertion, sampleRate, filter, judgeId?, scope?, sessionIdleMinutes?, isEnabled}`. `scope` is `trace`
   (default; score each sampled trace) or `session` (score the whole conversation once it has been idle). `sessionIdleMinutes`
@@ -212,8 +228,10 @@ prove `email_verified: true`. The callback sets the same session cookie as passw
   model, tokensInput, tokensOutput, costMicroUsd: integer|null, isCostPartial, spanCount, tags, metadata, runId, startedAt,
   endedAt, durationMs}`. `model` is the model of the span that carried the most tokens, so an agent root span with no
   model of its own still names the model its child chat span called.
-- Span: `{spanId, parentSpanId, name, kind, operation, model, provider, status, statusMessage, input, output,
-  tokensInput, tokensOutput, costMicroUsd: integer|null, attributes, events, startedAt, endedAt, durationMs}`.
+- Span: `{spanId, parentSpanId, name, kind, operation, model, provider, promptKey, promptVersion, status, statusMessage,
+  input, output, tokensInput, tokensOutput, costMicroUsd: integer|null, attributes, events, startedAt, endedAt,
+  durationMs}`. `promptKey` and `promptVersion` come from the span's `hyperion.prompt.key` and
+  `hyperion.prompt.version` attributes and are `null` when it sent none.
 
 ## End users
 
@@ -299,8 +317,20 @@ policy here, then call it; a product team changes the checks without a deploy.
   `input`, `expected`, `context`, `metadata` or `sourceTraceId` name. `error.errors[]` names every problem;
   `error.details.errors` is `[{line, message}]` with the 1-based line a person sees in an editor.
 - Prompts: `GET/POST …/prompts`, `GET …/prompts/{key}` (`label` or `version`), `POST …/prompts/{id}/versions`,
-  `PUT …/prompts/{id}/labels/{label}` `{version}`, `GET …/prompts/{id}/diff?from=&to=`. A label or version that does
+  `PUT …/prompts/{id}/labels/{label}` `{version}`, `GET …/prompts/{id}/labels/{label}/history`,
+  `GET …/prompts/{id}/diff?from=&to=`. A label or version that does
   not exist is `404 not_found`, as is a `from` or `to` the prompt has no version for.
+- Moving a label appends one event to its history in the same transaction: `{label, version, previousVersion,
+  actor: {kind: "user"|"api_key", id, name}, createdAt}`. `version` is the version the label now points at
+  (`null` for a deletion; nothing deletes a label today), `previousVersion` is `null` when the label was new, and
+  `name` is the actor's name at the time of the move. Moving a label to the version it already has changes nothing,
+  appends nothing and still answers `200`. The history is newest first and paged (`limit` default 50, max 200,
+  `cursor`); a label the prompt never had is `404 not_found`. **Rollback is moving the label back to an older
+  version** — there is no separate route.
+- `GET …/prompts/{key}` answers with a strong `ETag` that names the version it resolved (the label's, the requested
+  one, or the latest when neither is given) and honours `If-None-Match` with `304 Not Modified` and no body. Moving
+  another label does not change it; moving the one it resolved does. A project API key with `read` may read it, which
+  is what the SDKs do.
 - Judges: `GET/POST …/judges`, `PATCH …/judges/{id}`, `GET/POST …/judges/{id}/calibration-items`,
   `POST …/judges/{id}/calibrate` → `202` (re-scores items, updates `agreement`). A judge's settings are
   `config: {baseUrl?, apiKeySecret?, temperature?}`: `baseUrl` an http(s) endpoint, `apiKeySecret` the name of a
@@ -317,8 +347,12 @@ policy here, then call it; a product team changes the checks without a deploy.
   `POST …/webhooks/{id}/test`.
   SLO body `{name, targetId?, indicator, comparator: "gte"|"lte", objective, windowMinutes, isEnabled}`. Indicators, computed
   over production traces of the window: `error_rate`, `negative_feedback_rate`, `latency_p95_ms`, `cost_per_trace_micro_usd`,
-  `online_pass_rate` (share of online-evaluator scores that passed), `online_metric:<metric>` (mean of one score, where
-  `<metric>` matches `^[a-z0-9][a-z0-9_.:-]{0,63}$`). `PATCH …/slos/{id}` keeps the target when `targetId` is absent and
+  `online_pass_rate` / `online_metric:<metric>`: production (on-trace) scores only — every
+  `online_evaluator_id` score plus every `source = 'code'` score with a `trace_id` (production code posts scores through
+  `POST …/scores`, source `code`). Offline eval-run trial scores are never counted, nor are human, rule or feedback
+  scores and unjudged/run-anchored `code` scores. `online_pass_rate` is the share of those scores that passed;
+  `online_metric:<metric>` is the mean of one production score named `<metric>` where `<metric>` matches
+  `^[a-z0-9][a-z0-9_.:-]{0,63}$`. `PATCH …/slos/{id}` keeps the target when `targetId` is absent and
   clears it with `"targetId": null`. `cost_per_trace_micro_usd` is the mean over the priced traces only; when the window
   holds a trace whose model has no price row, the SLO's `lastValue` and the alert's `value` are a lower bound and
   `isValuePartial` is `true`.
@@ -333,7 +367,7 @@ policy here, then call it; a product team changes the checks without a deploy.
   The worker resolves a webhook's host again at delivery, so a name that rebinds to one of those addresses after this
   check is still refused.
 - Shapes: DatasetItem `{id, input, expected, context, metadata, sourceTraceId, createdAt}`; `GET …/datasets/{id}` returns
-  Dataset with `items` (first 500) and `nextCursor` (`?cursor=` for the next 500). PromptVersion `{id, version, template, model, params, note, createdAt}`;
+  Dataset with `items` (first 500) and `nextCursor` (`?cursor=` for the next 500). PromptVersion `{id, version, template, variables, model, params, note, createdAt}`;
   `GET …/prompts/{key}` returns Prompt with `versions` newest first and `labels: {name: version}`. AnnotationItem
   `{id, queueId, traceId, trialId, input, output, expected, reason, createdAt}`; `…/next` returns `204` when the queue is empty.
   Judge body `{key, name, provider: "openai"|"anthropic", model, config: {apiKeySecret?, baseUrl?, temperature?}, isDefault}`.
