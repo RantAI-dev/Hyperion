@@ -1,6 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import type { TraceExportDestination } from "../../lib/types";
-import { EMPTY_STORAGE, location, resolveStorage, storageComplete, storageOf } from "./storage";
+import {
+  EMPTY_STORAGE,
+  location,
+  resolveStorage,
+  storageComplete,
+  storageOf,
+  switchProvider,
+} from "./storage";
 
 const stored = (over: Partial<TraceExportDestination>): TraceExportDestination => ({
   id: "d",
@@ -105,4 +112,14 @@ test("location reads like an S3 URI", () => {
   expect(location({ bucket: "traces", prefix: "/hyperion/prod/" })).toBe(
     "s3://traces/hyperion/prod/",
   );
+});
+
+test("switchProvider carries a complete address over to another service", () => {
+  const aws = { ...EMPTY_STORAGE, provider: "aws" as const, region: "ap-southeast-3" };
+  expect(switchProvider(aws, "other")).toMatchObject({
+    provider: "other",
+    endpoint: "https://s3.ap-southeast-3.amazonaws.com",
+    region: "ap-southeast-3",
+  });
+  expect(switchProvider({ ...EMPTY_STORAGE, provider: "r2" }, "other").endpoint).toBe("");
 });

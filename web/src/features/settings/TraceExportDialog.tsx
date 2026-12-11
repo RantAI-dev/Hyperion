@@ -15,6 +15,7 @@ import {
   type StorageProvider,
   storageComplete,
   storageOf,
+  switchProvider,
 } from "./storage";
 
 const SCHEDULES: [TraceExportSchedule, string, string][] = [
@@ -135,7 +136,9 @@ export function TraceExportDialog({
               {...p}
               className="select"
               value={storage.provider}
-              onChange={(e) => patchStorage({ provider: e.target.value as StorageProvider })}
+              onChange={(e) =>
+                setStorage((s) => switchProvider(s, e.target.value as StorageProvider))
+              }
             >
               {PROVIDERS.map(([id, label]) => (
                 <option key={id} value={id}>

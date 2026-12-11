@@ -83,6 +83,19 @@ export function storageOf(destination: TraceExportDestination): StorageDraft {
   };
 }
 
+/**
+ * A draft moved to another provider. Moving to "another service" starts from the address the
+ * current choice resolves to, so switching an existing bucket to path-style keeps its endpoint.
+ */
+export function switchProvider(draft: StorageDraft, provider: StorageProvider): StorageDraft {
+  if (provider === draft.provider) return draft;
+  if (provider === "other" && storageComplete(draft)) {
+    const resolved = resolveStorage(draft);
+    return { ...draft, provider, endpoint: resolved.endpoint, region: resolved.region };
+  }
+  return { ...draft, provider };
+}
+
 /** Whether every field the chosen provider needs has a value. */
 export function storageComplete(draft: StorageDraft): boolean {
   switch (draft.provider) {

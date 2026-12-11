@@ -67,7 +67,6 @@ export function TraceExports({ projectId, canManage }: { projectId: string; canM
               <tr>
                 <th>Bucket</th>
                 <th>Schedule</th>
-                <th>Exported up to</th>
                 <th>Last export</th>
                 {canManage ? (
                   <th>
@@ -86,10 +85,16 @@ export function TraceExports({ projectId, canManage }: { projectId: string; canM
                     </div>
                   </td>
                   <td>
-                    {d.isEnabled ? SCHEDULE_LABEL[d.schedule] : <Mark tone="idle">Paused</Mark>}
-                  </td>
-                  <td className="muted">
-                    <time dateTime={d.watermark}>{when(d.watermark)}</time>
+                    <div className="export-name">
+                      {d.isEnabled ? (
+                        <span>{SCHEDULE_LABEL[d.schedule]}</span>
+                      ) : (
+                        <Mark tone="idle">Paused</Mark>
+                      )}
+                      <span className="faint">
+                        Exported up to <time dateTime={d.watermark}>{when(d.watermark)}</time>
+                      </span>
+                    </div>
                   </td>
                   <td>
                     <LastExport destination={d} />
