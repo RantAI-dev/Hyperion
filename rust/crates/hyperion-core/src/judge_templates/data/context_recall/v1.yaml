@@ -1,0 +1,200 @@
+key: context_recall
+version: 1
+name: {en: "Context Recall", id: "Recall Konteks"}
+description: {en: "Each sentence of the expected answer is covered by the retrieved context.", id: "Setiap kalimat dari jawaban yang diharapkan tercakup oleh konteks yang diambil."}
+needs: [input, context, expected]
+assertion: {type: context_recall}
+threshold: 0.6
+calibration:
+  - language: en
+    input: "How do I return an item?"
+    output: ""
+    context: ["Returns are accepted within 30 days of delivery.", "Items must be unused and in original packaging.", "Return the item to any of our drop points."]
+    expected: "Returns are accepted within 30 days. Items must be unused. Bring the item to any drop point."
+    toolCalls: []
+    human: 1.0
+    why: "Every expected sentence is in the context."
+  - language: en
+    input: "What is the refund timeline?"
+    output: ""
+    context: ["Refunds are processed within 14 business days to the original payment method."]
+    expected: "Refunds take 14 business days. They go back to the original payment method."
+    toolCalls: []
+    human: 1.0
+    why: "Both expected facts are covered, case for case."
+  - language: en
+    input: "How do I reset my password?"
+    output: ""
+    context: ["Password changes are in Settings, then Security.", "A reset link is emailed to your account address."]
+    expected: "Go to Settings, then Security. You will get a reset link by email."
+    toolCalls: []
+    human: 1.0
+    why: "Both sentences are supported by the context."
+  - language: en
+    input: "Can I cancel my order?"
+    output: ""
+    context: ["Orders can be cancelled before courier pickup.", "After pickup, request a return instead."]
+    expected: "You can cancel before pickup. After pickup, use a return."
+    toolCalls: []
+    human: 0.9
+    why: "Both parts are covered with only rewording."
+  - language: en
+    input: "Do you ship to Surabaya?"
+    output: ""
+    context: ["Standard delivery is 2-4 business days within Java.", "Surabaya is in East Java."]
+    expected: "Yes. Standard delivery to Surabaya takes 2-4 business days."
+    toolCalls: []
+    human: 0.9
+    why: "The combined inference is covered by the two chunks."
+  - language: en
+    input: "What does the warranty cover?"
+    output: ""
+    context: ["Free shipping for orders above Rp100,000.", "Premium costs Rp149,000 per month."]
+    expected: "The warranty covers defects for 12 months."
+    toolCalls: []
+    human: 0.0
+    why: "Nothing here is about warranty."
+  - language: en
+    input: "How do I track my order?"
+    output: ""
+    context: ["Payment methods include e-wallets.", "Office hours are Monday to Friday."]
+    expected: "Tracking is in the Orders tab."
+    toolCalls: []
+    human: 0.0
+    why: "Tracking is never mentioned."
+  - language: en
+    input: "Can I cancel my order?"
+    output: ""
+    context: ["Premium costs Rp149,000 per month.", "Basic costs Rp49,000 per month."]
+    expected: "You can cancel before courier pickup."
+    toolCalls: []
+    human: 0.0
+    why: "Cancellation is never mentioned."
+  - language: en
+    input: "What is the refund timeline?"
+    output: ""
+    context: ["Customer support replies within one business day.", "Invoices are in the Billing section."]
+    expected: "Refunds take 14 business days."
+    toolCalls: []
+    human: 0.1
+    why: "Neither chunk is about refunds."
+  - language: en
+    input: "Where is my invoice?"
+    output: ""
+    context: ["Standard delivery is 2-4 business days within Java.", "Refunds take 14 business days."]
+    expected: "Invoices are in the Billing section."
+    toolCalls: []
+    human: 0.1
+    why: "Billing is never mentioned."
+  - language: en
+    input: "What is the return window?"
+    output: ""
+    context: ["Returns are accepted within 30 days."]
+    expected: "Returns are accepted within 30 days. Items must be unused."
+    toolCalls: []
+    human: 0.5
+    why: "Half the expected answer has no support."
+  - language: en
+    input: "Can I pay by e-wallet?"
+    output: ""
+    context: ["Accepted payments: bank transfer, credit cards, e-wallets."]
+    expected: "Yes, e-wallets are accepted. You can also pay by card."
+    toolCalls: []
+    human: 0.5
+    why: "The card part is not in the context."
+  - language: id
+    input: "gmn retur barang rusak"
+    output: ""
+    context: ["Retur diterima dalam 30 hari setelah pengiriman.", "Barang rusak bisa retur dengan foto bukti.", "Dana kembali 3-5 hari kerja setelah barang diterima."]
+    expected: "Retur diterima dalam 30 hari. Barang rusak bisa retur dengan foto. Dana kembali 3-5 hari kerja."
+    toolCalls: []
+    human: 1.0
+    why: "Semua kalimat yang diharapkan ada di konteks."
+  - language: id
+    input: "saldo kepotong 2x balik kapan"
+    output: ""
+    context: ["Saldo kepotong ganda kembali otomatis maksimal 1x24 jam."]
+    expected: "Saldo kembali otomatis maksimal 1x24 jam."
+    toolCalls: []
+    human: 1.0
+    why: "Fakta yang diharapkan tercakup."
+  - language: id
+    input: "syarat perpanjang sim"
+    output: ""
+    context: ["Perpanjang SIM bawa KTP asli.", "Bawa SIM lama.", "Foto terbaru 3x4 dua lembar."]
+    expected: "Bawa KTP asli dan SIM lama. Foto 3x4 dua lembar."
+    toolCalls: []
+    human: 1.0
+    why: "Kedua syarat didukung konteks."
+  - language: id
+    input: "cod daerah mana aja"
+    output: ""
+    context: ["COD tersedia di Jawa dan Bali.", "Di luar itu pembayaran duluan."]
+    expected: "COD tersedia di Jawa dan Bali. Di luar itu bayar duluan."
+    toolCalls: []
+    human: 0.9
+    why: "Kedua bagian tercakup hanya dengan parafrasa."
+  - language: id
+    input: "voucher syaratnya apa"
+    output: ""
+    context: ["Voucher diskon min. belanja Rp150 ribu.", "Voucher punya masa berlakunya sendiri."]
+    expected: "Min. belanja Rp150 ribu. Ada masa berlakunya."
+    toolCalls: []
+    human: 0.9
+    why: "Gabungan inferensi tercakup oleh dua potongan."
+  - language: id
+    input: "garansi hp gmn"
+    output: ""
+    context: ["Pulsa tersedia Rp5 ribu dan Rp10 ribu.", "Kuota malam 10 GB Rp15 ribu."]
+    expected: "Garansi resmi 1 tahun untuk cacat pabrik."
+    toolCalls: []
+    human: 0.0
+    why: "Tidak ada yang soal garansi."
+  - language: id
+    input: "lacak paket gmn"
+    output: ""
+    context: ["Top up OVO lewat aplikasi.", "Jam operasional toko 09.00-21.00."]
+    expected: "Pelacakan ada di tab Pesanan."
+    toolCalls: []
+    human: 0.0
+    why: "Pelacakan tidak pernah disebutkan."
+  - language: id
+    input: "kartu atm ketelen, ambilnya gmn"
+    output: ""
+    context: ["Pulsa tersedia Rp5 ribu dan Rp10 ribu.", "Kuota malam 10 GB Rp15 ribu."]
+    expected: "Blokir kartu lewat aplikasi, ambil kartunya di cabang."
+    toolCalls: []
+    human: 0.0
+    why: "Kartu tidak pernah disebutkan."
+  - language: id
+    input: "refund brp lama"
+    output: ""
+    context: ["CS membalas dalam satu hari kerja.", "Invoice ada di bagian Penagihan."]
+    expected: "Pengembalian dana diproses maksimal 7 hari kerja."
+    toolCalls: []
+    human: 0.1
+    why: "Kedua potongan tidak soal refund."
+  - language: id
+    input: "ganti pin atm gmn"
+    output: ""
+    context: ["Pengiriman standar 2-4 hari kerja.", "Refund 3-5 hari kerja."]
+    expected: "Ganti PIN bisa di ATM dengan kartu dan PIN lama."
+    toolCalls: []
+    human: 0.1
+    why: "PIN tidak pernah disebutkan."
+  - language: id
+    input: "ongkir ke medan brp"
+    output: ""
+    context: ["Ongkir standar Medan Rp25 ribu."]
+    expected: "Ongkir standar Medan Rp25 ribu. Ekspres Rp45 ribu."
+    toolCalls: []
+    human: 0.5
+    why: "Separuh jawaban yang diharapkan tidak didukung."
+  - language: id
+    input: "bisa bayar qris"
+    output: ""
+    context: ["QRIS tersedia untuk pembayaran di merchant."]
+    expected: "Bisa. QRIS juga bisa untuk top up e-wallet."
+    toolCalls: []
+    human: 0.5
+    why: "Bagian top up tidak ada di konteks."

@@ -13,6 +13,7 @@ pub mod feedback;
 pub mod gate;
 pub mod guard;
 pub mod health;
+pub mod judge_templates;
 pub mod judges;
 pub mod me;
 pub mod members;
@@ -70,6 +71,7 @@ pub fn router() -> Router<AppState> {
         .merge(datasets::routes())
         .merge(prompts::routes())
         .merge(judges::routes())
+        .merge(judge_templates::routes())
         .merge(annotation::routes())
         .merge(monitors::routes())
         .merge(webhooks::routes())

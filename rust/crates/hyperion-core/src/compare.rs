@@ -42,6 +42,25 @@ pub struct CaseComparison {
     pub metric_deltas: Vec<(String, f64)>,
 }
 
+/// One template a metric comes from, with its resolved version.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TemplateVersion {
+    pub template: String,
+    pub version: u32,
+}
+
+/// One metric whose judge template set changed between the two runs. The metric name and the
+/// deltas alone would compare the runs silently, so a version change is listed here, sorted by
+/// metric name. Each side lists every `(template, version)` the metric maps to in that run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TemplateChange {
+    pub metric: String,
+    pub base: Vec<TemplateVersion>,
+    pub head: Vec<TemplateVersion>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ComparisonReport {
@@ -57,6 +76,9 @@ pub struct ComparisonReport {
     pub latency_p95_delta_ms: i64,
     /// Mean change per metric across the whole run, sorted by name.
     pub metric_deltas: Vec<(String, f64)>,
+    /// Metrics whose template (or version) differs between the two runs, sorted by metric.
+    #[serde(default)]
+    pub template_changes: Vec<TemplateChange>,
 }
 
 /// Compare two runs case by case, matching them on `caseKey`.
@@ -120,8 +142,48 @@ pub fn compare(
         },
         latency_p95_delta_ms: delta_u64(head_summary.latency_p95_ms, base_summary.latency_p95_ms),
         metric_deltas: delta_means(&head_summary.metric_means, &base_summary.metric_means),
+        template_changes: template_changes(base_summary, head_summary),
         cases,
     }
+}
+
+/// Metrics present in both summaries whose template set differs from the base, sorted by metric
+/// name. A metric that only exists on one side has no counterpart to compare against, so it is
+/// left to the metric deltas and case changes like any other metric change.
+fn template_changes(base_summary: &RunSummary, head_summary: &RunSummary) -> Vec<TemplateChange> {
+    fn by_metric(summary: &RunSummary) -> BTreeMap<String, Vec<TemplateVersion>> {
+        let mut map: BTreeMap<String, Vec<TemplateVersion>> = BTreeMap::new();
+        for entry in &summary.template_versions {
+            map.entry(entry.metric.clone())
+                .or_default()
+                .push(TemplateVersion {
+                    template: entry.template.clone(),
+                    version: entry.version,
+                });
+        }
+        for versions in map.values_mut() {
+            versions.sort();
+        }
+        map
+    }
+    let base = by_metric(base_summary);
+    let head = by_metric(head_summary);
+    let mut changes = Vec::new();
+    for (metric, head_versions) in head {
+        let Some(base_versions) = base.get(&metric) else {
+            continue;
+        };
+        if base_versions == &head_versions {
+            continue;
+        }
+        changes.push(TemplateChange {
+            metric,
+            base: base_versions.clone(),
+            head: head_versions,
+        });
+    }
+    changes.sort_by(|left, right| left.metric.cmp(&right.metric));
+    changes
 }
 
 fn index(cases: &[CaseOutcome]) -> BTreeMap<&str, &CaseOutcome> {
@@ -260,7 +322,88 @@ mod tests {
                 ("contains".to_owned(), pass_rate),
                 ("latency_ms".to_owned(), 1.0),
             ],
+            template_versions: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_template_version_change_is_flagged() {
+        let mut base = summary(1.0, 100, 100);
+        base.template_versions = vec![crate::run::MetricTemplate {
+            metric: "helpfulness".to_owned(),
+            template: "helpfulness".to_owned(),
+            version: 1,
+        }];
+        let mut head = summary(1.0, 100, 100);
+        head.template_versions = vec![crate::run::MetricTemplate {
+            metric: "helpfulness".to_owned(),
+            template: "helpfulness".to_owned(),
+            version: 2,
+        }];
+        let case = vec![outcome("a", 1.0, true)];
+        let report = compare(&base, &case, &head, &case);
+        assert_eq!(report.template_changes.len(), 1);
+        assert_eq!(report.template_changes[0].metric, "helpfulness");
+        assert_eq!(
+            report.template_changes[0].base,
+            vec![TemplateVersion {
+                template: "helpfulness".to_owned(),
+                version: 1
+            }]
+        );
+        assert_eq!(
+            report.template_changes[0].head,
+            vec![TemplateVersion {
+                template: "helpfulness".to_owned(),
+                version: 2
+            }]
+        );
+    }
+
+    #[test]
+    fn a_metric_mapped_to_two_templates_in_one_run_is_flagged() {
+        let mut base = summary(1.0, 100, 100);
+        base.template_versions = vec![crate::run::MetricTemplate {
+            metric: "anticipation".to_owned(),
+            template: "helpfulness".to_owned(),
+            version: 1,
+        }];
+        let mut head = summary(1.0, 100, 100);
+        head.template_versions = vec![
+            crate::run::MetricTemplate {
+                metric: "anticipation".to_owned(),
+                template: "helpfulness".to_owned(),
+                version: 1,
+            },
+            crate::run::MetricTemplate {
+                metric: "anticipation".to_owned(),
+                template: "register_id".to_owned(),
+                version: 1,
+            },
+        ];
+        let case = vec![outcome("a", 1.0, true)];
+        let report = compare(&base, &case, &head, &case);
+        assert_eq!(report.template_changes.len(), 1);
+        assert_eq!(report.template_changes[0].head.len(), 2);
+    }
+
+    #[test]
+    fn the_same_template_version_is_not_flagged() {
+        let mut base = summary(1.0, 100, 100);
+        base.template_versions = vec![crate::run::MetricTemplate {
+            metric: "helpfulness".to_owned(),
+            template: "helpfulness".to_owned(),
+            version: 1,
+        }];
+        let mut head = summary(1.0, 100, 100);
+        head.template_versions = vec![crate::run::MetricTemplate {
+            metric: "helpfulness".to_owned(),
+            template: "helpfulness".to_owned(),
+            version: 1,
+        }];
+        let case = vec![outcome("a", 1.0, true)];
+        let report = compare(&base, &case, &head, &case);
+        assert!(report.template_changes.is_empty());
     }
 
     #[test]

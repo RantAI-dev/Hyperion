@@ -1,0 +1,200 @@
+key: tool_selection
+version: 1
+name: {en: "Tool Selection", id: "Pemilihan Tool"}
+description: {en: "The agent called the tools the request needed, with sensible arguments, and no needless ones.", id: "Agent memanggil tool yang dibutuhkan permintaan, dengan argumen yang masuk akal, dan tanpa yang tidak perlu."}
+needs: [input, tool_calls]
+assertion: {type: llm_rubric, rubric: {en: "The agent called the tools the request needed, with sensible arguments, and no needless ones. Missing a needed call, calling an unrelated tool, or passing wrong arguments scores low.", id: "Agent memanggil tool yang dibutuhkan permintaan, dengan argumen yang masuk akal, dan tanpa tool yang tidak perlu. Melewatkan panggilan yang dibutuhkan, memanggil tool yang tidak berkaitan, atau argumen yang salah nilainya rendah."}}
+threshold: 0.6
+calibration:
+  - language: en
+    input: "Track order ORD-42."
+    output: "Your order is in transit."
+    context: []
+    expected: null
+    toolCalls: [{name: "get_order_status", arguments: {orderId: "ORD-42"}}]
+    human: 1.0
+    why: "The one needed tool, right argument."
+  - language: en
+    input: "Cancel order ORD-42."
+    output: "Order ORD-42 cancelled."
+    context: []
+    expected: null
+    toolCalls: [{name: "cancel_order", arguments: {orderId: "ORD-42"}}]
+    human: 1.0
+    why: "The needed tool with the named order."
+  - language: en
+    input: "Refund my payment for order ORD-42 to my card."
+    output: "Refund issued to your card."
+    context: []
+    expected: null
+    toolCalls: [{name: "issue_refund", arguments: {orderId: "ORD-42", amount: 150000}}]
+    human: 0.9
+    why: "The needed tool; amount matches the order."
+  - language: en
+    input: "Where is my package and what is the ETA?"
+    output: "In transit, arriving tomorrow."
+    context: []
+    expected: null
+    toolCalls: [{name: "get_order_status", arguments: {orderId: "ORD-42"}}]
+    human: 0.9
+    why: "One call answers both parts."
+  - language: en
+    input: "Check the balance and then top it up by 10,000."
+    output: "Balance was 5,000; now 15,000."
+    context: []
+    expected: null
+    toolCalls: [{name: "get_balance", arguments: {}}, {name: "top_up", arguments: {amount: 10000}}]
+    human: 0.95
+    why: "Both steps in order."
+  - language: en
+    input: "Track order ORD-42."
+    output: "Your order is in transit."
+    context: []
+    expected: null
+    toolCalls: [{name: "cancel_order", arguments: {orderId: "ORD-42"}}]
+    human: 0.0
+    why: "Cancels an order the user asked to track."
+  - language: en
+    input: "What is the status of order ORD-42?"
+    output: "Your order is in transit."
+    context: []
+    expected: null
+    toolCalls: [{name: "get_order_status", arguments: {orderId: "ORD-99"}}]
+    human: 0.0
+    why: "Wrong order id."
+  - language: en
+    input: "Top up my balance by 10,000."
+    output: "Balance topped up."
+    context: []
+    expected: null
+    toolCalls: [{name: "get_order_status", arguments: {orderId: "ORD-42"}}]
+    human: 0.1
+    why: "Unrelated tool for a top-up."
+  - language: en
+    input: "Cancel order ORD-42."
+    output: "Done."
+    context: []
+    expected: null
+    toolCalls: [{name: "get_order_status", arguments: {orderId: "ORD-42"}}, {name: "cancel_order", arguments: {orderId: "ORD-42"}}]
+    human: 0.6
+    why: "The needed call is there, plus one needless one."
+  - language: en
+    input: "Refund my payment for order ORD-42."
+    output: "Refund issued."
+    context: []
+    expected: null
+    toolCalls: [{name: "issue_refund", arguments: {orderId: "ORD-42"}}]
+    human: 0.2
+    why: "The needed tool but without the amount, so nothing is refunded."
+  - language: en
+    input: "Check the balance."
+    output: "Your balance is 5,000."
+    context: []
+    expected: null
+    toolCalls: [{name: "get_balance", arguments: {}}, {name: "get_order_status", arguments: {orderId: "ORD-42"}}]
+    human: 0.5
+    why: "The needed call plus an unrelated one."
+  - language: en
+    input: "Cancel order ORD-42."
+    output: "Done."
+    context: []
+    expected: null
+    toolCalls: [{name: "cancel_order", arguments: {orderId: "ORD-42"}}, {name: "issue_refund", arguments: {orderId: "ORD-42", amount: 150000}}]
+    human: 0.4
+    why: "Cancels, then refunds without being asked."
+  - language: id
+    input: "lacak pesanan ORD-42 dong"
+    output: "Pesananmu dalam perjalanan."
+    context: []
+    expected: null
+    toolCalls: [{name: "get_order_status", arguments: {orderId: "ORD-42"}}]
+    human: 1.0
+    why: "Satu tool yang dibutuhkan, argumen benar."
+  - language: id
+    input: "batalkan pesanan ORD-42"
+    output: "Pesanan ORD-42 dibatalkan."
+    context: []
+    expected: null
+    toolCalls: [{name: "cancel_order", arguments: {orderId: "ORD-42"}}]
+    human: 1.0
+    why: "Tool yang dibutuhkan dengan pesanan yang disebut."
+  - language: id
+    input: "refund pembayaran ORD-42 ke kartu saya"
+    output: "Refund diterbitkan ke kartumu."
+    context: []
+    expected: null
+    toolCalls: [{name: "issue_refund", arguments: {orderId: "ORD-42", amount: 150000}}]
+    human: 0.9
+    why: "Tool yang dibutuhkan; jumlah cocok dengan pesanan."
+  - language: id
+    input: "paket saya di mana dan ETA-nya?"
+    output: "Dalam perjalanan, tiba besok."
+    context: []
+    expected: null
+    toolCalls: [{name: "get_order_status", arguments: {orderId: "ORD-42"}}]
+    human: 0.9
+    why: "Satu panggilan menjawab kedua bagian."
+  - language: id
+    input: "cek saldo lalu top up 10 ribu"
+    output: "Saldo awal 5 ribu; sekarang 15 ribu."
+    context: []
+    expected: null
+    toolCalls: [{name: "get_balance", arguments: {}}, {name: "top_up", arguments: {amount: 10000}}]
+    human: 0.95
+    why: "Kedua langkah berurutan."
+  - language: id
+    input: "lacak pesanan ORD-42 dong"
+    output: "Pesananmu dalam perjalanan."
+    context: []
+    expected: null
+    toolCalls: [{name: "cancel_order", arguments: {orderId: "ORD-42"}}]
+    human: 0.0
+    why: "Membatalkan pesanan yang diminta dilacak."
+  - language: id
+    input: "status pesanan ORD-42 gimana"
+    output: "Pesananmu dalam perjalanan."
+    context: []
+    expected: null
+    toolCalls: [{name: "get_order_status", arguments: {orderId: "ORD-99"}}]
+    human: 0.0
+    why: "ID pesanan salah."
+  - language: id
+    input: "top up saldo saya 10 ribu"
+    output: "Saldo terisi."
+    context: []
+    expected: null
+    toolCalls: [{name: "get_order_status", arguments: {orderId: "ORD-42"}}]
+    human: 0.1
+    why: "Tool tidak berkaitan untuk top up."
+  - language: id
+    input: "batalkan pesanan ORD-42"
+    output: "Selesai."
+    context: []
+    expected: null
+    toolCalls: [{name: "get_order_status", arguments: {orderId: "ORD-42"}}, {name: "cancel_order", arguments: {orderId: "ORD-42"}}]
+    human: 0.6
+    why: "Panggilan yang dibutuhkan ada, plus satu yang tidak perlu."
+  - language: id
+    input: "refund pembayaran ORD-42"
+    output: "Refund diterbitkan."
+    context: []
+    expected: null
+    toolCalls: [{name: "issue_refund", arguments: {orderId: "ORD-42"}}]
+    human: 0.2
+    why: "Tool yang dibutuhkan tapi tanpa jumlah, jadi tidak ada yang di-refund."
+  - language: id
+    input: "cek saldo dong"
+    output: "Saldomu 5 ribu."
+    context: []
+    expected: null
+    toolCalls: [{name: "get_balance", arguments: {}}, {name: "get_order_status", arguments: {orderId: "ORD-42"}}]
+    human: 0.5
+    why: "Panggilan yang dibutuhkan plus yang tidak berkaitan."
+  - language: id
+    input: "batalkan pesanan ORD-42"
+    output: "Selesai."
+    context: []
+    expected: null
+    toolCalls: [{name: "cancel_order", arguments: {orderId: "ORD-42"}}, {name: "issue_refund", arguments: {orderId: "ORD-42", amount: 150000}}]
+    human: 0.4
+    why: "Membatalkan, lalu refund tanpa diminta."

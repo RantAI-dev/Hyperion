@@ -280,6 +280,8 @@ mod tests {
             context: vec!["c1".to_string(), "c2".to_string(), "c3".to_string()],
             system_prompt: None,
             conversation: None,
+            tool_calls: Vec::new(),
+            reason_language: None,
         }
     }
 

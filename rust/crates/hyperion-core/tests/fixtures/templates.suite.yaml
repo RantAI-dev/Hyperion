@@ -1,0 +1,20 @@
+version: 1
+key: template-judges
+name: Template judges
+cases:
+  - key: tone-id
+    input: "Refund saya kapan tiba?"
+    assert:
+      - type: template
+        template: register_id
+        language: id
+  - key: helpful
+    input: "How do I get a refund?"
+    assert:
+      - type: template
+        template: helpfulness
+        version: 1
+        threshold: 0.7
+      - type: template
+        template: faithfulness
+        metric: context-faithfulness

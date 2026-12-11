@@ -33,6 +33,7 @@ fn summary() -> RunSummary {
         latency_p50_ms: 10,
         latency_p95_ms: 10,
         metric_means: Vec::new(),
+        template_versions: Vec::new(),
     }
 }
 
@@ -485,6 +486,7 @@ async fn trials_scores_and_cancelling_a_runs_jobs() {
         source: ScoreSource::Rule,
         reason: Some("the answer mentions the refund".to_owned()),
         cost_micro_usd: Some(MicroUsd(0)),
+        assertion: serde_json::Value::Null,
     };
     {
         let mut tx = db.tenant(fixture.org_id).await.unwrap();
@@ -545,6 +547,7 @@ async fn trials_scores_and_cancelling_a_runs_jobs() {
                 user_id: None,
                 online_evaluator_id: None,
                 cost_micro_usd: Some(0),
+                assertion: None,
             },
         )
         .await

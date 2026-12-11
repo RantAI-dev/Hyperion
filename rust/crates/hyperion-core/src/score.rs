@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::money::MicroUsd;
 
@@ -34,4 +35,9 @@ pub struct Score {
     /// for a deterministic rule or a person, `None` when the judge's model has no price row.
     #[serde(default)]
     pub cost_micro_usd: Option<MicroUsd>,
+    /// The assertion this score came from, serialized. For a template reference this carries the
+    /// resolved `version` and `language`, so two runs on different versions are not silently
+    /// compared. Null for scores written before this field existed.
+    #[serde(default)]
+    pub assertion: Value,
 }

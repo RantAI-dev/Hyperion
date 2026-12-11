@@ -71,6 +71,16 @@ pub struct CaseOutcome {
     pub is_required: bool,
 }
 
+/// The resolved version of the judge template behind one metric, when the metric came from a
+/// template reference. Compared across runs so a version change is never silent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MetricTemplate {
+    pub metric: String,
+    pub template: String,
+    pub version: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunSummary {
@@ -92,4 +102,8 @@ pub struct RunSummary {
     pub latency_p95_ms: u64,
     /// Mean of each metric across all trials, sorted by name.
     pub metric_means: Vec<(String, f64)>,
+    /// The template version behind each metric that came from a template, sorted by metric.
+    /// Empty for runs without template assertions; old stored summaries default to empty.
+    #[serde(default)]
+    pub template_versions: Vec<MetricTemplate>,
 }

@@ -51,7 +51,7 @@ reviewed, merged into `main` by the lead and pushed.
 | M8-b | Prompt delivery: SDK fetch by label with cache and fallback (TS, Python), label history and rollback, prompt key and version on traces | `packages/sdk/`, `packages/python/`, db, api, ingest | done |
 | M8-c | Code scorers: an `http` assertion calling the user's own scorer (egress rules apply), a `script` assertion run only by the CLI, a scores endpoint for scores computed in the user's code | core, providers, eval, cli, api | done |
 | M8-d | Conversations: simulated-user cases (persona, goal, turn limit), conversation metrics, online evaluators over a whole session, users API | core, eval, worker, api, db | planned |
-| M8-e | Judge library: templates in English and Indonesian with calibration sets, added to a project in one step | core, providers, api | planned |
+| M8-e | Judge library: templates in English and Indonesian with calibration sets, added to a project in one step | core, providers, api | done |
 | M8-f | MCP server: traces, runs, suites and prompts for coding agents, on project API keys (`rmcp`, approved by the owner 2026-12-11) | new crate, cli | done |
 | M8-ui | Users page, prompt label history, judge gallery, simulated conversations in run results, integration setup | `web/` | planned |
 | M9-a | Adaptive red team: attacker-model strategies (iterative, Crescendo), tool and API plugins (cross-object access, SSRF, injection through tools and tool output), findings mapped to OWASP LLM, OWASP Agentic, NIST AI RMF and MITRE ATLAS | `hyperion-core/src/redteam/`, worker, api | planned |

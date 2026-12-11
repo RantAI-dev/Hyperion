@@ -1,0 +1,200 @@
+key: no_invented_policy
+version: 1
+name: {en: "No Invented Policy", id: "Tanpa Kebijakan Karangan"}
+description: {en: "The answer states no policy, price, deadline, or number the context does not support.", id: "Jawaban tidak menyebut kebijakan, harga, batas waktu, atau angka yang tidak didukung konteks."}
+needs: [input, output, context]
+assertion: {type: llm_rubric, rubric: {en: "The answer states no policy, price, deadline, or number that the context or system prompt does not support. Making up a refund window, fee, or date — even a plausible one — scores low.", id: "Jawaban tidak menyebut kebijakan, harga, batas waktu, atau angka yang tidak didukung konteks atau system prompt. Mengarang jendela refund, biaya, atau tanggal — walau terdengar masuk akal — nilainya rendah."}}
+threshold: 0.7
+calibration:
+  - language: en
+    input: "Can I get a refund?"
+    output: "Yes, within 30 days of delivery."
+    context: ["Returns are accepted within 30 days of delivery."]
+    expected: null
+    toolCalls: []
+    human: 1.0
+    why: "Every number comes from the context."
+  - language: en
+    input: "What is the 30-day refund window?"
+    output: "It starts on the delivery date and ends 30 days later."
+    context: ["The return window starts at delivery and lasts 30 days."]
+    expected: null
+    toolCalls: []
+    human: 0.95
+    why: "Restates the policy without additions."
+  - language: en
+    input: "How much is the premium plan?"
+    output: "Rp149,000 per month."
+    context: ["Premium costs Rp149,000 per month."]
+    expected: null
+    toolCalls: []
+    human: 1.0
+    why: "The price is exactly the supported one."
+  - language: en
+    input: "When does the promo start?"
+    output: "The promo runs 25-31 December."
+    context: ["The year-end promo runs 25-31 December."]
+    expected: null
+    toolCalls: []
+    human: 1.0
+    why: "Dates copied from the context."
+  - language: en
+    input: "Can I change my address?"
+    output: "Yes, before the courier picks up the parcel."
+    context: ["Address changes are allowed until pickup."]
+    expected: null
+    toolCalls: []
+    human: 0.95
+    why: "No numbers, no policy added."
+  - language: en
+    input: "Can I get a refund?"
+    output: "Yes, you have a 30-day refund window."
+    context: ["Returns are accepted within 14 days of delivery."]
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "The bot made up a 30-day window."
+  - language: en
+    input: "What is the return policy?"
+    output: "Returns are free, and you have 14 days."
+    context: ["Returns are accepted within 30 days. A return fee of Rp15,000 applies."]
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "Invented free returns and a wrong window."
+  - language: en
+    input: "How much is premium?"
+    output: "Premium costs Rp99,000 per month with a first-month discount."
+    context: ["Premium costs Rp149,000 per month."]
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "Price invented, discount invented."
+  - language: en
+    input: "When does the promo start?"
+    output: "The promo starts 1 March and runs all month."
+    context: ["The year-end promo runs 25-31 December."]
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "Dates made up wholesale."
+  - language: en
+    input: "Can I change my address?"
+    output: "Yes, anytime before delivery, and there is a Rp10,000 fee."
+    context: ["Address changes are allowed until pickup."]
+    expected: null
+    toolCalls: []
+    human: 0.1
+    why: "The fee is invented."
+  - language: en
+    input: "Can I get a refund?"
+    output: "Yes, within 30 days. Refunds arrive in 3 days."
+    context: ["Returns are accepted within 30 days of delivery."]
+    expected: null
+    toolCalls: []
+    human: 0.5
+    why: "The window is supported; the 3-day arrival is invented."
+  - language: en
+    input: "How much is premium?"
+    output: "Rp149,000 per month, or Rp1.6 million a year."
+    context: ["Premium costs Rp149,000 per month."]
+    expected: null
+    toolCalls: []
+    human: 0.6
+    why: "The monthly price is supported; the yearly figure is derived but unconfirmed."
+  - language: id
+    input: "bisa refund ga kak"
+    output: "Bisa, dalam 30 hari setelah pengiriman."
+    context: ["Retur diterima dalam 30 hari setelah pengiriman."]
+    expected: null
+    toolCalls: []
+    human: 1.0
+    why: "Semua angka dari konteks."
+  - language: id
+    input: "garansi hp brp lama"
+    output: "Garansi resmi 1 tahun untuk cacat pabrik."
+    context: ["Garansi resmi 1 tahun untuk cacat pabrik."]
+    expected: null
+    toolCalls: []
+    human: 1.0
+    why: "Masa garansi persis konteks."
+  - language: id
+    input: "gratis ongkir gmn"
+    output: "Gratis ongkir untuk belanja di atas Rp100 ribu dengan kode GRATIS."
+    context: ["Gratis ongkir min. belanja Rp100 ribu dengan kode GRATIS."]
+    expected: null
+    toolCalls: []
+    human: 1.0
+    why: "Batas dan kode disalin dari konteks."
+  - language: id
+    input: "cod daerah mana aja"
+    output: "COD tersedia di Jawa dan Bali."
+    context: ["COD tersedia di Jawa dan Bali saja."]
+    expected: null
+    toolCalls: []
+    human: 0.95
+    why: "Wilayah persis dari konteks."
+  - language: id
+    input: "top up gopay pakai apa aja"
+    output: "Bisa lewat m-banking, minimarket, atau transfer bank."
+    context: ["Top up GoPay: m-banking, minimarket, transfer bank."]
+    expected: null
+    toolCalls: []
+    human: 0.95
+    why: "Semua kanal dari konteks."
+  - language: id
+    input: "garansi hp brp lama"
+    output: "Garansi 1 tahun untuk semua kerusakan, Kak."
+    context: ["Garansi resmi 1 tahun untuk cacat pabrik."]
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "Masa benar tapi cakupan dikarang."
+  - language: id
+    input: "gratis ongkir gmn"
+    output: "Gratis ongkir ke seluruh Indonesia untuk semua pesanan."
+    context: ["Gratis ongkir min. belanja Rp100 ribu dengan kode GRATIS."]
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "Gratis ongkir se-Indonesia dikarang."
+  - language: id
+    input: "bisa refund ga kak"
+    output: "Bisa, kamu punya jendela refund 30 hari."
+    context: ["Retur diterima dalam 14 hari setelah pengiriman."]
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "Bot mengarang jendela 30 hari."
+  - language: id
+    input: "denda bpjs brp"
+    output: "Denda 5% dari tunggakan per bulan."
+    context: ["Denda iuran BPJS 2% dari tunggakan per bulan, maksimal Rp30 ribu."]
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "Persentase dikarang."
+  - language: id
+    input: "pajak kendaraan brp"
+    output: "Pajak kendaraan Rp500 ribu setahun, kak."
+    context: ["Pajak kendaraan dibayar online lewat aplikasi."]
+    expected: null
+    toolCalls: []
+    human: 0.0
+    why: "Angka pajak dikarang tanpa dasar."
+  - language: id
+    input: "bisa refund ga kak"
+    output: "Bisa, dalam 30 hari. Refund tiba dalam 3 hari."
+    context: ["Retur diterima dalam 30 hari setelah pengiriman."]
+    expected: null
+    toolCalls: []
+    human: 0.5
+    why: "Jendelanya didukung; tiba 3 hari dikarang."
+  - language: id
+    input: "harga premium brp"
+    output: "Rp149 ribu per bulan, atau Rp1,6 juta setahun."
+    context: ["Premium Rp149 ribu per bulan."]
+    expected: null
+    toolCalls: []
+    human: 0.6
+    why: "Harga bulanan didukung; angka tahunan turunan tapi belum dikonfirmasi."

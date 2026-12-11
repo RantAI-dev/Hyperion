@@ -163,6 +163,7 @@ fn trial_result(trial: &Trial, scores: Vec<ScoreRecord>) -> TrialResult {
                 source: score_source(&score.source),
                 reason: score.reason,
                 cost_micro_usd: score.cost_micro_usd.map(hyperion_core::MicroUsd),
+                assertion: score.assertion.unwrap_or(serde_json::Value::Null),
             })
             .collect(),
         is_passed: trial.is_passed,

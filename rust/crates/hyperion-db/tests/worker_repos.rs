@@ -269,6 +269,7 @@ async fn code_scores_count_toward_the_online_indicators() {
         user_id: None,
         online_evaluator_id: None,
         cost_micro_usd: Some(0),
+        assertion: None,
     };
     scores::insert(&mut tx, &code()).await.unwrap();
     // A human score on a trace is not an online signal and stays out.
@@ -359,6 +360,7 @@ async fn an_offline_trial_code_score_does_not_move_the_online_indicators() {
             user_id: None,
             online_evaluator_id: None,
             cost_micro_usd: Some(0),
+            assertion: None,
         },
     )
     .await
@@ -400,6 +402,7 @@ async fn a_retried_trial_and_online_score_are_written_once() {
         source: ScoreSource::Rule,
         reason: None,
         cost_micro_usd: Some(hyperion_core::MicroUsd(0)),
+        assertion: serde_json::Value::Null,
     }];
     let new = || trials::NewTrial {
         org_id: org,
@@ -453,6 +456,7 @@ async fn a_retried_trial_and_online_score_are_written_once() {
         user_id: None,
         online_evaluator_id: Some(evaluator),
         cost_micro_usd: Some(0),
+        assertion: None,
     };
     assert!(scores::insert_if_absent(&mut t, &score()).await.unwrap());
     assert!(!scores::insert_if_absent(&mut t, &score()).await.unwrap());

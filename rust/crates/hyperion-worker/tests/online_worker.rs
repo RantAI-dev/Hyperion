@@ -228,6 +228,183 @@ async fn calibration_stores_agreement_with_the_human_labels() {
 }
 
 #[tokio::test]
+async fn calibration_agreement_splits_by_template() {
+    let fixture = Fixture::new().await;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "model": "gpt-4o-mini",
+            "choices": [{"message": {"content": "{\"reason\": \"in rubric\", \"score\": 4}"}}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5}
+        })))
+        .mount(&server)
+        .await;
+    fixture.put_secret("JUDGE_KEY", "sk-test").await;
+    let judge_id = fixture
+        .judge(&format!("{}/v1", server.uri()), "gpt-4o-mini", "JUDGE_KEY")
+        .await;
+    // Two English and two Indonesian examples installed from one template, plus one hand-made
+    // item that must count in the overall numbers only.
+    let template_assertion = serde_json::json!({
+        "type": "template", "template": "register_id", "version": 1, "language": "id"
+    });
+    let hand_assertion = serde_json::json!({"type": "llm_rubric", "value": "is helpful"});
+    type ItemTemplate = Option<(&'static str, &'static str, i32)>;
+    let items: [(f64, &str, ItemTemplate); 5] = [
+        (1.0, "en-first", Some(("register_id", "en", 0))),
+        (0.0, "en-second", Some(("register_id", "en", 1))),
+        (1.0, "id-first", Some(("register_id", "id", 2))),
+        (0.0, "id-second", Some(("register_id", "id", 3))),
+        (1.0, "hand", None),
+    ];
+    for (human, input, template) in items {
+        let id = Uuid::now_v7();
+        let mut tx = fixture.db().tenant(fixture.org).await.unwrap();
+        let assertion = if template.is_some() {
+            &template_assertion
+        } else {
+            &hand_assertion
+        };
+        sqlx::query(
+            "insert into judge_calibration_items
+               (id, org_id, judge_id, assertion, input, output, context, human_value,
+                template_key, template_version, language, ordinal)
+             values ($1, $2, $3, $4, $5, 'an answer', '[]', $6, $7, $8, $9, $10)",
+        )
+        .bind(id)
+        .bind(fixture.org)
+        .bind(judge_id)
+        .bind(assertion)
+        .bind(input)
+        .bind(human)
+        .bind(template.map(|(key, _, _)| key))
+        .bind(template.map(|_| 1))
+        .bind(template.map(|(_, language, _)| language))
+        .bind(template.map(|(_, _, ordinal)| ordinal))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+    fixture
+        .enqueue(
+            "judge_calibrate",
+            serde_json::json!({"judgeId": judge_id}),
+            None,
+        )
+        .await;
+    let job = fixture.claim().await;
+
+    fixture.process(&job).await.unwrap();
+
+    let mut tx = fixture.db().tenant(fixture.org).await.unwrap();
+    let judge = sqlx::query_as::<_, Judge>("select * from judges where id = $1")
+        .bind(judge_id)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let agreement = judge.agreement.unwrap();
+    assert_eq!(agreement["n"], 5);
+    let entry = &agreement["byTemplate"]["register_id@1"];
+    assert_eq!(entry["n"], 4);
+    assert_eq!(entry["byLanguage"]["en"]["n"], 2);
+    assert_eq!(entry["byLanguage"]["id"]["n"], 2);
+    fixture.drop().await;
+}
+
+#[tokio::test]
+async fn one_bad_item_never_fails_the_calibrate_job() {
+    let fixture = Fixture::new().await;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "model": "gpt-4o-mini",
+            "choices": [{"message": {"content": "{\"reason\": \"in rubric\", \"score\": 4}"}}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5}
+        })))
+        .mount(&server)
+        .await;
+    fixture.put_secret("JUDGE_KEY", "sk-test").await;
+    let judge_id = fixture
+        .judge(&format!("{}/v1", server.uri()), "gpt-4o-mini", "JUDGE_KEY")
+        .await;
+    // One good hand-made item and one whose template reference does not resolve: the bad ref used
+    // to fail the whole job as `broken`, scoring nothing at all.
+    let assertions: [(f64, &str, serde_json::Value); 2] = [
+        (
+            1.0,
+            "good",
+            serde_json::json!({"type": "llm_rubric", "value": "is helpful"}),
+        ),
+        (
+            0.0,
+            "bad",
+            serde_json::json!({"type": "template", "template": "nope"}),
+        ),
+    ];
+    for (human, input, assertion) in assertions {
+        let id = Uuid::now_v7();
+        let mut tx = fixture.db().tenant(fixture.org).await.unwrap();
+        sqlx::query(
+            "insert into judge_calibration_items
+               (id, org_id, judge_id, assertion, input, output, context, human_value)
+             values ($1, $2, $3, $4, $5, 'an answer', '[]', $6)",
+        )
+        .bind(id)
+        .bind(fixture.org)
+        .bind(judge_id)
+        .bind(&assertion)
+        .bind(input)
+        .bind(human)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+    fixture
+        .enqueue(
+            "judge_calibrate",
+            serde_json::json!({"judgeId": judge_id}),
+            None,
+        )
+        .await;
+    let job = fixture.claim().await;
+
+    fixture.process(&job).await.unwrap();
+
+    let mut tx = fixture.db().tenant(fixture.org).await.unwrap();
+    let judge = sqlx::query_as::<_, Judge>("select * from judges where id = $1")
+        .bind(judge_id)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    let items = sqlx::query_as::<_, CalibrationItem>(
+        "select * from judge_calibration_items where judge_id = $1 order by input",
+    )
+    .bind(judge_id)
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let agreement = judge.agreement.unwrap();
+    assert_eq!(agreement["n"], 1, "the failed item never enters agreement");
+    let bad = items.iter().find(|item| item.input == "bad").unwrap();
+    assert_eq!(bad.judge_value, None, "the bad item has no score");
+    assert!(
+        bad.judge_reason
+            .as_deref()
+            .is_some_and(|reason| !reason.is_empty()),
+        "the bad item carries its own error"
+    );
+    let good = items.iter().find(|item| item.input == "good").unwrap();
+    assert_eq!(good.judge_value, Some(0.75));
+    fixture.drop().await;
+}
+
+#[tokio::test]
 async fn an_unpriced_judge_records_an_unknown_score_cost() {
     let fixture = Fixture::new().await;
     let server = MockServer::start().await;

@@ -137,6 +137,7 @@ async fn create_scores(
                 user_id: access.caller.user().map(|user| user.user_id),
                 online_evaluator_id: None,
                 cost_micro_usd: Some(0),
+                assertion: None,
             },
         )
         .await?;

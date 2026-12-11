@@ -279,6 +279,7 @@ async fn a_tenant_cannot_name_another_tenants_parent() {
                 user_id: None,
                 online_evaluator_id: None,
                 cost_micro_usd: Some(0),
+                assertion: None,
             },
         )
         .await;

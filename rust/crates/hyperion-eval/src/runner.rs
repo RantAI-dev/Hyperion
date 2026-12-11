@@ -292,6 +292,8 @@ async fn run_trial(
         },
         system_prompt: None,
         conversation: conversation_of(&case.input, &output),
+        tool_calls: Vec::new(),
+        reason_language: None,
     };
     let (scores, error, judge_cost) =
         score_output(judge, code_scorers, defaults, case, &output, &judge_request).await;
@@ -377,45 +379,91 @@ async fn score_output(
     let mut judge_cost = Some(MicroUsd(0));
     // A skipped judge records no score at all, so it cannot tilt a metric mean.
     if !(rules_failed && defaults.skip_judges_on_rule_failure) {
-        for assertion in judge_assertions {
-            // The request carries the assertion through the judge's prompt builders.
-            let request = JudgeRequest {
-                assertion: (*assertion).clone(),
-                ..judge_request.clone()
+        let catalogue = match hyperion_core::catalogue() {
+            Ok(catalogue) => Some(catalogue),
+            Err(catalogue_error) => {
+                error = Some(catalogue_error.0.clone());
+                None
+            }
+        };
+        'judge: for assertion in judge_assertions {
+            // A template reference is expanded to the assertion that actually runs; the request
+            // base carries the, possibly simulated, conversation through to the judge.
+            let Some(catalogue) = catalogue else {
+                error = error.or_else(|| Some("judge template catalogue unavailable".to_owned()));
+                break;
             };
-            match judge {
-                None => scores.push(Score {
-                    metric: assertion.metric_name().to_owned(),
+            let expanded = match hyperion_core::expand(catalogue, assertion) {
+                Ok(expanded) => expanded,
+                Err(expansion) => {
+                    error = Some(expansion.to_string());
+                    break 'judge;
+                }
+            };
+            let metric = expanded.assertion.metric_name().to_owned();
+            let snapshot = expanded.snapshot.clone();
+            let Some(judge) = judge else {
+                scores.push(Score {
+                    metric,
                     value: 0.0,
                     is_passed: false,
                     source: ScoreSource::Judge,
                     reason: Some("judge_not_configured".to_owned()),
                     cost_micro_usd: Some(MicroUsd(0)),
-                }),
-                Some(judge) => match judge.judge(&request).await {
-                    Ok(verdict) => {
-                        let value = verdict.value.clamp(0.0, 1.0);
-                        // One unpriced judge call makes the trial's judge cost unknown, not
-                        // zero; the score itself already carries what its own call cost.
-                        judge_cost = match (judge_cost, verdict.cost_micro_usd) {
-                            (Some(total), Some(cost)) => Some(total.saturating_add(cost)),
-                            _ => None,
-                        };
-                        scores.push(Score {
-                            metric: assertion.metric_name().to_owned(),
-                            value,
-                            is_passed: value >= assertion.effective_threshold(),
-                            source: ScoreSource::Judge,
-                            reason: Some(verdict.reason),
-                            cost_micro_usd: verdict.cost_micro_usd,
-                        });
-                    }
-                    Err(judge_error) => {
-                        // `TrialResult.error` covers a failed judge as well as a failed target.
-                        error = Some(describe(&judge_error, "The judge"));
-                        break;
-                    }
+                    assertion: snapshot,
+                });
+                continue;
+            };
+            let needs_tool_calls = expanded.needs.contains(&hyperion_core::Need::ToolCalls);
+            if needs_tool_calls && output.tool_calls.is_empty() {
+                scores.push(Score {
+                    metric,
+                    value: 0.0,
+                    is_passed: false,
+                    source: ScoreSource::Judge,
+                    reason: Some(
+                        "the template needs tool calls but this case made none".to_owned(),
+                    ),
+                    cost_micro_usd: Some(MicroUsd(0)),
+                    assertion: snapshot,
+                });
+                continue;
+            }
+            // The request carries the assertion through the judge's prompt builders.
+            let request = JudgeRequest {
+                assertion: expanded.assertion.clone(),
+                tool_calls: if needs_tool_calls {
+                    output.tool_calls.clone()
+                } else {
+                    Vec::new()
                 },
+                reason_language: expanded.language.clone(),
+                ..judge_request.clone()
+            };
+            match judge.judge(&request).await {
+                Ok(verdict) => {
+                    let value = verdict.value.clamp(0.0, 1.0);
+                    // One unpriced judge call makes the trial's judge cost unknown, not
+                    // zero; the score itself already carries what its own call cost.
+                    judge_cost = match (judge_cost, verdict.cost_micro_usd) {
+                        (Some(total), Some(cost)) => Some(total.saturating_add(cost)),
+                        _ => None,
+                    };
+                    scores.push(Score {
+                        metric,
+                        value,
+                        is_passed: value >= expanded.assertion.effective_threshold(),
+                        source: ScoreSource::Judge,
+                        reason: Some(verdict.reason),
+                        cost_micro_usd: verdict.cost_micro_usd,
+                        assertion: snapshot,
+                    });
+                }
+                Err(judge_error) => {
+                    // `TrialResult.error` covers a failed judge as well as a failed target.
+                    error = Some(describe(&judge_error, "The judge"));
+                    break;
+                }
             }
         }
     }
@@ -442,6 +490,7 @@ async fn score_with_code(
                 source: ScoreSource::Code,
                 reason: verdict.reason,
                 cost_micro_usd: Some(MicroUsd(0)),
+                assertion: serde_json::to_value(assertion).unwrap_or_default(),
             }
         }
         Err(reason) => Score {
@@ -451,6 +500,7 @@ async fn score_with_code(
             source: ScoreSource::Code,
             reason: Some(reason),
             cost_micro_usd: Some(MicroUsd(0)),
+            assertion: serde_json::to_value(assertion).unwrap_or_default(),
         },
     }
 }
@@ -634,6 +684,8 @@ async fn run_simulated_trial(
         },
         system_prompt: None,
         conversation: Some(history.clone()),
+        tool_calls: Vec::new(),
+        reason_language: None,
     };
     let (scores, error, judged_cost) =
         score_output(judge, code_scorers, defaults, case, &output, &judge_request).await;

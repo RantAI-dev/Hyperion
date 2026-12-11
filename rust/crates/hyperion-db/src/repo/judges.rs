@@ -199,6 +199,7 @@ pub struct NewCalibrationItem<'a> {
     pub context: &'a Value,
     pub expected: Option<&'a str>,
     pub human_value: f64,
+    pub tool_calls: &'a Value,
 }
 
 /// Adds a labelled example.
@@ -211,8 +212,9 @@ pub async fn create_calibration_item(
 ) -> Result<CalibrationItem, DbError> {
     let item = sqlx::query_as::<_, CalibrationItem>(
         "insert into judge_calibration_items
-           (id, org_id, judge_id, assertion, input, output, context, expected, human_value)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9) returning *",
+           (id, org_id, judge_id, assertion, input, output, context, expected, human_value,
+            tool_calls)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) returning *",
     )
     .bind(Uuid::now_v7())
     .bind(new.org_id)
@@ -223,7 +225,64 @@ pub async fn create_calibration_item(
     .bind(new.context)
     .bind(new.expected)
     .bind(new.human_value)
+    .bind(new.tool_calls)
     .fetch_one(&mut *conn)
+    .await?;
+    Ok(item)
+}
+
+/// What an item copied from a judge template carries, on top of what a hand-made item carries.
+pub struct NewTemplateCalibrationItem<'a> {
+    pub org_id: Uuid,
+    pub judge_id: Uuid,
+    pub assertion: &'a Value,
+    pub input: &'a str,
+    pub output: &'a str,
+    pub context: &'a Value,
+    pub expected: Option<&'a str>,
+    pub human_value: f64,
+    pub tool_calls: &'a Value,
+    pub template_key: &'a str,
+    pub template_version: i32,
+    pub language: &'a str,
+    pub ordinal: i32,
+}
+
+/// Copies one template example into a judge's calibration items. The same template, version,
+/// language and ordinal inserts nothing on a repeat, so installing a template twice is a no-op;
+/// `None` comes back then.
+///
+/// # Errors
+/// A driver error.
+pub async fn create_template_calibration_item(
+    conn: &mut PgConnection,
+    new: &NewTemplateCalibrationItem<'_>,
+) -> Result<Option<CalibrationItem>, DbError> {
+    let item = sqlx::query_as::<_, CalibrationItem>(
+        "insert into judge_calibration_items
+           (id, org_id, judge_id, assertion, input, output, context, expected, human_value,
+            tool_calls, template_key, template_version, language, ordinal)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+         on conflict (judge_id, template_key, template_version, language, ordinal)
+           where template_key is not null
+         do nothing
+         returning *",
+    )
+    .bind(Uuid::now_v7())
+    .bind(new.org_id)
+    .bind(new.judge_id)
+    .bind(new.assertion)
+    .bind(new.input)
+    .bind(new.output)
+    .bind(new.context)
+    .bind(new.expected)
+    .bind(new.human_value)
+    .bind(new.tool_calls)
+    .bind(new.template_key)
+    .bind(new.template_version)
+    .bind(new.language)
+    .bind(new.ordinal)
+    .fetch_optional(&mut *conn)
     .await?;
     Ok(item)
 }
@@ -275,6 +334,7 @@ pub struct CalibrationUpdate<'a> {
     pub context: &'a Value,
     pub expected: Option<&'a str>,
     pub human_value: f64,
+    pub tool_calls: &'a Value,
 }
 
 /// Replaces a calibration item's labelled fields.
@@ -290,7 +350,7 @@ pub async fn update_calibration_item(
     let item = sqlx::query_as::<_, CalibrationItem>(
         "update judge_calibration_items
          set assertion = $3, input = $4, output = $5, context = $6, expected = $7,
-             human_value = $8
+             human_value = $8, tool_calls = $9
          where org_id = $1 and id = $2 returning *",
     )
     .bind(org_id)
@@ -301,10 +361,35 @@ pub async fn update_calibration_item(
     .bind(update.context)
     .bind(update.expected)
     .bind(update.human_value)
+    .bind(update.tool_calls)
     .fetch_optional(&mut *conn)
     .await?
     .ok_or(DbError::NotFound)?;
     Ok(item)
+}
+
+/// Stores a per-item calibration error, so one bad item never fails the whole job. A stale
+/// verdict is cleared: an error is the item's latest judge answer.
+///
+/// # Errors
+/// A driver error.
+pub async fn set_item_error(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    item_id: Uuid,
+    message: &str,
+) -> Result<(), DbError> {
+    sqlx::query(
+        "update judge_calibration_items
+         set judge_value = null, judge_reason = $3
+         where org_id = $1 and id = $2",
+    )
+    .bind(org_id)
+    .bind(item_id)
+    .bind(message)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
 }
 
 /// Deletes a calibration item; true when one was there.
