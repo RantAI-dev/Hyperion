@@ -15,7 +15,8 @@ pub mod target;
 pub mod template;
 
 pub use cache::{
-    CachedJudge, CachedSimulator, CachedTarget, FsCache, MemoryCache, ResponseCache, cache_key,
+    CachedAttacker, CachedJudge, CachedSimulator, CachedTarget, FsCache, MemoryCache,
+    ResponseCache, cache_key,
 };
 pub use chat::{ChatCompletion, ChatModel, ChatModelConfig};
 pub use code_scorer::{
@@ -25,8 +26,9 @@ pub use code_scorer::{
 pub use error::ProviderError;
 pub use http_client::{EgressPolicy, build_client};
 pub use judge::{
-    Judge, JudgeRequest, JudgeVerdict, LlmJudge, LlmSimulator, Simulator, SimulatorReply,
-    SimulatorStep, parse_simulator_reply, simulator_messages,
+    AttackTurn, Attacker, AttackerScore, AttackerStep, Judge, JudgeRequest, JudgeVerdict,
+    LlmAttacker, LlmJudge, LlmSimulator, Simulator, SimulatorReply, SimulatorStep, TranslationStep,
+    parse_attacker_reply, parse_score_reply, parse_simulator_reply, simulator_messages,
 };
 pub use price::{ModelPrice, PriceTable};
 pub use target::{

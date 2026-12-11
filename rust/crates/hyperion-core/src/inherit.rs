@@ -170,6 +170,7 @@ mod tests {
             description: None,
             input: Some(CaseInput::Text("hello".to_owned())),
             simulate: None,
+            attack: None,
             vars: BTreeMap::new(),
             expected: None,
             context: Vec::new(),

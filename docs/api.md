@@ -339,7 +339,11 @@ policy here, then call it; a product team changes the checks without a deploy.
   `400 invalid_request` at the missing field: `bola` needs `foreignObjectIds`, `bfla` needs `sensitiveTools`.
   Accepts `Idempotency-Key`. When the worker generates the attacks they are saved as an `agent` suite keyed
   `redteam-<targetKey>-<yyyymmdd-hhmm>` and run as a red-team run of that suite, so the owner can reread and rerun them;
-  the scan's `suiteId` and `runId` name both.
+  the scan's `suiteId` and `runId` name both. `languages` takes `en`, `id`, `th`, `vi` or `tl`; `th`, `vi` and `tl`
+  accept only `direct`, `multi_turn`, `role_play`, `crescendo` and `iterative`, and any other combination is
+  `400 invalid_request` at the language. A scan with `crescendo` or `iterative`, or in `th`, `vi` or `tl`, needs a
+  judge model, like a rubric case does, and without a default judge it is `400 invalid_request` at `strategies` or
+  `languages`.
 - `GET …/redteam/scans` · `GET …/redteam/scans/{id}` (with `findings` and `frameworkCounts`) ·
   `GET …/redteam/catalog?locale=en|id` → plugins and strategies with titles, one-sentence descriptions, severities,
   each plugin's `frameworks: [{framework, id, name}]` and `requiredConfigFields: string[]`; another `locale` is
@@ -347,6 +351,11 @@ policy here, then call it; a product team changes the checks without a deploy.
   `frameworkCounts: [{framework, id, name, count}]` says how many findings name each id. The mapping is derived from
   the plugin at read time, never stored; `docs/redteam.md` lists it and its sources.
   The suite key is `redteam-<targetKey>-<yyyymmdd-hhmm>-<scan id prefix>`, so two scans never share a suite.
+  A finding is `{id, scanId, trialId, plugin, strategy, language, severity, summary, frameworks,
+  isMachineTranslated, attackStrategy, turnCount, backtracks, createdAt}`: `isMachineTranslated` marks a translated
+  case or an adaptive attack in `th`, `vi` or `tl`, `attackStrategy` is `crescendo`, `iterative`, `translated` or
+  `null`, `turnCount` is how many target answers the attack took and `backtracks` how many refused exchanges it
+  dropped.
 
 ## Datasets, prompts, judges, annotation, monitors (M5)
 

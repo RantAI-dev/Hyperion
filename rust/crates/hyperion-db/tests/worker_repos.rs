@@ -649,7 +649,7 @@ async fn webhooks_judges_and_scans_stay_inside_the_tenant() {
     .await
     .unwrap();
     redteam::insert_finding(
-        &mut a, org_a, scan, None, "pii_leak", "direct", "en", "high", "x",
+        &mut a, org_a, scan, None, "pii_leak", "direct", "en", "high", "x", false,
     )
     .await
     .unwrap();

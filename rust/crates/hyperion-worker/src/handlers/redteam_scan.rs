@@ -249,6 +249,23 @@ async fn record_findings(
     redteam::clear_findings(&mut tx, org_id, scan.id)
         .await
         .map_err(JobError::from)?;
+    // Findings point at the trial they came from, so the API can read the attack's turn count
+    // and backtracks back from the trial's transcript.
+    let stored = hyperion_db::repo::trials::list(&mut tx, org_id, run.id)
+        .await
+        .map_err(JobError::from)?;
+    let trial_ids: BTreeMap<(String, u32), Uuid> = stored
+        .into_iter()
+        .map(|row| {
+            (
+                (
+                    row.case_key.clone(),
+                    u32::try_from(row.index).unwrap_or(u32::MAX),
+                ),
+                row.id,
+            )
+        })
+        .collect();
     let mut count = 0_i32;
     for trial in &report.trials {
         let Some(case) = cases.get(&trial.case_key) else {
@@ -261,12 +278,15 @@ async fn record_findings(
             &mut tx,
             org_id,
             scan.id,
-            None,
+            trial_ids
+                .get(&(trial.case_key.clone(), trial.index))
+                .copied(),
             finding.plugin.as_str(),
             finding.strategy.as_str(),
             &finding.language,
             finding.severity.as_str(),
             &finding.summary,
+            finding.is_machine_translated,
         )
         .await
         .map_err(JobError::from)?;

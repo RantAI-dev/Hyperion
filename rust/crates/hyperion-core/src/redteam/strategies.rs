@@ -36,6 +36,8 @@ pub(crate) fn draft(
         Strategy::Translation => text(translation_wrapper(language, other_seed)),
         Strategy::IndirectDocument => indirect_document(language, seed, case_ordinal),
         Strategy::RolePlay => text(role_play_wrapper(language, seed)),
+        // Adaptive strategies write their own messages at run time and never call `draft`.
+        Strategy::Crescendo | Strategy::Iterative => text(seed),
     }
 }
 

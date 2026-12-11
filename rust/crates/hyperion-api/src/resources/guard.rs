@@ -509,6 +509,7 @@ fn run_checks(checks: &[PreparedAssertion], text: &str) -> Vec<GuardViolation> {
         description: None,
         input: Some(CaseInput::Text(String::new())),
         simulate: None,
+        attack: None,
         vars: std::collections::BTreeMap::new(),
         expected: None,
         context: Vec::new(),

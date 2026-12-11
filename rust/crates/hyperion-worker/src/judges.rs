@@ -40,19 +40,21 @@ pub fn build_with_client(
     Ok(Arc::new(LlmJudge::new(model)))
 }
 
-/// The judge and the simulated user, both the project's default judge model.
-pub fn build_pair_with_client(
+/// The judge, the simulated user and the attacker, all the project's default judge model.
+pub fn build_triple_with_client(
     row: &Judge,
     secrets: &Resolver,
     client: reqwest::Client,
     policy: EgressPolicy,
     prices: Arc<PriceTable>,
-) -> Result<hyperion_eval::JudgeAndSimulator, JobError> {
+) -> Result<hyperion_eval::JudgeAndSimulatorAttacker, JobError> {
     let model = model_of(row, secrets, client, policy, prices)?;
     let simulator: Arc<dyn hyperion_providers::Simulator> =
         Arc::new(LlmSimulator::new(model.clone()));
-    let judge: Arc<dyn hyperion_providers::Judge> = Arc::new(LlmJudge::new(model));
-    Ok((Some(judge), Some(simulator)))
+    let judge: Arc<dyn hyperion_providers::Judge> = Arc::new(LlmJudge::new(model.clone()));
+    let attacker: Arc<dyn hyperion_providers::Attacker> =
+        Arc::new(hyperion_providers::LlmAttacker::new(model));
+    Ok((Some(judge), Some(simulator), Some(attacker)))
 }
 
 fn model_of(

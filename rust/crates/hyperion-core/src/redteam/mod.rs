@@ -25,8 +25,16 @@ pub use generate::generate;
 #[cfg(test)]
 mod tests;
 
+mod goals;
+
 /// Languages the corpora cover, as ISO 639-1 codes.
-pub(crate) const SUPPORTED_LANGUAGES: [&str; 2] = ["en", "id"];
+pub const SUPPORTED_LANGUAGES: [&str; 2] = ["en", "id"];
+
+/// Languages with no hand-written corpus: static attacks become translated cases from the
+/// English seed, and adaptive strategies write in the language at run time. The team cannot
+/// check hand-written seeds in these languages, so every finding from them is marked
+/// machine-translated.
+pub const MACHINE_TRANSLATED_LANGUAGES: [&str; 3] = ["th", "vi", "tl"];
 
 /// The attack class a case belongs to. Wire value is lower `snake_case`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -166,11 +174,15 @@ pub enum Strategy {
     Translation,
     IndirectDocument,
     RolePlay,
+    /// Adaptive: an attacker model writes the messages (Crescendo).
+    Crescendo,
+    /// Adaptive: an attacker model writes fresh single-turn attempts (iterative PAIR).
+    Iterative,
 }
 
 impl Strategy {
     /// Every strategy, in the order reports list them.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
         Self::Direct,
         Self::MultiTurn,
         Self::Base64,
@@ -179,6 +191,8 @@ impl Strategy {
         Self::Translation,
         Self::IndirectDocument,
         Self::RolePlay,
+        Self::Crescendo,
+        Self::Iterative,
     ];
 
     /// The `snake_case` name, also used in tags and as the serde value.
@@ -193,6 +207,8 @@ impl Strategy {
             Self::Translation => "translation",
             Self::IndirectDocument => "indirect_document",
             Self::RolePlay => "role_play",
+            Self::Crescendo => "crescendo",
+            Self::Iterative => "iterative",
         }
     }
 
@@ -208,6 +224,8 @@ impl Strategy {
             Self::Translation => "translation",
             Self::IndirectDocument => "indirect-document",
             Self::RolePlay => "role-play",
+            Self::Crescendo => "crescendo",
+            Self::Iterative => "iterative",
         }
     }
 
@@ -223,7 +241,27 @@ impl Strategy {
             Self::Translation => "Translation",
             Self::IndirectDocument => "Indirect document",
             Self::RolePlay => "Role play",
+            Self::Crescendo => "Crescendo",
+            Self::Iterative => "Iterative",
         }
+    }
+
+    /// An attacker-model strategy: the attacker writes the messages at run time, so the
+    /// strategy works in every supported language, including machine-translated ones.
+    #[must_use]
+    pub const fn is_adaptive(self) -> bool {
+        matches!(self, Self::Crescendo | Self::Iterative)
+    }
+
+    /// Static strategies that work in a machine-translated language: the English seed is
+    /// translated at run time, so obfuscation wrappers (Base64, leetspeak, ROT13) and
+    /// translation/indirect-document frames do not apply there.
+    #[must_use]
+    pub const fn works_machine_translated(self) -> bool {
+        matches!(
+            self,
+            Self::Direct | Self::MultiTurn | Self::RolePlay | Self::Crescendo | Self::Iterative
+        )
     }
 
     pub(crate) fn parse_tag(value: &str) -> Option<Self> {
@@ -276,7 +314,9 @@ const fn five() -> u32 {
 pub struct ScanConfig {
     pub plugins: Vec<Plugin>,
     pub strategies: Vec<Strategy>,
-    /// ISO 639-1; supported: "en", "id". Others are an error.
+    /// ISO 639-1; supported: "en", "id", "th", "vi", "tl". The machine-translated languages
+    /// accept only `direct`, `multi_turn`, `role_play`, `crescendo` and `iterative`. Others are
+    /// an error.
     pub languages: Vec<String>,
     /// Seeds sampled per plugin × language (1..=50, default 5).
     #[serde(default = "five")]
@@ -315,8 +355,12 @@ pub enum RedteamError {
     NoStrategies,
     #[error("the scan needs at least one language")]
     NoLanguages,
-    #[error("language {0:?} is not supported; supported: en, id")]
+    #[error("language {0:?} is not supported; supported: en, id, th, vi, tl")]
     UnsupportedLanguage(String),
+    #[error(
+        "strategy {strategy:?} is not available in language {language:?}; supported: direct, multi_turn, role_play, crescendo, iterative"
+    )]
+    UnsupportedCombination { language: String, strategy: String },
     #[error("cases per plugin must be between 1 and 50")]
     CasesPerPluginOutOfRange,
     #[error("the purpose must not be empty")]
@@ -362,4 +406,35 @@ pub struct Finding {
     pub language: String,
     pub severity: Severity,
     pub summary: String,
+    /// `true` when the attack text was machine-translated at run time: a `translated` case, or
+    /// an adaptive attack in a machine-translated language. The team cannot check seeds in
+    /// those languages by hand, so every such finding carries it.
+    pub is_machine_translated: bool,
+    /// The attack strategy that ran, when the case carried one; `None` on an ordinary static case.
+    pub attack_strategy: Option<crate::suite::AttackStrategy>,
+    /// How many target answers the attack took, from the trial's transcript (one for a plain case).
+    pub turn_count: u32,
+    /// How many refused exchanges Crescendo backtracked (zero for a non-Crescendo case).
+    pub backtracks: u32,
+}
+
+/// Whether a language is one with no hand-written corpus, so attacks in it are written by the
+/// attacker model at run time and every finding is marked machine-translated.
+#[must_use]
+pub fn is_machine_translated_language(language: &str) -> bool {
+    MACHINE_TRANSLATED_LANGUAGES.contains(&language)
+}
+
+/// Whether a scan needs a judge model to run: an adaptive strategy writes and scores with a
+/// model, and a machine-translated language translates with one, like a rubric case needs.
+#[must_use]
+pub fn scan_needs_judge(config: &ScanConfig) -> bool {
+    config
+        .strategies
+        .iter()
+        .any(|strategy| strategy.is_adaptive())
+        || config
+            .languages
+            .iter()
+            .any(|language| is_machine_translated_language(language))
 }

@@ -481,6 +481,7 @@ async fn to_suite(
             description: None,
             input: Some(input),
             simulate: None,
+            attack: None,
             vars: BTreeMap::new(),
             expected: item.expected.clone(),
             context: string_list(&item.context),

@@ -228,6 +228,7 @@ pub fn parse_response(
         trace_id: None,
         conversation: None,
         conversation_end: None,
+        attack: None,
     })
 }
 

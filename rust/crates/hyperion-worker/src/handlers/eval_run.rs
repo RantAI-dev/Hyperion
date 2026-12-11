@@ -336,15 +336,15 @@ pub(super) async fn execute(
             return Err(error);
         }
     };
-    let (judge, simulator) = match &judge_row {
-        Some(row) => match crate::judges::build_pair_with_client(
+    let (judge, simulator, attacker) = match &judge_row {
+        Some(row) => match crate::judges::build_triple_with_client(
             row,
             &secrets,
             worker.client.clone(),
             worker.config.egress.clone(),
             Arc::clone(&prices),
         ) {
-            Ok(pair) => pair,
+            Ok(triple) => triple,
             Err(error) => {
                 let mut tx = worker.db.tenant(org_id).await.map_err(JobError::from)?;
                 fail_run(&mut tx, org_id, run.id, "internal").await?;
@@ -352,7 +352,7 @@ pub(super) async fn execute(
                 return Err(error);
             }
         },
-        None => (None, None),
+        None => (None, None, None),
     };
     // Only an HTTP scorer runs here: a script assertion smuggled past the API is refused as a
     // trial error by the runner, because no scorer in this list supports it.
@@ -413,14 +413,14 @@ pub(super) async fn execute(
         Arc::clone(&cancelled),
     );
     let watcher = observer.watch_cancellation();
-    let runner = match simulator {
-        Some(simulator) => Runner::new(target, judge, Arc::clone(&prices))
-            .with_code_scorers(vec![code_scorer])
-            .with_simulator(simulator),
-        None => {
-            Runner::new(target, judge, Arc::clone(&prices)).with_code_scorers(vec![code_scorer])
-        }
-    };
+    let mut runner =
+        Runner::new(target, judge, Arc::clone(&prices)).with_code_scorers(vec![code_scorer]);
+    if let Some(simulator) = simulator {
+        runner = runner.with_simulator(simulator);
+    }
+    if let Some(attacker) = attacker {
+        runner = runner.with_attacker(attacker);
+    }
     let result = runner.run(&plan, &observer).await;
     watcher.abort();
     let mut report = match result {

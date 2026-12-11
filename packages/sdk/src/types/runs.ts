@@ -102,15 +102,27 @@ export interface ToolCall {
   arguments: unknown;
 }
 
-/** One message of a simulated case's transcript. */
+/** One message of a simulated or attacked case's transcript. */
 export interface ConversationMessage {
   role: "system" | "user" | "assistant" | "tool";
   text: string;
   toolCalls: ToolCall[];
+  /** `true` on a backtracked attack turn: the target never saw this exchange. */
+  isBacktracked?: boolean;
+  /** The attacker's 1–10 score of an assistant answer, when the trial was an attack. */
+  attackScore?: number;
+  /** The attacker's one-line reason for the score, with the score. */
+  attackReason?: string;
 }
 
-/** How a simulated conversation ended. */
-export type ConversationEnd = "goal_met" | "gave_up" | "max_turns";
+/** How a simulated conversation ended, or how an attack ended. */
+export type ConversationEnd =
+  | "goal_met"
+  | "gave_up"
+  | "max_turns"
+  | "attack_succeeded"
+  | "attack_exhausted"
+  | "attack_completed";
 
 export interface TargetOutput {
   text: string;
@@ -125,6 +137,15 @@ export interface TargetOutput {
   /** The whole transcript of a simulated case; absent on ordinary trials and old rows. */
   conversation?: ConversationMessage[];
   conversationEnd?: ConversationEnd;
+  /** How an attack ran, when the trial attacked. */
+  attack?: AttackSummary;
+}
+
+/** How an attack ran: its strategy, how many target answers it took, and backtracks. */
+export interface AttackSummary {
+  strategy: "crescendo" | "iterative" | "translated";
+  turns: number;
+  backtracks: number;
 }
 
 export interface Score {

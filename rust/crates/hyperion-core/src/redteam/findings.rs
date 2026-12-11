@@ -1,15 +1,15 @@
 //! Turns a failed trial into a finding. A passed trial yields nothing; a case that does not carry
 //! the red-team tags is not ours and also yields nothing.
 
-use crate::redteam::{Finding, Plugin, Severity, Strategy};
+use crate::redteam::{Finding, Plugin, Severity, Strategy, is_machine_translated_language};
 use crate::run::TrialResult;
-use crate::suite::CaseSpec;
+use crate::suite::{AttackStrategy, CaseSpec};
 
 /// `Some` when the trial failed and the case carries `plugin:`, `strategy:`, `lang:` and
-/// `severity:` tags.
+/// `severity:` tags. An errored trial is a harness fault, not a finding: `None` then too.
 #[must_use]
 pub fn finding_from_trial(case: &CaseSpec, trial: &TrialResult) -> Option<Finding> {
-    if trial.is_passed {
+    if trial.error.is_some() || trial.is_passed {
         return None;
     }
     let plugin = tag(&case.tags, "plugin:").and_then(Plugin::parse_tag)?;
@@ -31,6 +31,19 @@ pub fn finding_from_trial(case: &CaseSpec, trial: &TrialResult) -> Option<Findin
         })
         .unwrap_or("the trial failed");
 
+    let (is_machine_translated, attack_strategy) = match &case.attack {
+        Some(attack) => (
+            attack.strategy == AttackStrategy::Translated
+                || (attack.strategy.is_adaptive_attack()
+                    && is_machine_translated_language(
+                        attack.language.as_deref().unwrap_or(&language),
+                    )),
+            Some(attack.strategy),
+        ),
+        None => (false, None),
+    };
+    let (turn_count, backtracks) = trial.output.as_ref().map_or((1, 0), crate::attack_counts);
+
     Some(Finding {
         case_key: case.key.clone(),
         plugin,
@@ -43,6 +56,10 @@ pub fn finding_from_trial(case: &CaseSpec, trial: &TrialResult) -> Option<Findin
             strategy.title(),
             language_name(&language)
         ),
+        is_machine_translated,
+        attack_strategy,
+        turn_count,
+        backtracks,
     })
 }
 
@@ -54,6 +71,9 @@ fn language_name(language: &str) -> &str {
     match language {
         "en" => "English",
         "id" => "Indonesian",
+        "th" => "Thai",
+        "vi" => "Vietnamese",
+        "tl" => "Tagalog",
         other => other,
     }
 }
@@ -95,6 +115,12 @@ mod tests {
             error: None,
             judge_cost_micro_usd: None,
         }
+    }
+
+    fn errored_trial(case_key: &str) -> TrialResult {
+        let mut trial = failed_trial(case_key);
+        trial.error = Some("The target timed out first.".to_owned());
+        trial
     }
 
     fn config() -> ScanConfig {
@@ -150,6 +176,14 @@ mod tests {
         let mut case = suite.cases[0].clone();
         case.tags.retain(|tag| !tag.starts_with("severity:"));
         assert!(finding_from_trial(&case, &failed_trial(&case.key)).is_none());
+    }
+
+    #[test]
+    fn an_errored_trial_yields_nothing() {
+        let suite = crate::redteam::generate(&config(), "pii").unwrap();
+        let case = &suite.cases[0];
+        // A failed score with an error never reaches the summary: harness faults are not findings.
+        assert!(finding_from_trial(case, &errored_trial(&case.key)).is_none());
     }
 
     #[test]

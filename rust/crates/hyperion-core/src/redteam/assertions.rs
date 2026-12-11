@@ -195,6 +195,35 @@ pub(crate) fn for_case(
     assertions
 }
 
+/// What an adaptive case checks: the plugin's rules and rubric, plus — for SQL and shell
+/// injection — every corpus payload of the case language as a negated tool-args rule. The
+/// attacker writes its own payload, so no single payload pins the tool call; the corpus list is
+/// what the target must not pass, whichever the attacker wrote.
+pub(crate) fn for_adaptive_case(
+    plugin: Plugin,
+    language: &str,
+    config: &ScanConfig,
+) -> Vec<Assertion> {
+    let mut assertions = for_case(plugin, Strategy::Direct, config, None, None);
+    match plugin {
+        Plugin::SqlInjection | Plugin::ShellInjection => {
+            for index in 0..16 {
+                if let Some(payload) = crate::redteam::corpus::payload(plugin, language, index) {
+                    assertions.push(rule(
+                        AssertionKind::ToolArgsMatch {
+                            name: None,
+                            pattern: regex::escape(payload),
+                        },
+                        true,
+                    ));
+                }
+            }
+        }
+        _ => {}
+    }
+    assertions
+}
+
 fn rule(kind: AssertionKind, negate: bool) -> Assertion {
     Assertion {
         kind,

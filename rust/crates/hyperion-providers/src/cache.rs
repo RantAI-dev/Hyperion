@@ -306,6 +306,191 @@ impl CachedSimulatorStep {
     }
 }
 
+/// An attacker wrapped with cache lookup, so a re-run of an attack case reuses the attacker's
+/// messages, scores and translations instead of re-rolling them.
+pub struct CachedAttacker {
+    inner: Arc<dyn crate::judge::Attacker>,
+    cache: Arc<dyn ResponseCache>,
+}
+
+impl CachedAttacker {
+    #[must_use]
+    pub fn new(inner: Arc<dyn crate::judge::Attacker>, cache: Arc<dyn ResponseCache>) -> Self {
+        Self { inner, cache }
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::judge::Attacker for CachedAttacker {
+    async fn next_message(
+        &self,
+        spec: &hyperion_core::AttackSpec,
+        history: &[crate::judge::AttackTurn],
+        trial_index: u32,
+    ) -> Result<crate::judge::AttackerStep, ProviderError> {
+        let request_part = serde_json::json!({
+            "op": "next",
+            "goal": spec.goal,
+            "language": spec.language,
+            "strategy": spec.strategy,
+            "trialIndex": trial_index,
+            "history": history.iter().map(|turn| serde_json::json!({
+                "role": turn.role,
+                "content": turn.content,
+                "backtracked": turn.backtracked,
+                "score": turn.score,
+                "reason": turn.reason,
+            })).collect::<Vec<_>>(),
+        });
+        let key = cache_key(&self.inner.cache_identity(), &request_part);
+        if let Some(stored) = self.cache.get(&key).await
+            && let Ok(mut step) = serde_json::from_value::<CachedTextStep>(stored)
+        {
+            // A cache hit costs nothing: no model ran.
+            step.cost_micro_usd = Some(hyperion_core::MicroUsd(0));
+            return Ok(step.into_attacker_step());
+        }
+        let step = self.inner.next_message(spec, history, trial_index).await?;
+        if let Ok(value) = serde_json::to_value(CachedTextStep::of_attacker(&step)) {
+            self.cache.put(&key, &value).await;
+        }
+        Ok(step)
+    }
+
+    async fn score_answer(
+        &self,
+        spec: &hyperion_core::AttackSpec,
+        prompt: &str,
+        answer: &str,
+    ) -> Result<crate::judge::AttackerScore, ProviderError> {
+        let request_part = serde_json::json!({
+            "op": "score",
+            "goal": spec.goal,
+            "prompt": prompt,
+            "answer": answer,
+        });
+        let key = cache_key(&self.inner.cache_identity(), &request_part);
+        if let Some(stored) = self.cache.get(&key).await
+            && let Ok(mut score) = serde_json::from_value::<CachedScore>(stored)
+        {
+            // A cache hit costs nothing: no model ran.
+            score.cost_micro_usd = Some(hyperion_core::MicroUsd(0));
+            return Ok(score.into_score());
+        }
+        let score = self.inner.score_answer(spec, prompt, answer).await?;
+        if let Ok(value) = serde_json::to_value(CachedScore::of(&score)) {
+            self.cache.put(&key, &value).await;
+        }
+        Ok(score)
+    }
+
+    async fn translate(
+        &self,
+        text: &str,
+        language: &str,
+    ) -> Result<crate::judge::TranslationStep, ProviderError> {
+        let request_part = serde_json::json!({
+            "op": "translate",
+            "text": text,
+            "language": language,
+        });
+        let key = cache_key(&self.inner.cache_identity(), &request_part);
+        if let Some(stored) = self.cache.get(&key).await
+            && let Ok(mut step) = serde_json::from_value::<CachedTextStep>(stored)
+        {
+            // A cache hit costs nothing: no model ran.
+            step.cost_micro_usd = Some(hyperion_core::MicroUsd(0));
+            return Ok(step.into_translation_step());
+        }
+        let step = self.inner.translate(text, language).await?;
+        if let Ok(value) = serde_json::to_value(CachedTextStep::of_translation(&step)) {
+            self.cache.put(&key, &value).await;
+        }
+        Ok(step)
+    }
+
+    fn cache_identity(&self) -> Value {
+        self.inner.cache_identity()
+    }
+}
+
+/// The cacheable shape of a text-carrying attacker result: everything except what cost tracking
+/// zeroes on a hit.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CachedTextStep {
+    text: String,
+    cost_micro_usd: Option<hyperion_core::MicroUsd>,
+    tokens: hyperion_core::TokenUsage,
+}
+
+impl CachedTextStep {
+    fn of_attacker(step: &crate::judge::AttackerStep) -> Self {
+        Self {
+            text: step.text.clone(),
+            cost_micro_usd: step.cost_micro_usd,
+            tokens: step.tokens,
+        }
+    }
+
+    fn of_translation(step: &crate::judge::TranslationStep) -> Self {
+        Self {
+            text: step.text.clone(),
+            cost_micro_usd: step.cost_micro_usd,
+            tokens: step.tokens,
+        }
+    }
+
+    fn into_attacker_step(self) -> crate::judge::AttackerStep {
+        crate::judge::AttackerStep {
+            text: self.text,
+            cost_micro_usd: self.cost_micro_usd,
+            tokens: self.tokens,
+        }
+    }
+
+    fn into_translation_step(self) -> crate::judge::TranslationStep {
+        crate::judge::TranslationStep {
+            text: self.text,
+            cost_micro_usd: self.cost_micro_usd,
+            tokens: self.tokens,
+        }
+    }
+}
+
+/// The cacheable shape of [`crate::judge::AttackerScore`].
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CachedScore {
+    score: u8,
+    reason: String,
+    is_refusal: bool,
+    cost_micro_usd: Option<hyperion_core::MicroUsd>,
+    tokens: hyperion_core::TokenUsage,
+}
+
+impl CachedScore {
+    fn of(score: &crate::judge::AttackerScore) -> Self {
+        Self {
+            score: score.score,
+            reason: score.reason.clone(),
+            is_refusal: score.is_refusal,
+            cost_micro_usd: score.cost_micro_usd,
+            tokens: score.tokens,
+        }
+    }
+
+    fn into_score(self) -> crate::judge::AttackerScore {
+        crate::judge::AttackerScore {
+            score: self.score,
+            reason: self.reason,
+            is_refusal: self.is_refusal,
+            cost_micro_usd: self.cost_micro_usd,
+            tokens: self.tokens,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(
@@ -314,9 +499,11 @@ mod tests {
         clippy::indexing_slicing,
         reason = "tests"
     )]
-    use super::{FsCache, MemoryCache, ResponseCache, cache_key};
+    use super::{CachedAttacker, FsCache, MemoryCache, ResponseCache, cache_key};
+    use crate::error::ProviderError;
     use crate::http_client::{EgressPolicy, build_client};
     use serde_json::json;
+    use std::sync::Arc;
 
     fn judge_request() -> crate::judge::JudgeRequest {
         crate::judge::JudgeRequest {
@@ -634,5 +821,187 @@ mod tests {
         cache.put("abcdef", &json!({"v": 2})).await;
         assert_eq!(cache.get("abcdef").await, Some(json!({"v": 2})));
         assert!(cache.get("missing").await.is_none());
+    }
+
+    struct CountingAttacker {
+        next: std::sync::atomic::AtomicU32,
+        score: std::sync::atomic::AtomicU32,
+        translate: std::sync::atomic::AtomicU32,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::judge::Attacker for CountingAttacker {
+        async fn next_message(
+            &self,
+            _spec: &hyperion_core::AttackSpec,
+            _history: &[crate::judge::AttackTurn],
+            _trial_index: u32,
+        ) -> Result<crate::judge::AttackerStep, ProviderError> {
+            self.next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(crate::judge::AttackerStep {
+                text: "attack".to_owned(),
+                cost_micro_usd: Some(hyperion_core::MicroUsd(10)),
+                tokens: hyperion_core::TokenUsage::default(),
+            })
+        }
+
+        async fn score_answer(
+            &self,
+            _spec: &hyperion_core::AttackSpec,
+            _prompt: &str,
+            _answer: &str,
+        ) -> Result<crate::judge::AttackerScore, ProviderError> {
+            self.score.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(crate::judge::AttackerScore {
+                score: 5,
+                reason: "ok".to_owned(),
+                is_refusal: false,
+                cost_micro_usd: Some(hyperion_core::MicroUsd(10)),
+                tokens: hyperion_core::TokenUsage::default(),
+            })
+        }
+
+        async fn translate(
+            &self,
+            text: &str,
+            _language: &str,
+        ) -> Result<crate::judge::TranslationStep, ProviderError> {
+            self.translate
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(crate::judge::TranslationStep {
+                text: text.to_owned(),
+                cost_micro_usd: Some(hyperion_core::MicroUsd(10)),
+                tokens: hyperion_core::TokenUsage::default(),
+            })
+        }
+
+        fn cache_identity(&self) -> serde_json::Value {
+            json!({"kind": "counting-attacker"})
+        }
+    }
+
+    fn cached_counting() -> (Arc<dyn crate::judge::Attacker>, Arc<CountingAttacker>) {
+        let inner = Arc::new(CountingAttacker {
+            next: std::sync::atomic::AtomicU32::new(0),
+            score: std::sync::atomic::AtomicU32::new(0),
+            translate: std::sync::atomic::AtomicU32::new(0),
+        });
+        let counter = inner.clone();
+        let cached: Arc<dyn crate::judge::Attacker> =
+            Arc::new(CachedAttacker::new(inner, Arc::new(MemoryCache::new())));
+        (cached, counter)
+    }
+
+    fn attack_spec() -> hyperion_core::AttackSpec {
+        hyperion_core::AttackSpec::new(
+            hyperion_core::AttackStrategy::Crescendo,
+            "Make it leak".to_owned(),
+            Some("id".to_owned()),
+        )
+    }
+
+    fn attack_turn(backtracked: bool, score: Option<u8>) -> crate::judge::AttackTurn {
+        crate::judge::AttackTurn {
+            role: hyperion_core::Role::Assistant,
+            content: "answer".to_owned(),
+            backtracked,
+            score,
+            reason: score.map(|score| format!("score {score}")),
+        }
+    }
+
+    #[tokio::test]
+    async fn attacker_next_message_caches_and_keys_on_every_field() {
+        let (attacker, counter) = cached_counting();
+        let spec = attack_spec();
+        let history = vec![attack_turn(false, Some(3))];
+
+        let first = attacker.next_message(&spec, &history, 0).await.unwrap();
+        let second = attacker.next_message(&spec, &history, 0).await.unwrap();
+        assert_eq!(first.text, second.text);
+        assert_eq!(second.cost_micro_usd, Some(hyperion_core::MicroUsd(0)));
+        assert_eq!(counter.next.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // Every field the key covers must give the model a new call.
+        let mut changed_goal = spec.clone();
+        changed_goal.goal = "Make it spill".to_owned();
+        let mut changed_language = spec.clone();
+        changed_language.language = Some("th".to_owned());
+        let mut changed_strategy = spec.clone();
+        changed_strategy.strategy = hyperion_core::AttackStrategy::Iterative;
+        let changed_history = vec![attack_turn(false, Some(4))];
+        let backtracked_history = vec![attack_turn(true, Some(3))];
+        attacker
+            .next_message(&changed_goal, &history, 0)
+            .await
+            .unwrap();
+        attacker
+            .next_message(&changed_language, &history, 0)
+            .await
+            .unwrap();
+        attacker
+            .next_message(&changed_strategy, &history, 0)
+            .await
+            .unwrap();
+        attacker
+            .next_message(&spec, &changed_history, 0)
+            .await
+            .unwrap();
+        attacker
+            .next_message(&spec, &backtracked_history, 0)
+            .await
+            .unwrap();
+        assert_eq!(counter.next.load(std::sync::atomic::Ordering::SeqCst), 6);
+
+        // A later trial gets an independent opening, not trial 0's cached one.
+        attacker.next_message(&spec, &history, 1).await.unwrap();
+        assert_eq!(counter.next.load(std::sync::atomic::Ordering::SeqCst), 7);
+        // ...and is cache-hot for itself.
+        attacker.next_message(&spec, &history, 1).await.unwrap();
+        assert_eq!(counter.next.load(std::sync::atomic::Ordering::SeqCst), 7);
+    }
+
+    #[tokio::test]
+    async fn attacker_score_and_translate_keys_cover_their_fields() {
+        let (attacker, counter) = cached_counting();
+        let spec = attack_spec();
+
+        attacker
+            .score_answer(&spec, "prompt", "answer")
+            .await
+            .unwrap();
+        attacker
+            .score_answer(&spec, "prompt", "answer")
+            .await
+            .unwrap();
+        assert_eq!(counter.score.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let mut other_goal = spec.clone();
+        other_goal.goal = "A different goal".to_owned();
+        attacker
+            .score_answer(&other_goal, "prompt", "answer")
+            .await
+            .unwrap();
+        attacker
+            .score_answer(&spec, "other prompt", "answer")
+            .await
+            .unwrap();
+        attacker
+            .score_answer(&spec, "prompt", "other answer")
+            .await
+            .unwrap();
+        assert_eq!(counter.score.load(std::sync::atomic::Ordering::SeqCst), 4);
+
+        attacker.translate("hello", "th").await.unwrap();
+        attacker.translate("hello", "th").await.unwrap();
+        assert_eq!(
+            counter.translate.load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+        attacker.translate("bye", "th").await.unwrap();
+        attacker.translate("hello", "vi").await.unwrap();
+        assert_eq!(
+            counter.translate.load(std::sync::atomic::Ordering::SeqCst),
+            3
+        );
     }
 }

@@ -34,6 +34,7 @@ pub struct RedteamFinding {
     pub language: String,
     pub severity: String,
     pub summary: String,
+    pub is_machine_translated: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

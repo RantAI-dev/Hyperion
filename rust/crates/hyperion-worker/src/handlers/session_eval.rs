@@ -54,6 +54,7 @@ pub async fn handle(worker: &Worker, job: &ClaimedJob, session_id: &str) -> Resu
         description: None,
         input: Some(CaseInput::Messages(conversation.messages.clone())),
         simulate: None,
+        attack: None,
         vars: BTreeMap::new(),
         expected: None,
         context: Vec::new(),

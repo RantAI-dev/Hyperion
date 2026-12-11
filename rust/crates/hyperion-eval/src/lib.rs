@@ -5,6 +5,7 @@
 //! a finished run into JSON, JUnit XML or a standalone HTML page, so the CLI and the API serve the
 //! same report.
 use std::sync::Arc;
+mod attack;
 mod error;
 mod observer;
 mod plan;
@@ -12,6 +13,8 @@ pub mod report;
 mod runner;
 mod time;
 
+#[cfg(test)]
+mod attack_tests;
 #[cfg(test)]
 mod simulate_tests;
 #[cfg(test)]
@@ -25,9 +28,11 @@ pub use plan::{Estimate, RunPlan, estimate};
 pub use report::{RunReport, finish, required_keys};
 pub use runner::Runner;
 
-/// The judge that scores assertions and the simulated user that plays the user of a simulated
-/// case, both from the same configuration. Shared by the CLI and the worker.
-pub type JudgeAndSimulator = (
+/// The judge that scores assertions, the simulated user that plays the user of a simulated case,
+/// and the attacker that plays the attacker of an attack case, all from the same model
+/// configuration. Shared by the CLI and the worker.
+pub type JudgeAndSimulatorAttacker = (
     Option<Arc<dyn hyperion_providers::Judge>>,
     Option<Arc<dyn hyperion_providers::Simulator>>,
+    Option<Arc<dyn hyperion_providers::Attacker>>,
 );

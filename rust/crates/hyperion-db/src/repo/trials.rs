@@ -171,6 +171,23 @@ pub async fn list(
     Ok(trials)
 }
 
+/// Only the trials with the given ids: enough for a scan detail that joins findings to their
+/// transcripts without paging through a whole run.
+pub async fn list_by_ids(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    ids: &[Uuid],
+) -> Result<Vec<Trial>, DbError> {
+    let trials = sqlx::query_as::<_, Trial>(
+        "select * from trials where org_id = $1 and id = any($2) order by case_key, index",
+    )
+    .bind(org_id)
+    .bind(ids)
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(trials)
+}
+
 /// One trial with the scores that point at it.
 ///
 /// # Errors
