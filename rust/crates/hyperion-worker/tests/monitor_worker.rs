@@ -444,6 +444,55 @@ async fn one_bad_slo_does_not_stop_the_healthy_one() {
 }
 
 #[tokio::test]
+async fn a_cost_slo_records_that_its_value_is_a_lower_bound() {
+    let fixture = Fixture::new().await;
+    fixture.trace("trace-priced", "fine", None).await;
+    fixture.trace("trace-unpriced", "fine", None).await;
+    {
+        let mut tx = fixture.db().tenant(fixture.org).await.unwrap();
+        sqlx::query("update traces set cost_micro_usd = 30 where trace_id = 'trace-priced'")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+    let slo = fixture.slo("cost_per_trace_micro_usd", "lte", 10.0).await;
+    let config = WorkerConfig::for_test("postgres://unused");
+
+    let evaluated = schedule::evaluate_slos(fixture.db(), &config)
+        .await
+        .unwrap();
+    assert_eq!(evaluated, 1);
+
+    let mut tx = fixture.db().tenant(fixture.org).await.unwrap();
+    let row =
+        sqlx::query_as::<_, hyperion_db::models::monitor::Slo>("select * from slos where id = $1")
+            .bind(slo)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    let alert = sqlx::query_as::<_, Alert>("select * from alerts where slo_id = $1")
+        .bind(slo)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(row.state, "breached");
+    assert_eq!(
+        row.last_value,
+        Some(30.0),
+        "the mean counts the priced trace only"
+    );
+    assert!(
+        row.is_value_partial,
+        "an unpriced trace makes the mean a lower bound"
+    );
+    assert_eq!(alert.value, Some(30.0));
+    assert!(alert.is_value_partial);
+    fixture.drop().await;
+}
+
+#[tokio::test]
 async fn every_delivery_of_one_event_carries_its_own_occurred_at() {
     let fixture = Fixture::new().await;
     let server = MockServer::start().await;

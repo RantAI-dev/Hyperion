@@ -85,17 +85,7 @@ async fn a_scan_needs_confirmation_a_known_catalog_and_queues_one_job() {
         .app
         .post(&path, unknown, Auth::Cookie(&setup.cookie))
         .await;
-    assert_eq!(bad.status, StatusCode::BAD_REQUEST, "{}", bad.body);
-    assert_eq!(bad.code(), "invalid_request");
-    let body = bad.json();
-    let fields: Vec<&str> = body["error"]["errors"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|error| error["field"].as_str())
-        .collect();
-    assert!(fields.contains(&"plugins[1]"), "{fields:?}");
-    assert!(fields.contains(&"languages[1]"), "{fields:?}");
+    bad.assert_invalid_fields(&["/plugins/1", "/languages/1"]);
 
     let created = setup
         .app
@@ -265,16 +255,7 @@ async fn the_catalog_lists_plugins_strategies_and_languages() {
         .app
         .get(&format!("{path}?locale=xx"), Auth::Cookie(&setup.cookie))
         .await;
-    assert_eq!(unknown.status, StatusCode::BAD_REQUEST, "{}", unknown.body);
-    assert_eq!(unknown.code(), "invalid_request");
-    let unknown_body = unknown.json();
-    let fields: Vec<&str> = unknown_body["error"]["errors"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|error| error["field"].as_str())
-        .collect();
-    assert!(fields.contains(&"locale"), "{fields:?}");
+    unknown.assert_invalid_fields(&["locale"]);
     for (english, translated) in body["plugins"]
         .as_array()
         .unwrap()

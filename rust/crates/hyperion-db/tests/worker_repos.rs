@@ -117,6 +117,7 @@ async fn indicators_use_production_traces_inside_the_window_only() {
     let rate = traces::indicator(&mut a, org_a, project_a, None, 60, "error_rate")
         .await
         .unwrap()
+        .value
         .unwrap();
     assert!(
         (rate - 0.5).abs() < 1e-9,
@@ -125,7 +126,8 @@ async fn indicators_use_production_traces_inside_the_window_only() {
     let p95 = traces::indicator(&mut a, org_a, project_a, None, 60, "latency_p95_ms")
         .await
         .unwrap();
-    assert_eq!(p95, Some(100.0));
+    assert_eq!(p95.value, Some(100.0));
+    assert!(!p95.is_partial);
     let evaluator = Uuid::now_v7();
     sqlx::query(
         "insert into scores
@@ -142,13 +144,15 @@ async fn indicators_use_production_traces_inside_the_window_only() {
     assert_eq!(
         traces::indicator(&mut a, org_a, project_a, None, 60, "online_pass_rate")
             .await
-            .unwrap(),
+            .unwrap()
+            .value,
         Some(1.0)
     );
     assert_eq!(
         traces::indicator(&mut a, org_a, project_a, None, 60, "online_metric:quality")
             .await
-            .unwrap(),
+            .unwrap()
+            .value,
         Some(0.8)
     );
     assert!(
@@ -176,6 +180,7 @@ async fn indicators_use_production_traces_inside_the_window_only() {
         )
         .await
         .unwrap()
+        .value
         .is_some(),
         "the cost indicator is the contract's spelling"
     );
@@ -186,10 +191,57 @@ async fn indicators_use_production_traces_inside_the_window_only() {
         traces::indicator(&mut b, org_b, project_b, None, 60, "error_rate")
             .await
             .unwrap()
+            .value
             .is_none(),
         "another tenant has no traces here"
     );
     b.commit().await.unwrap();
+    test.drop_db().await;
+}
+
+#[tokio::test]
+async fn a_cost_indicator_over_an_unpriced_trace_is_a_lower_bound() {
+    let test = TestDb::new().await;
+    let (org, project) = seed_org(&test.db, "org").await;
+    let mut tx = tx(&test, org).await;
+    insert_trace(&mut tx, org, project, "t-priced", "ok", "1 minute").await;
+    sqlx::query(
+        "insert into traces
+           (id, org_id, project_id, trace_id, name, status, started_at, duration_ms, cost_micro_usd)
+         values ($1, $2, $3, 't-unpriced', 'trace', 'ok', now() - '1 minute'::interval, 100, null)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(org)
+    .bind(project)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+
+    let cost = traces::indicator(&mut tx, org, project, None, 60, "cost_per_trace_micro_usd")
+        .await
+        .unwrap();
+    assert_eq!(
+        cost.value,
+        Some(5.0),
+        "the mean counts the priced trace only"
+    );
+    assert!(
+        cost.is_partial,
+        "an unpriced trace makes the priced mean a lower bound"
+    );
+
+    // With no priced trace, there is no value at all, but it is still a lower bound of nothing.
+    sqlx::query("update traces set cost_micro_usd = null where trace_id = 't-priced'")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let unpriced = traces::indicator(&mut tx, org, project, None, 60, "cost_per_trace_micro_usd")
+        .await
+        .unwrap();
+    assert_eq!(unpriced.value, None);
+    assert!(unpriced.is_partial);
+
+    tx.commit().await.unwrap();
     test.drop_db().await;
 }
 
@@ -256,7 +308,7 @@ async fn a_retried_trial_and_online_score_are_written_once() {
         judge_id: None,
         user_id: None,
         online_evaluator_id: Some(evaluator),
-        cost_micro_usd: 0,
+        cost_micro_usd: Some(0),
     };
     assert!(scores::insert_if_absent(&mut t, &score()).await.unwrap());
     assert!(!scores::insert_if_absent(&mut t, &score()).await.unwrap());
@@ -316,12 +368,12 @@ async fn a_job_can_be_released_and_an_slo_never_opens_two_alerts() {
     let due = monitors::due_slos(&mut t, org, project, 30).await.unwrap();
     assert_eq!(due.len(), 1);
     assert!(monitors::try_lock(&mut t, slo_id).await.unwrap());
-    let first = monitors::open_alert(&mut t, org, project, slo_id, Some(1.0))
+    let first = monitors::open_alert(&mut t, org, project, slo_id, Some(1.0), false)
         .await
         .unwrap();
     assert!(first.is_some());
     assert!(
-        monitors::open_alert(&mut t, org, project, slo_id, Some(1.0))
+        monitors::open_alert(&mut t, org, project, slo_id, Some(1.0), false)
             .await
             .unwrap()
             .is_none()
@@ -332,7 +384,7 @@ async fn a_job_can_be_released_and_an_slo_never_opens_two_alerts() {
             .unwrap()
             .is_some()
     );
-    monitors::set_state(&mut t, org, slo_id, "ok", Some(0.0))
+    monitors::set_state(&mut t, org, slo_id, "ok", Some(0.0), false)
         .await
         .unwrap();
     t.commit().await.unwrap();

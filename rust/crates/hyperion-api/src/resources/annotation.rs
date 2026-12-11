@@ -102,7 +102,7 @@ async fn create_queue(
     let description = request.description.unwrap_or_default().trim().to_owned();
     let rubric = rubric_value(request.rubric)?;
     let mut check = Validation::new();
-    check.name("name", &name, 200);
+    check.name("/name", &name, 200);
     check.finish()?;
 
     let mut tx = state.db().tenant(access.org_id).await?;
@@ -153,7 +153,7 @@ async fn label_item(
     access.require(Need::Write)?;
     let user = access.caller.require_user()?;
     if !request.values.is_object() {
-        return Err(AppError::field("values", "Values is a JSON object."));
+        return Err(AppError::field("/values", "Values is a JSON object."));
     }
     let mut tx = state.db().tenant(access.org_id).await?;
     let (item, queue) = resolve_item(&mut tx, &access, path.item_id).await?;
@@ -243,7 +243,7 @@ fn check_values(rubric: &Value, values: &Value) -> ApiResult<()> {
         return Ok(());
     };
     let Some(given) = values.as_object() else {
-        return Err(AppError::field("values", "Values is a JSON object."));
+        return Err(AppError::field("/values", "Values is a JSON object."));
     };
     let mut errors = Vec::new();
     for field in fields {
@@ -318,6 +318,6 @@ fn scale_range(field: &Value) -> (f64, f64) {
 fn rubric_value(rubric: Option<Value>) -> ApiResult<Value> {
     match rubric.unwrap_or_else(annotation::default_rubric) {
         Value::Array(values) => Ok(Value::Array(values)),
-        _ => Err(AppError::field("rubric", "Rubric is a list of fields.")),
+        _ => Err(AppError::field("/rubric", "Rubric is a list of fields.")),
     }
 }

@@ -33,8 +33,19 @@ pub async fn get(
     Ok(trace)
 }
 
+/// One indicator over a window.
+///
+/// `is_partial` marks a value that is a lower bound: `cost_per_trace_micro_usd` is the mean of the
+/// priced traces only, so a single trace whose model has no price row means the real mean is at
+/// least this. Other indicators always read every row they measure, so they are never partial.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Indicator {
+    pub value: Option<f64>,
+    pub is_partial: bool,
+}
+
 /// The indicator a monitor watches, over production traces (`run_id IS NULL`) that started within
-/// the last `window_minutes`. `None` when the window holds no data.
+/// the last `window_minutes`. `value` is `None` when the window holds no data.
 ///
 /// `indicator` is one of `error_rate`, `negative_feedback_rate`, `latency_p95_ms`,
 /// `cost_per_trace_micro_usd`, `online_pass_rate`, or `online_metric:<metric>`; an unknown name is
@@ -49,12 +60,33 @@ pub async fn indicator(
     target_id: Option<Uuid>,
     window_minutes: i32,
     indicator: &str,
-) -> Result<Option<f64>, DbError> {
+) -> Result<Indicator, DbError> {
     if let Some(metric) = indicator.strip_prefix("online_metric:") {
         if metric.is_empty() {
             return Err(DbError::Invalid("online metric needs a metric name"));
         }
-        return score_metric(conn, org_id, project_id, window_minutes, metric).await;
+        let value = score_metric(conn, org_id, project_id, window_minutes, metric).await?;
+        return Ok(Indicator {
+            value,
+            is_partial: false,
+        });
+    }
+    if indicator == "cost_per_trace_micro_usd" {
+        let query = format!(
+            "with t as ({PRODUCTION})
+             select avg(t.cost_micro_usd)::float8,
+                    count(*) filter (where t.cost_micro_usd is null) > 0
+             from t"
+        );
+        let (value, is_partial) =
+            sqlx::query_as::<_, (Option<f64>, bool)>(sqlx::AssertSqlSafe(query))
+                .bind(org_id)
+                .bind(project_id)
+                .bind(target_id)
+                .bind(window_minutes)
+                .fetch_one(&mut *conn)
+                .await?;
+        return Ok(Indicator { value, is_partial });
     }
     let query = match indicator {
         "error_rate" => format!(
@@ -73,10 +105,6 @@ pub async fn indicator(
              select percentile_cont(0.95) within group (order by t.duration_ms)::float8
              from t where t.duration_ms is not null"
         ),
-        "cost_per_trace_micro_usd" => format!(
-            "with t as ({PRODUCTION})
-             select avg(t.cost_micro_usd)::float8 from t"
-        ),
         "online_pass_rate" => {
             let value = sqlx::query_scalar::<_, Option<f64>>(
                 "select (count(*) filter (where is_passed))::float8 / nullif(count(*), 0)
@@ -89,7 +117,10 @@ pub async fn indicator(
             .bind(window_minutes)
             .fetch_one(&mut *conn)
             .await?;
-            return Ok(value);
+            return Ok(Indicator {
+                value,
+                is_partial: false,
+            });
         }
         "" => return Err(DbError::Invalid("empty indicator")),
         _ => return Err(DbError::Invalid("unknown indicator")),
@@ -102,7 +133,10 @@ pub async fn indicator(
         .bind(window_minutes)
         .fetch_one(&mut *conn)
         .await?;
-    Ok(value)
+    Ok(Indicator {
+        value,
+        is_partial: false,
+    })
 }
 
 async fn score_metric(

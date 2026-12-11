@@ -94,13 +94,13 @@ async fn run_playground(
     let (prepared, target_label) = match (request.target_id, request.target_config) {
         (Some(_), Some(_)) => {
             return Err(AppError::field(
-                "targetId",
+                "/targetId",
                 "Send either targetId or targetConfig, not both.",
             ));
         }
         (None, None) => {
             return Err(AppError::field(
-                "targetId",
+                "/targetId",
                 "Send targetId or targetConfig.",
             ));
         }
@@ -292,7 +292,7 @@ async fn project_secrets(
 fn provider_error(error: &ProviderError) -> AppError {
     match error {
         ProviderError::MissingSecret(_) => AppError::field(
-            "targetConfig",
+            "/targetConfig",
             "A secret this target references is not set in the project.",
         ),
         ProviderError::Config(message) if message.contains("egress blocked") => {
@@ -317,7 +317,7 @@ fn prepare(value: Value) -> ApiResult<Prepared> {
     scan_secret_names_in_value(&value, &mut secret_names);
     let config = serde_json::from_value(value).map_err(|_| {
         AppError::field(
-            "targetConfig",
+            "/targetConfig",
             "Send a kind and the config its adapter needs.",
         )
     })?;
@@ -331,7 +331,7 @@ fn config_of(target: &Target) -> ApiResult<Prepared> {
     let mut value = target.config.clone();
     let Some(map) = value.as_object_mut() else {
         return Err(AppError::field(
-            "targetId",
+            "/targetId",
             "This target's config is not a JSON object.",
         ));
     };
@@ -346,7 +346,7 @@ fn config_for_version(
     let mut value = target.config.clone();
     let Some(map) = value.as_object_mut() else {
         return Err(AppError::field(
-            "targetVersionId",
+            "/targetVersionId",
             "This target's config is not a JSON object.",
         ));
     };

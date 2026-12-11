@@ -64,7 +64,7 @@ async fn create_key(
     access.require(Need::Admin)?;
     let name = request.name.trim().to_owned();
     let mut check = Validation::new();
-    check.name("name", &name, 100);
+    check.name("/name", &name, 100);
     for (index, origin) in request.allowed_origins.iter().enumerate() {
         if !is_origin(origin) {
             check.push(

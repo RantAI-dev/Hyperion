@@ -3,10 +3,39 @@
 //! Projects store `settings.redaction.kinds`; `hyperion_core::redact_pii` turns each match into a
 //! `[REDACTED:<kind>]` marker. An empty or missing list means the project asked for no redaction.
 
-use hyperion_core::redact_pii;
+use hyperion_core::{PII_KINDS, redact_pii};
 use hyperion_db::models::project::Project;
 use hyperion_ingest::{Batch, SpanRow, TraceDelta};
 use serde_json::Value;
+
+use crate::resources::common::Validation;
+
+/// Checks each configured kind at its index under `prefix` and returns the known names in their
+/// configured order, without repeats; `None` is a value that is not a string. The guard policy
+/// validator and a project's `settings.redaction.kinds` share this one rule, so a name one accepts
+/// the other accepts, and neither stores a kind that would redact nothing.
+pub fn checked_kinds<'a>(
+    check: &mut Validation,
+    prefix: &str,
+    kinds: impl IntoIterator<Item = (usize, Option<&'a str>)>,
+) -> Vec<String> {
+    let mut kept: Vec<String> = Vec::new();
+    for (index, kind) in kinds {
+        let Some(kind) = kind else {
+            check.push(&format!("{prefix}/{index}"), "Use a redaction kind name.");
+            continue;
+        };
+        if !PII_KINDS.contains(&kind) {
+            check.push(
+                &format!("{prefix}/{index}"),
+                &format!("Use one of: {}.", PII_KINDS.join(", ")),
+            );
+        } else if !kept.iter().any(|seen| seen == kind) {
+            kept.push(kind.to_owned());
+        }
+    }
+    kept
+}
 
 /// The redaction kinds a project's settings name, in their configured order.
 #[must_use]

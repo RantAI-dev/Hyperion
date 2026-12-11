@@ -85,7 +85,7 @@ async fn upsert_org(
     let provisioner = require_provisioner(&caller)?;
     let name = request.name.trim().to_owned();
     let mut check = Validation::new();
-    check.name("name", &name, 200);
+    check.name("/name", &name, 200);
     external_id(&mut check, "externalId", &path.external_id);
     check.finish()?;
 
@@ -125,7 +125,7 @@ async fn upsert_project(
     let provisioner = require_provisioner(&caller)?;
     let name = request.name.trim().to_owned();
     let mut check = Validation::new();
-    check.name("name", &name, 200);
+    check.name("/name", &name, 200);
     external_id(&mut check, "externalId", &path.external_id);
     external_id(&mut check, "projectExternalId", &path.project_external_id);
     check.finish()?;

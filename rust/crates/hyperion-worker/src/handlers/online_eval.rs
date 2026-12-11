@@ -32,7 +32,7 @@ struct Scored {
     evaluator_id: Uuid,
     score: Score,
     judge_id: Option<Uuid>,
-    cost_micro_usd: i64,
+    cost_micro_usd: Option<i64>,
 }
 
 /// Handles one `online_eval` job.
@@ -77,7 +77,7 @@ pub async fn handle(worker: &Worker, job: &ClaimedJob) -> Result<(), JobError> {
                     case: &case,
                 },
             )
-            .map(|score| (score, None, 0))
+            .map(|score| (score, None, Some(0)))
             .ok_or_else(|| JobError::broken("the assertion is not a rule"))
         };
         match result {
@@ -256,7 +256,7 @@ async fn score_with_judge(
     trace: &Trace,
     output: &TargetOutput,
     assertion: &hyperion_core::Assertion,
-) -> Result<(Score, Option<Uuid>, i64), JobError> {
+) -> Result<(Score, Option<Uuid>, Option<i64>), JobError> {
     let Some(judge_row) = judge_row else {
         return Ok((
             Score {
@@ -267,7 +267,7 @@ async fn score_with_judge(
                 reason: Some("judge_not_configured".to_owned()),
             },
             None,
-            0,
+            Some(0),
         ));
     };
     let judge = crate::judges::build_with_client(
@@ -296,6 +296,6 @@ async fn score_with_judge(
             reason: Some(verdict.reason),
         },
         Some(judge_row.id),
-        verdict.cost_micro_usd.map_or(0, |cost| cost.0),
+        verdict.cost_micro_usd.map(|cost| cost.0),
     ))
 }

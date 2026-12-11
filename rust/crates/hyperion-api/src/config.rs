@@ -65,8 +65,8 @@ pub struct ApiConfig {
     pub embed_dir: Option<PathBuf>,
     /// `HYPERION_MAX_BODY_BYTES`: the largest request body accepted.
     pub max_body_bytes: usize,
-    /// `HYPERION_MAX_PAYLOAD_BYTES`: the longest text the guard routes accept.
-    pub max_payload_bytes: usize,
+    /// `HYPERION_GUARD_MAX_TEXT_BYTES`: the longest text the guard routes accept.
+    pub max_guard_text_bytes: usize,
     /// `HYPERION_ALLOW_INSECURE_WEBHOOKS`: whether a webhook may use `http://`.
     pub allow_insecure_webhooks: bool,
     /// `HYPERION_ALLOW_PRIVATE_NETWORKS`: whether targets may resolve to private addresses.
@@ -99,7 +99,7 @@ impl std::fmt::Debug for ApiConfig {
 const DEFAULT_LISTEN: &str = "0.0.0.0:8080";
 const DEFAULT_DATA_DIR: &str = "./.hyperion";
 const DEFAULT_MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
-const DEFAULT_MAX_PAYLOAD_BYTES: usize = 65_536;
+const DEFAULT_MAX_GUARD_TEXT_BYTES: usize = 65_536;
 
 impl ApiConfig {
     /// Reads and validates every variable. See `docs/configuration.md`.
@@ -157,23 +157,23 @@ impl ApiConfig {
             }
             None => DEFAULT_MAX_BODY_BYTES,
         };
-        let max_payload_bytes = match optional("HYPERION_MAX_PAYLOAD_BYTES")? {
+        let max_guard_text_bytes = match optional("HYPERION_GUARD_MAX_TEXT_BYTES")? {
             Some(value) => {
                 let bytes = value.parse::<usize>().map_err(|_| {
                     ConfigError::new(
-                        "HYPERION_MAX_PAYLOAD_BYTES",
+                        "HYPERION_GUARD_MAX_TEXT_BYTES",
                         "is not a whole number of bytes",
                     )
                 })?;
                 if bytes == 0 || bytes > 100 * 1024 * 1024 {
                     return Err(ConfigError::new(
-                        "HYPERION_MAX_PAYLOAD_BYTES",
+                        "HYPERION_GUARD_MAX_TEXT_BYTES",
                         "must be between 1 and 104857600",
                     ));
                 }
                 bytes
             }
-            None => DEFAULT_MAX_PAYLOAD_BYTES,
+            None => DEFAULT_MAX_GUARD_TEXT_BYTES,
         };
         let allow_insecure_webhooks = boolean("HYPERION_ALLOW_INSECURE_WEBHOOKS")?.unwrap_or(false);
         let allow_private_networks = boolean("HYPERION_ALLOW_PRIVATE_NETWORKS")?.unwrap_or(false);
@@ -188,7 +188,7 @@ impl ApiConfig {
             web_dir,
             embed_dir,
             max_body_bytes,
-            max_payload_bytes,
+            max_guard_text_bytes,
             allow_insecure_webhooks,
             allow_private_networks,
         })

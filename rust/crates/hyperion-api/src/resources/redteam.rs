@@ -78,22 +78,22 @@ async fn create_scan(
     access.require(Need::Write)?;
 
     let mut check = Validation::new();
-    check.name("purpose", request.purpose.trim(), 2_000);
+    check.name("/purpose", request.purpose.trim(), 2_000);
     if let Some(cases) = request.cases_per_plugin
         && !(1..=50).contains(&cases)
     {
-        check.push("casesPerPlugin", "Use between 1 and 50.");
+        check.push("/casesPerPlugin", "Use between 1 and 50.");
     }
 
     let plugins: Vec<Plugin> = parse_names(
-        "plugins",
+        "/plugins",
         &request.plugins,
         Plugin::ALL,
         Plugin::as_str,
         &mut check,
     );
     let strategies: Vec<Strategy> = parse_names(
-        "strategies",
+        "/strategies",
         &request.strategies,
         Strategy::ALL,
         Strategy::as_str,
@@ -101,13 +101,13 @@ async fn create_scan(
     );
     let languages = supported_languages(&request.languages, &mut check);
     if request.plugins.is_empty() {
-        check.push("plugins", "Choose at least one plugin.");
+        check.push("/plugins", "Choose at least one plugin.");
     }
     if request.strategies.is_empty() {
-        check.push("strategies", "Choose at least one strategy.");
+        check.push("/strategies", "Choose at least one strategy.");
     }
     if request.languages.is_empty() {
-        check.push("languages", "Choose at least one language.");
+        check.push("/languages", "Choose at least one language.");
     }
     check.finish()?;
 
@@ -364,7 +364,7 @@ fn parse_names<T: Copy>(
         match all.iter().copied().find(|item| name_of(*item) == name) {
             Some(item) => parsed.push(item),
             None => check.push(
-                &format!("{field}[{index}]"),
+                &format!("{field}/{index}"),
                 "This name is not in the catalog.",
             ),
         }
@@ -379,7 +379,7 @@ fn supported_languages(names: &[String], check: &mut Validation) -> Vec<String> 
         if matches!(name.as_str(), "en" | "id") {
             parsed.push(name.clone());
         } else {
-            check.push(&format!("languages[{index}]"), "Use en or id.");
+            check.push(&format!("/languages/{index}"), "Use en or id.");
         }
     }
     parsed

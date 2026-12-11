@@ -245,7 +245,7 @@ async fn case_from_trace(
     let key = unique_key(&requested, &existing);
     let mut check = Validation::new();
     if !hyperion_core::suite::is_kebab_key(&key) {
-        check.push("key", "Use lower-case letters, digits and single dashes.");
+        check.push("/key", "Use lower-case letters, digits and single dashes.");
     }
     check.finish()?;
 

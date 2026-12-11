@@ -132,9 +132,9 @@ async fn publish_version(
         .clone()
         .unwrap_or_else(|| vec!["publish".to_owned()]);
     let mut check = Validation::new();
-    check.name("label", &label, 200);
-    for kind in &change_kinds {
-        check.one_of("changeKinds", kind, &CHANGE_KINDS);
+    check.name("/label", &label, 200);
+    for (index, kind) in change_kinds.iter().enumerate() {
+        check.one_of(&format!("/changeKinds/{index}"), kind, &CHANGE_KINDS);
     }
     check.finish()?;
 

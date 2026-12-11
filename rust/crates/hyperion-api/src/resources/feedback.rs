@@ -44,11 +44,11 @@ async fn create_feedback(
     access.require_or_embed(Need::Write, "feedback")?;
     let mut check = Validation::new();
     if !matches!(request.value, -1 | 1) {
-        check.push("value", "Use 1 or -1.");
+        check.push("/value", "Use 1 or -1.");
     }
     let mut comment = request.comment.unwrap_or_default().trim().to_owned();
     if comment.chars().count() > 2_000 {
-        check.push("comment", "Use at most 2000 characters.");
+        check.push("/comment", "Use at most 2000 characters.");
     }
     check.finish()?;
 

@@ -70,7 +70,7 @@ pub async fn insert(conn: &mut PgConnection, trial: NewTrial<'_>) -> Result<Tria
                 judge_id: None,
                 user_id: None,
                 online_evaluator_id: None,
-                cost_micro_usd: 0,
+                cost_micro_usd: Some(0),
             },
         )
         .await?;
@@ -130,7 +130,7 @@ pub async fn insert_or_ignore(
                 judge_id: None,
                 user_id: None,
                 online_evaluator_id: None,
-                cost_micro_usd: 0,
+                cost_micro_usd: Some(0),
             },
         )
         .await?;

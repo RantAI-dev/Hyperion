@@ -119,9 +119,10 @@ Embed token claims: `{ "iss": "<embedKeyId>", "org": "<orgId>", "project": "<pro
   createdAt, suite: {key, name}, target: {key, name}, targetVersion: {version, label}|null}`.
 - Trial: `{id, runId, caseKey, index, output: TargetOutput|null, isPassed, error, latencyMs, costMicroUsd: integer|null,
   judgeCostMicroUsd: integer|null, isCostPartial, traceId, scores: Score[]}`; Score: `{id, metric, value, isPassed, source,
-  reason, judgeId, createdAt}`.
+  reason, judgeId, costMicroUsd: integer|null, createdAt}`.
 - Cost: a model with no row in the price table costs an unknown amount. Its `costMicroUsd` is `null` and every sum that
-  includes it carries `isCostPartial: true` — the sum is a lower bound, never a zero standing in for a price. `RunSummary`
+  includes it carries `isCostPartial: true` — the sum is a lower bound, never a zero standing in for a price. A `Score`'s
+  `costMicroUsd` is `null` when the judge model is unpriced and `0` for a rule or a human, which cost nothing. `RunSummary`
   is `{cases, casesPassed, trials, trialsPassed, passRate, ciLow, ciHigh, errors, costMicroUsd: integer|null, isCostPartial,
   latencyP50Ms, latencyP95Ms, metricMeans}`; `ComparisonReport.costDeltaMicroUsd` is `null` when either side is unknown.
 
@@ -190,7 +191,7 @@ policy here, then call it; a product team changes the checks without a deploy.
   policy's `onFail` says what that does). `text` is the input with `redactKinds` applied, on every
   decision; empty `text` is `allow` with no violations. `traceId` is opaque correlation data, at most
   128 characters (`400` at `/traceId`). `violations` is `[{metric, reason}]` for the checks that
-  failed. A missing or disabled policy is `404 not_found`; `text` over `HYPERION_MAX_PAYLOAD_BYTES`
+  failed. A missing or disabled policy is `404 not_found`; `text` over `HYPERION_GUARD_MAX_TEXT_BYTES`
   is `400 invalid_request` at `/text`. The route writes nothing.
 - Auth: a project API key with `ingest`, `read`, `write` or `admin`, or a session with read. An embed
   token is `403 permission_denied`. Each decision re-reads the policy's `isEnabled` and `updatedAt`
@@ -244,9 +245,12 @@ policy here, then call it; a product team changes the checks without a deploy.
   over production traces of the window: `error_rate`, `negative_feedback_rate`, `latency_p95_ms`, `cost_per_trace_micro_usd`,
   `online_pass_rate` (share of online-evaluator scores that passed), `online_metric:<metric>` (mean of one score, where
   `<metric>` matches `^[a-z0-9][a-z0-9_.:-]{0,63}$`). `PATCH …/slos/{id}` keeps the target when `targetId` is absent and
-  clears it with `"targetId": null`.
+  clears it with `"targetId": null`. `cost_per_trace_micro_usd` is the mean over the priced traces only; when the window
+  holds a trace whose model has no price row, the SLO's `lastValue` and the alert's `value` are a lower bound and
+  `isValuePartial` is `true`.
   A window with no data sets the SLO's state to `no_data` and does not resolve a firing alert; only `ok` resolves one.
-  `GET …/alerts` (`state`) paged, newest first, each with `slo: {id, name}`. Webhook body `{url, eventTypes, isEnabled}`;
+  `GET …/alerts` (`state`) paged, newest first, each `{id, sloId, state, value, isValuePartial, firedAt, resolvedAt,
+  slo: {id, name}}`. Webhook body `{url, eventTypes, isEnabled}`;
   `POST …/webhooks` returns `201 {webhook, secret}` (signing secret shown once).
   A webhook `url` must be https (`http://` only with `HYPERION_ALLOW_INSECURE_WEBHOOKS=true`) and public: loopback,
   private, link-local, CGNAT, unique-local, multicast, unspecified and cloud metadata addresses, and the names

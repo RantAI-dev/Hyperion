@@ -90,8 +90,8 @@ async fn create_evaluator(
     let name = request.name.trim().to_owned();
     let filter = request.filter.unwrap_or_else(|| serde_json::json!({}));
     let mut check = Validation::new();
-    check.name("name", &name, 200);
-    check_assertion(&mut check, "assertion", &request.assertion);
+    check.name("/name", &name, 200);
+    check_assertion(&mut check, "/assertion", &request.assertion);
     check_rate(&mut check, request.sample_rate);
     check_filter(&mut check, &filter);
 
@@ -155,8 +155,8 @@ async fn update_evaluator(
         .unwrap_or_else(|| existing.filter.clone());
     let judge_id = request.judge_id.unwrap_or(existing.judge_id);
     let mut check = Validation::new();
-    check.name("name", &name, 200);
-    check_assertion(&mut check, "assertion", &assertion);
+    check.name("/name", &name, 200);
+    check_assertion(&mut check, "/assertion", &assertion);
     check_rate(&mut check, sample_rate);
     if let Some(filter) = &request.filter {
         check_filter(&mut check, filter);
@@ -236,7 +236,7 @@ fn check_assertion(check: &mut Validation, field: &str, value: &Value) {
 
 fn check_rate(check: &mut Validation, rate: f64) {
     if !(0.0..=1.0).contains(&rate) {
-        check.push("sampleRate", "Use between 0 and 1.");
+        check.push("/sampleRate", "Use between 0 and 1.");
     }
 }
 
@@ -245,28 +245,28 @@ fn check_rate(check: &mut Validation, rate: f64) {
 /// nothing: it is a field error naming the path.
 fn check_filter(check: &mut Validation, filter: &Value) {
     let Some(object) = filter.as_object() else {
-        check.push("filter", "Use a JSON object.");
+        check.push("/filter", "Use a JSON object.");
         return;
     };
     for (key, value) in object {
         match key.as_str() {
             "targetKey" | "environment" => {
                 if !value.is_string() {
-                    check.push(&format!("filter/{key}"), "Use a string.");
+                    check.push(&format!("/filter/{key}"), "Use a string.");
                 }
             }
             "tags" => match value.as_array() {
-                None => check.push("filter/tags", "Use an array of strings."),
+                None => check.push("/filter/tags", "Use an array of strings."),
                 Some(tags) => {
                     for (index, tag) in tags.iter().enumerate() {
                         if !tag.is_string() {
-                            check.push(&format!("filter/tags/{index}"), "Use a string.");
+                            check.push(&format!("/filter/tags/{index}"), "Use a string.");
                         }
                     }
                 }
             },
             _ => check.push(
-                &format!("filter/{key}"),
+                &format!("/filter/{key}"),
                 "Use targetKey, environment or tags.",
             ),
         }
@@ -285,7 +285,7 @@ async fn check_judge(
             .await?
             .is_none_or(|judge| judge.project_id != access.project_id)
     {
-        check.push("judgeId", "No judge with that id in this project.");
+        check.push("/judgeId", "No judge with that id in this project.");
     }
     Ok(())
 }
