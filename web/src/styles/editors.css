@@ -286,3 +286,16 @@ pre.code.code-full {
   align-items: center;
   cursor: pointer;
 }
+
+.http-scorer-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-2);
+}
+
+/* Header names like "Authorization" stay readable in the narrow check column. */
+.http-scorer .kv-row {
+  grid-template-columns: minmax(8.5rem, 2fr) minmax(0, 3fr) auto;
+}

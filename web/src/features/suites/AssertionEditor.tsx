@@ -10,6 +10,7 @@ import {
   kindOf,
   LANGUAGES,
 } from "./assertionKinds";
+import { HttpScorerInput } from "./HttpScorerInput";
 
 const list = (text: string) =>
   text
@@ -37,6 +38,8 @@ function blank(type: string): Assertion {
       return { type, max: 0 };
     case "schema":
       return { type, schema: { type: "object" } };
+    case "http":
+      return { type, url: "" };
     default:
       return { type };
   }
@@ -126,6 +129,8 @@ function AssertionRow({
   const id = useId();
   const kind = kindOf(a.type);
   const judged = isJudged(a.type);
+  // A score from 0 to 1 that passes at a threshold, rather than a yes or no.
+  const scored = judged || a.type === "similar" || a.type === "http";
   const set = (patch: Record<string, unknown>) => onChange({ ...a, ...patch });
   return (
     <li className="assertion-row">
@@ -134,14 +139,14 @@ function AssertionRow({
         <ParamInput id={id} kind={kind} assertion={a} set={set} />
       </div>
       <div className="assertion-opts">
-        {judged || a.type === "similar" ? (
+        {scored ? (
           <label className="inline-field">
             <span>Pass at</span>
             <input
               className="input input-sm"
               inputMode="decimal"
               aria-label="Minimum score to pass"
-              placeholder={judged ? "0.5" : "0.8"}
+              placeholder={a.type === "similar" ? "0.8" : "0.5"}
               value={a.threshold ?? ""}
               onChange={(e) =>
                 set({ threshold: e.target.value === "" ? undefined : Number(e.target.value) })
@@ -325,6 +330,8 @@ function ParamInput({
           />
         </div>
       );
+    case "http":
+      return <HttpScorerInput id={id} assertion={a} placeholder={kind.placeholder} set={set} />;
     default:
       return null;
   }
