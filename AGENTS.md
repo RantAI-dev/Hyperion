@@ -15,7 +15,7 @@ security; a React web app; `<hyperion-*>` embed components; a CLI that runs suit
 | One test | `cd rust && cargo test -p hyperion-core suite::tests::parses_the_example_suite` |
 | Postgres for tests and local runs | `scripts/dev-db.sh` (prints the URL; tests create and drop their own databases) |
 | Run it locally | `cd rust && cargo run -p hyperion-cli -- serve --with-worker` |
-| Regenerate error codes after adding a row | `scripts/error-codes.sh --write` |
+| Regenerate error codes after adding a row | `scripts/error-codes.sh --write && python3 packages/python/scripts/generate_error_codes.py` |
 
 ## Where code lives
 
@@ -53,8 +53,9 @@ The same in every RantAI repository. The full list is `docs/conventions.md`; rea
 an endpoint, an error, a log line, a config variable or a table. The ones broken most often:
 
 - Every error response is `{ "error": { "code", "message", "requestId" } }`, built by one function.
-- A `code` is a row of `.agents/error-codes.tsv`. New code: add a row, run
-  `scripts/error-codes.sh --write`. Never rename or remove a row. Its status comes from the table.
+- A `code` is a row of `.agents/error-codes.tsv`. New code: add a row, then run both generators in
+  the Commands table (Rust and TypeScript, then Python). Never rename or remove a row. Its status
+  comes from the table.
 - No internal text in a message: no exception text, SQL or upstream response. Log it instead.
 - JSON fields are `camelCase`; times are `2026-11-11T08:30:00.000Z` in fields ending `At`.
 - A list returns `{ "data": [...], "nextCursor": ... }`, never a bare array.
