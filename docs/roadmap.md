@@ -13,7 +13,7 @@ M8 and M9 come from the comparison with six other tools in `docs/parity.md`.
 | **M4 Red team + Embed** | Attack plugins x strategies, EN + ID corpora, scan runs, findings; embed keys, JWT scope enforcement, `<hyperion-*>` components, provisioning API | A host page shows per-agent quality with one script tag and a token |
 | **M5 Depth** | Datasets (versioned, CSV/JSONL import/export), prompts + versions + labels, judge calibration + agreement, annotation queues, SLOs + alerts, playground + trace replay, audit log, encrypted secrets | Judge–human agreement shown per judge |
 | **M8 Parity** | What all six tools in `docs/parity.md` have and Hyperion lacks: framework integrations, prompts delivered to the app, code scorers, simulated users and conversation scoring, a users page, a judge library in English and Indonesian, an MCP server | An OpenAI Agents SDK app traced by its stock instrumentor shows each conversation, its end user's cost and a session score; a suite with a simulated user and a code scorer fails CI on a seeded regression |
-| **M9 Lead** | Where Hyperion can be ahead: adaptive red teaming with tool attacks and framework mapping, Southeast Asian corpora, Helm with a tested backup and upgrade, SCIM in open source, Slack and PagerDuty alerts, trace export | A Crescendo scan in Indonesian finds a cross-object leak in a tool-using agent and names its OWASP ids; a Helm install on kind is restored from the documented backup |
+| **M9 Lead** | Where Hyperion can be ahead: adaptive red teaming with tool attacks and framework mapping, Malay checks and translated attacks for Thai, Vietnamese and Tagalog, Helm with a tested backup and upgrade, SCIM in open source, Slack and PagerDuty alerts, trace export | A Crescendo scan in Indonesian finds a cross-object leak in a tool-using agent and names its OWASP ids; a Helm install on kind is restored from the documented backup |
 | **M6 Later** | ClickHouse trace store | — |
 
 ## Slices
@@ -52,10 +52,10 @@ reviewed, merged into `main` by the lead and pushed.
 | M8-c | Code scorers: an `http` assertion calling the user's own scorer (egress rules apply), a `script` assertion run only by the CLI, a scores endpoint for scores computed in the user's code | core, providers, eval, cli, api | planned |
 | M8-d | Conversations: simulated-user cases (persona, goal, turn limit), conversation metrics, online evaluators over a whole session, users API | core, eval, worker, api, db | planned |
 | M8-e | Judge library: templates in English and Indonesian with calibration sets, added to a project in one step | core, providers, api | planned |
-| M8-f | MCP server: traces, runs, suites and prompts for coding agents, on project API keys (new dependency needs the owner) | new crate, cli | planned |
+| M8-f | MCP server: traces, runs, suites and prompts for coding agents, on project API keys (`rmcp`, approved by the owner 2026-12-11) | new crate, cli | planned |
 | M8-ui | Users page, prompt label history, judge gallery, simulated conversations in run results, integration setup | `web/` | planned |
 | M9-a | Adaptive red team: attacker-model strategies (iterative, Crescendo), tool and API plugins (cross-object access, SSRF, injection through tools and tool output), findings mapped to OWASP LLM, OWASP Agentic, NIST AI RMF and MITRE ATLAS | `hyperion-core/src/redteam/`, worker, api | planned |
-| M9-b | Malay, Thai, Vietnamese and Tagalog corpora and guard rules, each reviewed by a native speaker | `hyperion-core/src/redteam/corpus/`, `hyperion-core/src/rules/` | planned |
+| M9-b | Malay corpus and guard rules, close enough to Indonesian for the team to check. Thai, Vietnamese and Tagalog attacks are translated at run time by the attacker model from M9-a and marked machine-translated in findings, because nobody on the team can check hand-written seeds in those languages | `hyperion-core/src/redteam/`, `hyperion-core/src/rules/` | planned |
 | M9-c | Helm chart with a kind smoke test, tested backup, restore and upgrade guide, scheduled trace export to S3-compatible storage | `deploy/`, worker, docs | planned |
 | M9-d | SCIM 2.0 users and groups, groups mapped to roles | api, db | planned |
 | M9-e | Alerts to Slack and PagerDuty | worker, api, `web/` | planned |
