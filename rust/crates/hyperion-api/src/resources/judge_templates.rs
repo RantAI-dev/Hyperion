@@ -101,7 +101,9 @@ async fn list_templates(
     let total = all.len();
     let end = offset.saturating_add(limit as usize).min(total);
     let data: Vec<TemplateListItemView> = if offset < total {
-        all[offset..end].to_vec()
+        all.get(offset..end)
+            .map(|page| page.to_vec())
+            .unwrap_or_default()
     } else {
         Vec::new()
     };

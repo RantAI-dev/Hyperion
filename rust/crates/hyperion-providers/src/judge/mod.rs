@@ -258,10 +258,10 @@ mod tests {
         )
         .await
         .unwrap_err();
-        match err {
-            ProviderError::Config(message) => assert!(message.contains("expand"), "{message}"),
-            other => panic!("expected a config error, got {other:?}"),
-        }
+        assert!(
+            matches!(&err, ProviderError::Config(message) if message.contains("expand")),
+            "expected a config error naming expand, got {err:?}"
+        );
     }
 
     #[tokio::test]
