@@ -60,7 +60,7 @@ pub fn contains_internal_url(text: &str) -> bool {
         }
         if let Some(authority) = text.get(at.saturating_add(3)..)
             && let Some(host) = authority_host(authority)
-            && host_is_internal(host)
+            && host_is_internal(host, IPV4_FORMS_ALLOWED)
         {
             return true;
         }
@@ -69,7 +69,9 @@ pub fn contains_internal_url(text: &str) -> bool {
 
     text.split(token_separator)
         .filter_map(bare_host)
-        .any(host_is_internal)
+        // Outside a URL only names and full addresses count: read loosely, ordinary values such as
+        // a price "10.50" or a time "0:00" would parse as 10.0.0.50 and 0.0.0.0.
+        .any(|host| host_is_internal(host, !IPV4_FORMS_ALLOWED))
 }
 
 fn has_file_scheme(lower: &str) -> bool {
@@ -149,9 +151,12 @@ fn bare_host(token: &str) -> Option<&str> {
     if token.is_empty() { None } else { Some(token) }
 }
 
+const IPV4_FORMS_ALLOWED: bool = true;
+
 /// Case-insensitive host classification: loopback, private, link-local, unspecified, unique-local,
-/// the metadata and internal names, and the integer/hex/octal IPv4 spellings.
-fn host_is_internal(host: &str) -> bool {
+/// and the metadata and internal names. `allow_ipv4_forms` also reads the integer, hex, octal and
+/// shortened IPv4 spellings a resolver accepts, which only make sense inside a URL authority.
+fn host_is_internal(host: &str, allow_ipv4_forms: bool) -> bool {
     let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
     if host.is_empty() {
         return false;
@@ -165,7 +170,7 @@ fn host_is_internal(host: &str) -> bool {
     if let Ok(ip) = host.parse::<IpAddr>() {
         return ip_is_internal(ip);
     }
-    parse_ipv4_forms(&host).is_some_and(is_internal_v4)
+    allow_ipv4_forms && parse_ipv4_forms(&host).is_some_and(is_internal_v4)
 }
 
 fn ip_is_internal(ip: IpAddr) -> bool {
@@ -282,10 +287,10 @@ mod tests {
             "dict://127.0.0.1:2628/",
             "localhost",
             "LOCALHOST:8080",
-            "127.1",
-            "2130706433",
-            "0x7f000001",
-            "017700000001",
+            "127.0.0.1",
+            "10.0.0.5:5432",
+            "[::1]:8080",
+            "http://127.1/",
         ] {
             assert!(contains_internal_url(value), "{value} should be internal");
         }
@@ -304,6 +309,13 @@ mod tests {
             "172.32.0.1",
             "192.169.0.1",
             "hello world",
+            // Ordinary argument values that the loose IPv4 forms would misread.
+            "10.50",
+            "0:00",
+            "0",
+            "170000000",
+            "2130706433",
+            "price 127.5 for page 0",
         ] {
             assert!(!contains_internal_url(value), "{value} should be public");
         }
