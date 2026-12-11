@@ -1,5 +1,6 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useParams } from "@tanstack/react-router";
+import { CircleAlert } from "lucide-react";
 import { useRef, useState } from "react";
 import { useTopbar } from "../../app/Shell";
 import { Dialog } from "../../components/Dialog";
@@ -13,6 +14,7 @@ import { count, truncate } from "../../lib/format";
 import { useProjectId } from "../../lib/hooks";
 import type { Assertion, DatasetDetail, DatasetItem, Suite } from "../../lib/types";
 import { AssertionEditor } from "../suites";
+import { importLineErrors } from "./importErrors";
 
 function inputText(item: DatasetItem): string {
   if (typeof item.input === "string") return item.input;
@@ -44,7 +46,7 @@ export function DatasetPage() {
   };
   const upload = useMutation({
     mutationFn: async (f: File) =>
-      api.post<{ imported: number }>(`${path}/import`, await f.text(), {
+      api.post<{ data: DatasetItem[] }>(`${path}/import`, await f.text(), {
         headers: {
           "Content-Type": f.name.toLowerCase().endsWith(".csv")
             ? "text/csv"
@@ -53,7 +55,7 @@ export function DatasetPage() {
       }),
     onSuccess: (r) => {
       refresh();
-      toast(`${r.imported} items imported`);
+      toast(`${count(r.data.length)} ${r.data.length === 1 ? "item" : "items"} imported`);
     },
   });
   const remove = useMutation({
@@ -114,7 +116,7 @@ export function DatasetPage() {
           </>
         }
       />
-      {upload.error ? <ErrorCallout error={upload.error} /> : null}
+      {upload.error ? <ImportError error={upload.error} /> : null}
       {remove.error ? <ErrorCallout error={remove.error} /> : null}
       {total === 0 ? (
         <Empty title="This dataset is empty">
@@ -248,5 +250,38 @@ function ToSuiteDialog({
         </div>
       </div>
     </Dialog>
+  );
+}
+
+/** Most files fail on a handful of lines; past this many the rest are counted, not listed. */
+const SHOWN_LINES = 12;
+
+/** A rejected import names its lines, so the person can fix the file and import it again. */
+function ImportError({ error }: { error: unknown }) {
+  const lines = importLineErrors(error);
+  if (lines.length === 0) return <ErrorCallout error={error} />;
+  const hidden = lines.length - SHOWN_LINES;
+  return (
+    <div className="callout" data-tone="error" role="alert">
+      <CircleAlert size={16} />
+      <div>
+        <p>
+          Nothing was imported. Fix {lines.length === 1 ? "this line" : "these lines"} and import
+          the file again.
+        </p>
+        <ul className="callout-list">
+          {lines.slice(0, SHOWN_LINES).map((l) => (
+            <li key={l.line}>
+              Line {l.line}: {l.message}
+            </li>
+          ))}
+        </ul>
+        {hidden > 0 ? (
+          <p className="faint">
+            And {hidden} more {hidden === 1 ? "line" : "lines"}.
+          </p>
+        ) : null}
+      </div>
+    </div>
   );
 }
