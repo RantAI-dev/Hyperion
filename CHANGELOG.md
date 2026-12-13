@@ -4,6 +4,13 @@ Each release lists what a user can do that they could not before. The format fol
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/). Before 1.0, a minor release may change the API.
 
+## [Unreleased]
+
+### Fixed
+
+- The Python SDK's README and its missing-extra error told you to `pip install hyperion-sdk`. That
+  name on PyPI is an unrelated project; both now give the install from this repository.
+
 ## [0.1.0] - 2026-12-11
 
 The first release: one binary that runs the server, the worker and the CLI, the web app it serves,

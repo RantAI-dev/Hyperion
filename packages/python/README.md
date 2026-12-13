@@ -2,17 +2,18 @@
 
 Python client for Hyperion: publish agent versions, gate on quality, send feedback, sign embed tokens.
 
-Also available as [hyperion-sdk](https://pypi.org/project/hyperion-sdk/).
-
 ## Install
 
+This SDK is not on PyPI yet. The `hyperion-sdk` package there is an unrelated project, so install
+from the repository:
+
 ```bash
-pip install hyperion-sdk
+pip install "hyperion-sdk @ git+https://github.com/RantAI-dev/Hyperion.git@v0.1.0#subdirectory=packages/python"
 # with OpenTelemetry
-pip install hyperion-sdk[otel]
+pip install "hyperion-sdk[otel] @ git+https://github.com/RantAI-dev/Hyperion.git@v0.1.0#subdirectory=packages/python"
 ```
 
-Distribution is `hyperion-sdk`, import is `hyperion`.
+The import is `hyperion`.
 
 ## Quick start
 
@@ -130,9 +131,7 @@ Uses HS256 JWT, stdlib only (`hmac`, `hashlib`, `base64`, `json`). Limits 60–3
 
 ## Tracing setup (GenAI conventions)
 
-```bash
-pip install hyperion-sdk[otel]
-```
+Install with the `otel` extra, as above.
 
 ```python
 from hyperion.otel import configure_tracing, HyperionAttributes
