@@ -12,9 +12,14 @@ quality.
 - **Evaluate**: suites as YAML in your repo or edited in the UI (the same object), rule metrics
   before LLM judges, multiple trials with confidence intervals, version-to-version regression.
 - **Gate**: `hyperion gate` in CI, or the same check called by a host platform before "publish".
-- **Observe**: OpenTelemetry (OTLP, GenAI semantic conventions) in; traces, sessions, cost, latency.
+- **Observe**: OpenTelemetry (OTLP, GenAI semantic conventions) in; traces, sessions, cost and
+  latency, online evaluators on production traffic, and SLO alerts to Slack, PagerDuty or a webhook.
 - **Close the loop**: a bad trace or a thumbs-down becomes a test case in one click.
-- **Red team**: prompt injection, jailbreaks, PII leaks, excessive agency, in English and Indonesian.
+- **Red team**: prompt injection, jailbreaks, PII leaks, excessive agency and tool attacks, mapped to
+  the OWASP, NIST AI RMF and MITRE ATLAS lists. Hand-written attacks in English, Indonesian and
+  Malay; Thai, Vietnamese and Tagalog are machine-translated and marked so.
+- **Manage prompts**: a versioned library with labels, a playground, and delivery to your
+  application through the SDKs.
 - **Embed**: signed, tenant-scoped tokens and `<hyperion-*>` web components for host products.
 
 Status: 0.1.0, the first release. What is in it: [CHANGELOG.md](CHANGELOG.md). What comes next:
@@ -67,20 +72,42 @@ export OTEL_EXPORTER_OTLP_PROTOCOL="http/protobuf"
 export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer hyp_sk_replace_me"
 ```
 
+[docs/integrations](docs/integrations/README.md) has a tested setup for the OpenAI client and
+Agents SDK, LangChain and LangGraph, LlamaIndex, CrewAI, Pydantic AI and the Vercel AI SDK.
+
 ### Gate CI
 
 Run a suite against your agent and gate the report. The run writes JSON, JUnit and HTML; `--gate`
-exits `1` when the pass-rate floor is missed, so CI needs no second command.
+exits `1` when the pass-rate floor is missed, so CI needs no second command. The example suite
+calls OpenAI, so it needs `OPENAI_API_KEY`:
 
 ```bash
-hyperion eval run examples/support-bot.suite.yaml --out report.json --html report.html \
+curl -fsSLO https://raw.githubusercontent.com/RantAI-dev/Hyperion/v0.1.0/examples/support-bot.suite.yaml
+hyperion eval run support-bot.suite.yaml --out report.json --html report.html \
   --gate --min-pass-rate 0.9
 ```
 
 `hyperion gate report.json --min-pass-rate 0.9` re-checks a saved report offline, without running
 anything.
 
-Every command and flag is in [docs/cli.md](docs/cli.md).
+Every command and flag is in [docs/cli.md](docs/cli.md); the suite format is in
+[docs/suites.md](docs/suites.md).
+
+### Use the SDKs
+
+The SDKs publish agent versions, gate on quality, send feedback, fetch prompts and sign embed
+tokens. They are not on PyPI or npm yet. **`hyperion-sdk` on PyPI is an unrelated project**, so
+install Python from this repository:
+
+```bash
+pip install "hyperion-sdk @ git+https://github.com/RantAI-dev/Hyperion.git@v0.1.0#subdirectory=packages/python"
+```
+
+TypeScript ships as source, for Bun or a bundler to compile. Install it from a clone with
+`bun add ./path/to/Hyperion/packages/sdk`. Usage is in the [Python](packages/python/README.md) and
+[TypeScript](packages/sdk/README.md) READMEs; the REST API is in [docs/api.md](docs/api.md).
+
+### Connect a coding agent
 
 Coding agents get the same reach through the MCP server: thirty-four tools over streamable HTTP
 at `POST /v1/mcp` or over stdio under `hyperion mcp --url <base>`, so Claude Code, Cursor and

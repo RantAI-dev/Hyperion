@@ -60,7 +60,9 @@ def configure_tracing(
         from opentelemetry.sdk.trace.export import BatchSpanProcessor  # type: ignore[import]
     except ImportError as exc:  # pragma: no cover
         raise ImportError(
-            "hyperion-sdk[otel] extra is required for tracing; install with `pip install hyperion-sdk[otel]`"
+            "tracing needs the otel extra; install it with "
+            '`pip install "hyperion-sdk[otel] @ git+https://github.com/RantAI-dev/Hyperion.git'
+            '@v0.1.0#subdirectory=packages/python"` (hyperion-sdk on PyPI is an unrelated project)'
         ) from exc
     cfg = otlp_exporter_config(url, key)
     exporter = OTLPSpanExporter(endpoint=cfg["url"], headers=cfg["headers"])

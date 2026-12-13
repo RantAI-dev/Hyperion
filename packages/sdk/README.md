@@ -2,6 +2,15 @@
 
 TypeScript client for Hyperion. No runtime dependencies; runs on Node 18+, Bun, Deno and edge runtimes.
 
+## Install
+
+Not on npm yet. The package is TypeScript source, so Bun runs it directly and Node needs a bundler.
+From a clone of the repository:
+
+```bash
+bun add ./path/to/Hyperion/packages/sdk
+```
+
 ## Record each agent version and gate on it
 
 ```ts
